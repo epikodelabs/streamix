@@ -1,13 +1,108 @@
-import { concatMap, delay, finalize, map, range, reduce, scan, Subscribable, tap } from '@actioncrew/streamix';
+import {
+  compute,
+  concatMap,
+  delay,
+  finalize,
+  from,
+  fromPromise,
+  map,
+  range,
+  scan,
+  Subscribable,
+  tap,
+} from '@actioncrew/streamix';
 import { Component, OnInit } from '@angular/core';
-import { RouterOutlet } from '@angular/router';
+
+const BATCH_SIZE = 1000;
+const DELAY_MS = 100; // Increase delay to make progress visible
+
+// Main Mandelbrot computation function
+function mandelbrotTask(data: { px: number, py: number, maxIterations: number, zoom: number, centerX: number, centerY: number, panX: number, panY: number }) {
+  const { px, py, maxIterations, zoom, centerX, centerY, panX, panY } = data;
+  let x = 0, y = 0;
+  const x0 = (px - centerX) / zoom - panX;
+  const y0 = (py - centerY) / zoom - panY;
+  for (let i = 0; i < maxIterations; i++) {
+    const x2 = x * x, y2 = y * y;
+    if (x2 + y2 > 4) {
+      // Calculate color based on iteration count
+      const { r, g, b } = computeColor(i, maxIterations);
+      return {px, py, r, g, b};
+    }
+    y = 2 * x * y + y0;
+    x = x2 - y2 + x0;
+  }
+  // If maxIterations reached, return black (no color)
+  return {px, py, r: 0, g: 0, b: 0};
+}
+
+// Compute color function
+function computeColor(iteration: number, maxIterations: number): { r: number, g: number, b: number } {
+  if (iteration === maxIterations) return { r: 0, g: 0, b: 0 }; // Black for points in the set
+
+  const hue = (iteration / 50) % 1;
+  const saturation = 1;
+  const value = iteration < maxIterations ? 1 : 0;
+  let r, g, b;
+
+  const i = Math.floor(hue * 6);
+  const f = hue * 6 - i;
+  const p = value * (1 - saturation);
+  const q = value * (1 - f * saturation);
+  const t = value * (1 - (1 - f) * saturation);
+
+  switch (i % 6) {
+    case 0: r = value, g = t, b = p; break;
+    case 1: r = q, g = value, b = p; break;
+    case 2: r = p, g = value, b = t; break;
+    case 3: r = p, g = q, b = value; break;
+    case 4: r = t, g = p, b = value; break;
+    case 5: r = value, g = p, b = q; break;
+  }
+
+  return { r: Math.round(r! * 255), g: Math.round(g! * 255), b: Math.round(b! * 255) };
+}
+
+function executeChunkedMandelbrotTask(data: { index: number, width: number, height: number, maxIterations: number, zoom: number, centerX: number, centerY: number, panX: number, panY: number }) {
+  const { index, width, height, maxIterations, zoom, centerX, centerY, panX, panY } = data;
+  const chunkSize = 1000;
+  const result: { px: number, py: number, r: number, g: number, b: number }[] = [];
+  const end = Math.min(index + chunkSize, width * height);
+  for (let i = index; i < end; i++) {
+    const chunkData = {
+      index: i,
+      width,
+      height,
+      maxIterations,
+      zoom,
+      centerX,
+      centerY,
+      panX,
+      panY
+    };
+
+    const px = (chunkData.index % width);
+    const py = Math.floor(chunkData.index / width);
+    result.push(mandelbrotTask({
+      px,
+      py,
+      maxIterations,
+      zoom,
+      centerX,
+      centerY,
+      panX,
+      panY
+    }));
+  }
+
+  return result;
+}
 
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [RouterOutlet],
   templateUrl: './app.component.html',
-  styleUrl: './app.component.scss'
+  styleUrls: ['./app.component.scss']
 })
 export class AppComponent implements OnInit {
   title = 'app2';
@@ -32,8 +127,8 @@ export class AppComponent implements OnInit {
     this.canvas = document.getElementById('mandelbrotCanvas')! as HTMLCanvasElement;
     this.ctx = this.canvas.getContext('2d')!;
 
-    this.canvas.width = 100;
-    this.canvas.height = 100;
+    this.canvas.width = window.innerWidth;
+    this.canvas.height = window.innerHeight;
 
     this.width = this.canvas.width;
     this.height = this.canvas.height;
@@ -46,7 +141,8 @@ export class AppComponent implements OnInit {
     this.subSampling = 2;
 
     this.showProgressOverlay();
-    this.drawFractal().subscribe();
+    this.fractal$ = this.drawFractal();
+    this.fractal$.subscribe();
   }
 
   showProgressOverlay() {
@@ -64,74 +160,24 @@ export class AppComponent implements OnInit {
     progressText!.textContent = `Processing... ${Math.round(progress)}%`;
   }
 
-  mandelbrot(cx: number, cy: number): number {
-    let x = 0, y = 0;
-    for (let i = 0; i < this.maxIterations; i++) {
-      const x2 = x * x, y2 = y * y;
-      if (x2 + y2 > 4) return i;
-      y = 2 * x * y + cy;
-      x = x2 - y2 + cx;
-    }
-    return this.maxIterations;
-  }
-
-  getColor(iteration: number): [number, number, number] {
-    if (iteration === this.maxIterations) return [0, 0, 0]; // Black for points in the set
-    const hue = (iteration / 50) % 1;
-    const saturation = 1;
-    const value = iteration < this.maxIterations ? 1 : 0;
-    let r, g, b;
-
-    const i = Math.floor(hue * 6);
-    const f = hue * 6 - i;
-    const p = value * (1 - saturation);
-    const q = value * (1 - f * saturation);
-    const t = value * (1 - (1 - f) * saturation);
-
-    switch (i % 6) {
-      case 0: r = value, g = t, b = p; break;
-      case 1: r = q, g = value, b = p; break;
-      case 2: r = p, g = value, b = t; break;
-      case 3: r = p, g = q, b = value; break;
-      case 4: r = t, g = p, b = value; break;
-      case 5: r = value, g = p, b = q; break;
-    }
-
-    return [Math.round(r! * 255), Math.round(g! * 255), Math.round(b! * 255)];
-  }
-
   drawFractal(): Subscribable {
     const imageData = this.ctx.createImageData(this.width, this.height);
     const data = imageData.data;
+    // Create ComputeOperator instance
+    const computeOperator = compute(executeChunkedMandelbrotTask, mandelbrotTask, computeColor);
 
-    this.fractal$ = range(0, this.width * this.height).pipe(
-      concatMap(i => {
-        const px = i % this.width;
-        const py = Math.floor(i / this.width);
-        // Process sub-pixels and calculate average color
-        return this.average$ = range(0, this.subSampling * this.subSampling).pipe(
-          map(() => {
-            const subPixelX = Math.random() / this.subSampling;
-            const subPixelY = Math.random() / this.subSampling;
-            const x0 = (px + subPixelX - this.centerX) / this.zoom - this.panX;
-            const y0 = (py + subPixelY - this.centerY) / this.zoom - this.panY;
-            const iteration = this.mandelbrot(x0, y0);
-            return this.getColor(iteration);
-          }),
-          reduce((acc, rgb) => {
-            acc[0] += rgb[0];
-            acc[1] += rgb[1];
-            acc[2] += rgb[2];
-            return acc;
-          }, [0, 0, 0]),
-          map(total => ({
-            i,
-            r: total[0] / (this.subSampling * this.subSampling),
-            g: total[1] / (this.subSampling * this.subSampling),
-            b: total[2] / (this.subSampling * this.subSampling)
-          })),
-          delay(0),
-        );
+    return range(0, this.width * this.height, 1000).pipe(
+      map(index => {
+        const params = { index, width: this.width, height: this.height, maxIterations: this.maxIterations, zoom: this.zoom, centerX: this.centerX, centerY: this.centerY, panX: this.panX, panY: this.panY };
+        return { value: params };
+      }),
+      concatMap((emission) => fromPromise(computeOperator.handle(emission, this.fractal$))),
+      delay(0),
+      concatMap(emission => from(emission.value)),
+      map((emission) => {
+        const { px, py, r, g, b } = emission;
+        const i = py * this.width + px;
+        return { i, r, g, b };
       }),
       tap(({ i, r, g, b }) => {
         const index = i * 4;
@@ -150,6 +196,5 @@ export class AppComponent implements OnInit {
         this.hideProgressOverlay();
       })
     );
-    return this.fractal$;
   }
 }
