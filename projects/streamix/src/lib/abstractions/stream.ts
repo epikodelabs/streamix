@@ -53,7 +53,6 @@ export class Stream<T = any> implements Subscribable {
   }
 
   complete(): Promise<void> {
-
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.isStopRequested.resolve(true);
@@ -111,9 +110,20 @@ export class Stream<T = any> implements Subscribable {
       }
     };
   }
-
-  head: Operator | undefined = undefined;
-  tail: Operator | undefined = undefined;
+  private _head!: Operator
+  get head(): Operator {
+    return this._head!;
+  }
+  set head(value: Operator) {
+    this._head = value;
+  }
+  private _tail!: Operator
+  get tail(): Operator {
+    return this._tail!;
+  }
+  set tail(value: Operator) {
+    this._tail = value;
+  }
 
   pipe(...operators: Operator[]): Subscribable<T> {
     return new Pipeline(this, ...operators);
@@ -131,31 +141,7 @@ export class Stream<T = any> implements Subscribable {
     result.onError = hook();
     result.onEmission = hook();
 
-    // Clone the current operator chain to the new sink
-    if (this.head) {
-      const [head, tail] = this.cloneOperatorChain(this.head, this.tail);
-      result.head = head; result.tail = tail;
-    }
-
     return result;
-  }
-
-  cloneOperatorChain(head: Operator, tail?: Operator): [Operator, Operator] {
-    const clonedHead = head.clone();
-    let original = head.next;
-    let cloned = clonedHead;
-
-    while (original) {
-      const clonedOperator = original.clone();
-      cloned.next = clonedOperator;
-      cloned = clonedOperator;
-      if (original === tail) {
-        break;
-      }
-      original = original.next;
-    }
-
-    return [clonedHead, cloned];
   }
 
   async emit(emission: Emission, next: Operator | undefined): Promise<void> {
