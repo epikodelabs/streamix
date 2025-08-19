@@ -2,8 +2,7 @@
 
 ## 2.0.21
 
-Small fixes, added `forAny` converter, eachValueFrom correctly propagates void values.
-Updated documentation
+Small fixes, added `forAny` converter, eachValueFrom correctly propagates void values. Updated documentation
 
 ## 2.0.20
 
