@@ -1,17 +1,11 @@
 import { createStream, isPromiseLike, type MaybePromise, type Stream } from "../abstractions";
 import { fromAny } from "../converters";
 
-const RAW = Symbol.for("streamix.rawAsyncIterator");
-
 /**
  * Creates a stream that subscribes to a source factory and retries the entire sequence on error.
  *
- * This operator isolates the downstream consumer from partial failures by buffering all values
- * emitted during an execution attempt.
- *
- * Transactional behavior: if an execution attempt errors partway through, the internal buffer is
- * discarded completely and no values are pushed downstream. Values are only yielded to the
- * consumer once an entire sequence execution finishes successfully (`next.done === true`).
+ * Values are yielded as each attempt produces them. If an attempt fails after emitting some values,
+ * those values stay visible downstream and the operator restarts the factory for the next attempt.
  *
  * Abortion: the operator honors the abort signal during stream iteration and between-retry delays,
  * clearing allocations safely without event listener leaks.
@@ -20,7 +14,7 @@ const RAW = Symbol.for("streamix.rawAsyncIterator");
  * @param {() => (Stream<T> | Promise<T>)} factory - A factory function executed on each initialization attempt.
  * @param {MaybePromise<number>} [maxRetries=3] - The maximum number of retry operations allowed. A value of 0 runs a single attempt.
  * @param {MaybePromise<number>} [delay=1000] - The delay window in milliseconds to pause between attempts.
- * @returns {Stream<T>} A transactionally guarded stream that applies sequence retry logic.
+ * @returns {Stream<T>} A stream that retries the sequence factory after errors.
  */
 export function retry<T = any>(
   factory: () => Stream<T> | Promise<T>,
@@ -43,9 +37,6 @@ export function retry<T = any>(
 
     while (retryCount <= resolvedMaxRetries) {
       let iterator: AsyncIterator<T> | null = null;
-      
-      // Transaction buffer: Isolate consumer from seeing partial failures
-      const buffer: T[] = [];
 
       try {
         if (signal?.aborted) {
@@ -61,7 +52,7 @@ export function retry<T = any>(
 
         const source = isPromiseLike(produced) ? await produced : produced;
         const stream = fromAny(source);
-        iterator = ((stream as any)[RAW]?.() ?? stream[Symbol.asyncIterator]()) as AsyncIterator<T>;
+        iterator = stream[Symbol.asyncIterator]() as AsyncIterator<T>;
 
         while (true) {
           if (signal?.aborted) {
@@ -71,12 +62,7 @@ export function retry<T = any>(
           const next = await iterator.next();
           if (next.done) break;
 
-          buffer.push(next.value);
-        }
-
-        // Entire sequence passed successfully; unload the transaction buffer downstream.
-        for (const value of buffer) {
-          yield value;
+          yield next.value;
         }
 
         lastError = null;
@@ -84,9 +70,6 @@ export function retry<T = any>(
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
         retryCount++;
-
-        // Clear references immediately to free up memory on failure drop
-        buffer.length = 0;
 
         const resolvedDelay = await resolveDelayValue();
         if (retryCount <= resolvedMaxRetries && resolvedDelay !== undefined && resolvedDelay > 0) {
