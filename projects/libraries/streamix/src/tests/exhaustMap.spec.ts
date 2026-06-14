@@ -1,4 +1,4 @@
-import { createSubject, delay, exhaustMap, from } from '@epikodelabs/streamix';
+import { createSubject, exhaustMap, iterate, pipe } from '@epikodelabs/streamix';
 
 let previousTimeoutInterval = jasmine.DEFAULT_TIMEOUT_INTERVAL;
 
@@ -19,15 +19,16 @@ describe('exhaustMap', () => {
     const results: number[] = [];
     let projectCalls = 0;
 
-    const stream = subject.pipe(
+    const atom = pipe(
+      subject,
       exhaustMap((value) => {
         projectCalls++;
-        return from([value]).pipe(delay(20));
+        return new Promise<number>((resolve) => setTimeout(() => resolve(value), 20));
       })
     );
 
     const reader = (async () => {
-      for await (const value of stream) {
+      for await (const value of iterate(atom)) {
         results.push(value);
       }
     })();
@@ -49,15 +50,16 @@ describe('exhaustMap', () => {
     const results: number[] = [];
     let projectCalls = 0;
 
-    const stream = subject.pipe(
+    const atom = pipe(
+      subject,
       exhaustMap((value) => {
         projectCalls++;
-        return from([value]).pipe(delay(50));
+        return new Promise<number>((resolve) => setTimeout(() => resolve(value), 50));
       })
     );
 
     const reader = (async () => {
-      for await (const value of stream) {
+      for await (const value of iterate(atom)) {
         results.push(value);
       }
     })();
@@ -80,21 +82,22 @@ describe('exhaustMap', () => {
     const subject = createSubject<number>();
     const results: number[] = [];
 
-    const stream = subject.pipe(
+    const atom = pipe(
+      subject,
       exhaustMap((value) => {
         if (value === 1) {
-          return from([value]).pipe(delay(10));
+          return new Promise<number>((resolve) => setTimeout(() => resolve(value), 10));
         }
         if (value === 2) {
           throw new Error('boom');
         }
-        return from([value]);
+        return [value];
       })
     );
 
     const errPromise = (async () => {
       try {
-        for await (const value of stream) {
+        for await (const value of iterate(atom)) {
           results.push(value);
         }
         return null;
