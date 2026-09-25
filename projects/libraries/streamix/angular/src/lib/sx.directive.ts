@@ -14,7 +14,6 @@ import type {
   Subscription,
 } from '@epikodelabs/streamix';
 
-import { ɵinstallSxAngularZone } from './angular-zone';
 import {
   rendererScheduler,
   type ScheduledBinding,
@@ -40,8 +39,8 @@ interface CollectionView<T> {
 }
 
 type PendingRender<T> =
-  | { kind: 'value'; value: T | undefined }
-  | { kind: 'collection'; value: Iterable<T> | undefined };
+  | { kind: 'value'; value: T | undefined; generation: number }
+  | { kind: 'collection'; value: Iterable<T> | undefined; generation: number };
 
 /**
  * Angular structural bridge for Streamix-compatible sources.
@@ -66,10 +65,6 @@ type PendingRender<T> =
   standalone: true,
 })
 export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
-  constructor() {
-    ɵinstallSxAngularZone();
-  }
-
   private readonly templateRef =
     inject<TemplateRef<SourceContext<T>>>(TemplateRef);
   private readonly viewContainerRef = inject(ViewContainerRef);
@@ -78,6 +73,8 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
   private scheduledRender?: ScheduledBinding;
   private pendingRender?: PendingRender<T>;
   private destroyed = false;
+  private bindingGeneration = 0;
+  private boundSource?: DependencySource<unknown>;
 
   private valueViewRef?: EmbeddedViewRef<SourceContext<T>>;
   private renderedValue: unknown = UNSET;
@@ -109,18 +106,25 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
   ngOnDestroy(): void {
     this.destroyed = true;
     this.unbind();
+    this.scheduledRender?.destroy();
+    this.scheduledRender = undefined;
     this.clearAllViews();
   }
 
   private bindValue(source: SourceInput<T> | null | undefined): void {
     this.unbind();
     this.clearCollectionViews();
+    const generation = this.bindingGeneration;
 
     if (isDependencySource<T>(source)) {
+      this.boundSource = source as DependencySource<unknown>;
       this.renderValue(source.value);
 
       this.unsubscribe = source.subscribe((value) => {
-        this.schedule({ kind: 'value', value });
+        if (this.boundSource !== source) {
+          return;
+        }
+        this.schedule({ kind: 'value', value, generation });
       });
 
       return;
@@ -134,12 +138,17 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
   ): void {
     this.unbind();
     this.clearValueView();
+    const generation = this.bindingGeneration;
 
     if (isDependencySource<Iterable<T>>(source)) {
+      this.boundSource = source as DependencySource<unknown>;
       this.renderCollection(source.value);
 
       this.unsubscribe = source.subscribe((value) => {
-        this.schedule({ kind: 'collection', value });
+        if (this.boundSource !== source) {
+          return;
+        }
+        this.schedule({ kind: 'collection', value, generation });
       });
 
       return;
@@ -149,18 +158,25 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
   }
 
   private schedule(render: PendingRender<T>): void {
-    this.pendingRender = render;
-
-    if (this.destroyed) {
+    if (
+      this.destroyed ||
+      render.generation !== this.bindingGeneration
+    ) {
       return;
     }
+
+    this.pendingRender = render;
 
     if (!this.scheduledRender) {
       this.scheduledRender = rendererScheduler.register(() => {
         const pending = this.pendingRender;
         this.pendingRender = undefined;
 
-        if (!pending || this.destroyed) {
+        if (
+          !pending ||
+          this.destroyed ||
+          pending.generation !== this.bindingGeneration
+        ) {
           return;
         }
 
@@ -176,11 +192,20 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
   }
 
   private unbind(): void {
+    // Invalidate callbacks that a source may already have queued before its
+    // subscription is removed. This prevents stale values from winning after
+    // a source replacement.
+    this.bindingGeneration += 1;
+
+    this.boundSource = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
 
-    this.scheduledRender?.destroy();
-    this.scheduledRender = undefined;
+    // Keep one scheduler binding for the directive lifetime. A source
+    // replacement may happen while that binding is already dirty; clearing
+    // only the payload means the queued frame becomes a harmless no-op, and a
+    // newer source emission can reuse the same dirty slot without depending on
+    // scheduler-id destruction/reuse semantics.
     this.pendingRender = undefined;
   }
 
@@ -197,10 +222,16 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
     }
 
     if (!this.valueViewRef) {
-      this.valueViewRef = this.viewContainerRef.createEmbeddedView(
+      const viewRef = this.viewContainerRef.createEmbeddedView(
         this.templateRef,
         createValueContext(value),
       );
+      this.valueViewRef = viewRef;
+      // Reactive callbacks run independently of the parent Angular check. A
+      // freshly recreated embedded view therefore needs its first local check
+      // immediately; otherwise interpolation DOM stays empty until some later
+      // application change-detection pass.
+      viewRef.detectChanges();
       return;
     }
 
@@ -275,6 +306,7 @@ export class SxDirective<T = unknown> implements OnChanges, OnDestroy {
         createCollectionContext(items, item, index, count),
         { index },
       );
+      viewRef.detectChanges();
 
       nextViews.push({ key, viewRef });
     }
