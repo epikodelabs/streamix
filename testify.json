@@ -20,7 +20,8 @@
   "exclude": [
     "**/node_modules/**",
     "**/env.spec.ts",
-    "**/src/tests/_skipped/**"
+    "**/src/tests/_skipped/**",
+    "**/src/tests/ssr/**"
   ],
   "preserveOutputs": false,
   "outDir": "dist/.vite-jasmine-build",
