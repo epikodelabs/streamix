@@ -195,9 +195,11 @@ describe('Streamix Vue Vite plugin', () => {
       const app = join(root, 'demo.ts#archive');
       await mkdir(app, { recursive: true });
       await writeFile(join(app, 'tsconfig.json'), JSON.stringify({
-        compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler' },
-        include: ['*.ts', '*.vue'],
+        compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', noLib: true, types: [] },
+        files: ['marker.ts'],
       }));
+      // A real TS root keeps this fixture off the workspace fallback graph.
+      await writeFile(join(app, 'marker.ts'), 'export const marker = 1;');
       const sfcPath = join(app, 'Counter.vue');
       const sfcSource = `<script setup lang="ts">import { atom } from '@epikodelabs/streamix'; const count = atom(0);</script><template><button @click="count++">{{ count }}</button></template>`;
       await writeFile(sfcPath, sfcSource);
@@ -210,16 +212,20 @@ describe('Streamix Vue Vite plugin', () => {
       const instrumented = transform(sfcSource, `${sfcPath}?direct`) as { code: string };
       expect(instrumented.code).toContain('__sxDebug(atom(0)');
 
+      const readFileSpy = spyOn(ts.sys, 'readFile').and.callThrough();
+      const marker = join(app, 'marker.ts').replace(/\\/g, '/');
+      const reads = () => readFileSpy.calls.allArgs().map(([file]) => file.replace(/\\/g, '/'));
+      transform(sfcSource, sfcPath);
+      expect(reads()).not.toContain(marker);
+      readFileSpy.calls.reset();
+
       // The semantic program holds the virtual `Counter.vue.ts` overlay, never
       // the authored SFC file, so the SFC's own watch event must drop it —
       // the in-memory script text alone cannot prove staleness here.
       watchChange(`${sfcPath}?direct`, { event: 'update' });
 
-      const readFileSpy = spyOn(ts.sys, 'readFile').and.callThrough();
       transform(sfcSource, sfcPath);
-      readFileSpy.and.callThrough();
-
-      expect(readFileSpy.calls.count()).toBeGreaterThan(1);
+      expect(reads()).toContain(marker);
     } finally {
       await rm(root, { force: true, recursive: true });
     }
