@@ -25,6 +25,26 @@ class ManualFrameScheduler implements RenderScheduler {
   }
 }
 
+describe('RendererScheduler flush failure', () => {
+  it('reports a throwing binding to its sink and keeps later bindings running', () => {
+    const frame = new ManualFrameScheduler();
+    const failure = new Error('flush failed');
+    const sink = jasmine.createSpy('error sink');
+    const other = jasmine.createSpy('other');
+    const scheduler = new RendererScheduler(frame);
+    const broken = scheduler.register(() => { throw failure; }, sink);
+    const healthy = scheduler.register(other);
+
+    broken.markDirty();
+    healthy.markDirty();
+    frame.flush();
+
+    expect(sink).toHaveBeenCalledOnceWith(failure);
+    expect(other).toHaveBeenCalledTimes(1);
+    expect(scheduler.pendingCount).toBe(0);
+  });
+});
+
 describe('RendererScheduler delegate failure', () => {
   it('retries scheduling and drains both dirty bindings after a transient failure', () => {
     const frame = new ManualFrameScheduler();

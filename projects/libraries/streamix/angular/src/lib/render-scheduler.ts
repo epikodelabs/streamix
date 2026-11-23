@@ -74,8 +74,12 @@ export interface ScheduledBinding {
   destroy(): void;
 }
 
+/** Receives binding flush failures for the owning application. */
+export type FlushErrorSink = (error: unknown) => void;
+
 export class RendererScheduler {
   private readonly bindings: Array<(() => void) | undefined> = [];
+  private readonly errorSinks: Array<FlushErrorSink | undefined> = [];
   private readonly dirtyFlags: boolean[] = [];
   private readonly generations: number[] = [];
   private readonly dirtyIds: number[] = [];
@@ -125,12 +129,13 @@ export class RendererScheduler {
     this.setScheduler(animationFrameRenderScheduler);
   }
 
-  register(flush: () => void): ScheduledBinding {
+  register(flush: () => void, errorSink?: FlushErrorSink): ScheduledBinding {
     const id = this.freeIds.pop() ?? this.bindings.length;
     const generation = (this.generations[id] ?? 0) + 1;
 
     this.generations[id] = generation;
     this.bindings[id] = flush;
+    this.errorSinks[id] = errorSink;
     this.dirtyFlags[id] = false;
 
     let destroyed = false;
@@ -285,11 +290,18 @@ export class RendererScheduler {
           this.bindings[id]?.();
         } catch (error) {
           // Report and continue: one failing consumer must not delay the
-          // other queued bindings or leak the error out of the frame
-          // callback. Its own emissions mark it dirty again; it is
-          // deliberately not re-marked here, which would retry (and
-          // re-throw) every frame while the failure persists.
-          console.error(`sx renderer binding ${id} flush failed.`, error);
+          // other queued bindings. The owning consumer's sink routes the
+          // failure to its application's ErrorHandler; the console fallback
+          // covers raw schedulers created outside an Angular context.
+          const sink = this.errorSinks[id];
+          if (sink) {
+            try { sink(error); }
+            catch (reportError) {
+              console.error(`sx renderer binding ${id} flush failed.`, reportError);
+            }
+          } else {
+            console.error(`sx renderer binding ${id} flush failed.`, error);
+          }
         }
       }
 
@@ -313,6 +325,7 @@ export class RendererScheduler {
     }
 
     this.bindings[id] = undefined;
+    this.errorSinks[id] = undefined;
     this.dirtyFlags[id] = false;
     this.freeIds.push(id);
   }

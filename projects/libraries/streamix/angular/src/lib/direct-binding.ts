@@ -95,7 +95,7 @@ function bindDirect<T>(
 
     rendered = pending;
     writer.write(rendered);
-  });
+  }, errorSink);
 
   let subscribing = true;
   subscription = source.subscribe((value) => {
