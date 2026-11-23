@@ -17,6 +17,19 @@ async function flushMicrotasks() {
 }
 
 describe('useIterable', () => {
+  it('reads the current value again after an atom recovers without emitting', async () => {
+    const source = atom(3);
+    const bridge = createIterableBridge(source);
+    const failure = new Error('temporarily unavailable');
+    expect(bridge.ref.value).toBe(3);
+    source.fail(failure);
+    expect(() => bridge.ref.value).toThrow(failure);
+    source.recover?.();
+    expect(bridge.ref.value).toBe(3);
+    await bridge.dispose();
+    source.dispose();
+  });
+
   let vueScope: EffectScope;
 
   beforeEach(() => {
