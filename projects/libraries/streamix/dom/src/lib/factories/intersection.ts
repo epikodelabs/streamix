@@ -17,6 +17,9 @@ import {
  * - Stops observing when the last subscriber unsubscribes.
  * - If the element temporarily leaves the DOM (e.g. framework list recycling),
  *   observation pauses and resumes when it is re-attached.
+ * - While detached, the last emitted state is retained: no synthetic `false`
+ *   is emitted. The observer's next callback after re-attachment corrects the
+ *   value if the intersection state changed meanwhile.
  * - Safe to import and subscribe in SSR (no-op).
  * - Fully compatible with async iteration.
  *
