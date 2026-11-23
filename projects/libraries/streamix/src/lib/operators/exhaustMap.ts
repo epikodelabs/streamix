@@ -18,6 +18,12 @@ import { asStreamixSource } from "../utils/source-protocol";
  * * Only after the current inner stream completes will the operator become
  * "idle" and ready to accept the next value from the source.
  *
+ * Pull-based sources remain demand-driven: the operator does not pull while an
+ * inner stream is active, so a suspended generator has not produced a value to
+ * discard. Push-driven and buffered sources (for example atoms) can buffer
+ * values while the inner runs; those values are drained and discarded when the
+ * inner completes.
+ *
  * @template T The type of values emitted by the source stream.
  * @template R The type of values emitted by the produced inner streams.
  * @param project A function that transforms a source value into an {@link Readable | Readable<R>},
