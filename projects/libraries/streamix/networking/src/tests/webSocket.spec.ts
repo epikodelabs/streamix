@@ -142,6 +142,29 @@ idescribe('webSocket', () => {
     expect((await iterator.next()).value).toBe('world');
   });
 
+  it('multicasts messages and keeps other consumers alive when one stops', async () => {
+    const stream = webSocket<string>('ws://test', { factory, codec: textWebSocketCodec });
+    const first = stream[Symbol.asyncIterator]();
+    const second = stream[Symbol.asyncIterator]();
+    const close = spyOn(lastWs, 'close').and.callThrough();
+
+    const firstRead = first.next();
+    const secondRead = second.next();
+    lastWs.triggerRawMessage('hello');
+    expect((await firstRead).value).toBe('hello');
+    expect((await secondRead).value).toBe('hello');
+
+    await first.return?.();
+    expect(close).not.toHaveBeenCalled();
+
+    const remaining = second.next();
+    lastWs.triggerRawMessage('again');
+    expect((await remaining).value).toBe('again');
+
+    stream.close();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('supports a custom codec', async () => {
     type Message = { value: number };
     const codec: WebSocketCodec<Message> = {
