@@ -67,6 +67,27 @@ function countingSource<T>(
 }
 
 idescribe('sx structural runtime', () => {
+  it('validates and renders with one trackBy result per item per render', () => {
+    const host = document.createElement('div');
+    const anchor = host.appendChild(document.createComment('sx'));
+    const source = atom([1, 2]);
+    const trackBy = jasmine.createSpy('trackBy').and.callFake((_index: number, item: number) => item);
+    const block = ɵcreateSxKeyedBlock(anchor, source, {
+      create(item) { return elementBlock('span', String(item)); },
+    }, trackBy);
+    try {
+      expect(trackBy.calls.allArgs()).toEqual([[0, 1], [1, 2]]);
+      trackBy.calls.reset();
+      source.next([2, 1]);
+      rendererScheduler.flushNow();
+      expect(trackBy.calls.allArgs()).toEqual([[0, 2], [1, 1]]);
+      expect(host.textContent).toBe('21');
+    } finally {
+      block.destroy();
+      source.dispose();
+    }
+  });
+
   it('applies Angular content styles to generated sparkline bars and descendants', () => {
     const host = document.createElement('div');
     host.setAttribute('_ngcontent-test', '');
