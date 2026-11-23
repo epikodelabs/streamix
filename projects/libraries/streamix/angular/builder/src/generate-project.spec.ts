@@ -51,6 +51,21 @@ const total = derived(((async () => 2) as () => Promise<number>)!);`;
     expect(() => rewriteDerivedAtomReads(source + 'derived(load);'))
       .toThrowError(/formulas must return synchronously/);
     expect(() => rewriteDerivedAtomReads(source + `
+      function nestedSource() {
+        const localCount = atom(3);
+        const read = () => localCount * 2;
+        return derived(read);
+      }
+    `)).toThrowError(/named derived\(\) formula must read localCount.value/);
+    const explicitNested = source + `
+      function explicitNestedSource() {
+        const localCount = atom(3);
+        const read = () => localCount.value * 2;
+        return derived(read);
+      }
+    `;
+    expect(rewriteDerivedAtomReads(explicitNested)).toBe(explicitNested);
+    expect(() => rewriteDerivedAtomReads(source + `
       function nested() {
         const read = async () => 2;
         const alias = read;
