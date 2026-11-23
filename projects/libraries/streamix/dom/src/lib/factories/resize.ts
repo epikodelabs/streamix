@@ -8,8 +8,9 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  *
  * **Behavior:**
  * - Reads the element once on first subscription.
- * - Emits the current width and height whenever the element is resized.
- * - Emits the initial size on start.
+ * - Emits the current width and height whenever the rounded dimensions change.
+ * - Emits the initial size on start, exactly once even if the observer's first
+ *   callback reports the same dimensions.
  * - Starts observing on first subscriber.
  * - Stops observing when the last subscriber unsubscribes.
  * - Safe to import and subscribe in SSR (no-op).
@@ -25,6 +26,8 @@ export function resize(
     let cleaned = false;
     let resolvedElement: HTMLElement | null = null;
     let observer: ResizeObserver | null = null;
+    let lastWidth: number | undefined;
+    let lastHeight: number | undefined;
 
     const cleanup = () => {
       if (cleaned) return;
@@ -73,6 +76,13 @@ export function resize(
           - edge("border-top-width") - edge("border-bottom-width")
         );
       }
+
+      // The manual initial read and the observer's first callback can report
+      // the same dimensions. Emit on dimension changes, not observer
+      // notifications, so the startup size is delivered exactly once.
+      if (width === lastWidth && height === lastHeight) return;
+      lastWidth = width;
+      lastHeight = height;
 
       await sink.next({ width, height });
     };
