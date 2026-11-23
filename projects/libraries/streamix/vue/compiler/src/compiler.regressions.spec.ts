@@ -34,6 +34,30 @@ function mountCompiled(result: ReturnType<typeof compile>, source?: ReturnType<t
 }
 
 idescribe('Vue compiled object value fields', () => {
+  it('refreshes native class and style bindings when the same value is emitted', async () => {
+    const view = { classes: { active: false }, styles: { color: 'red' } };
+    const source = atom(view);
+    const result = compile(`
+      import { atom } from '@epikodelabs/streamix';
+      const view = atom({ classes: { active: false }, styles: { color: 'red' } });
+    `, '<p :class="view.classes" :style="view.styles">content</p>');
+    const { app, host } = mountCompiled(result, source);
+    try {
+      const element = host.querySelector('p')!;
+      expect(element.classList.contains('active')).toBeFalse();
+      expect(element.style.color).toBe('red');
+      view.classes.active = true;
+      view.styles.color = 'blue';
+      source.next(view);
+      await Vue.nextTick();
+      expect(element.classList.contains('active')).toBeTrue();
+      expect(element.style.color).toBe('blue');
+    } finally {
+      app.unmount();
+      await source.dispose();
+    }
+  });
+
   it('tracks a scope atom getter while preserving an object value field', async () => {
     const result = compile(`
       import { atom, scope } from '@epikodelabs/streamix';

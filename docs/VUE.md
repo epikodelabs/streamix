@@ -120,6 +120,12 @@ Interpolation, bindings, `v-text`, `v-html`, supported events, and supported
 values and flows become read-only bridges; each scope field the template uses
 gets its own bridge.
 
+Vue's generated bridges refresh native class and style bindings when a source
+emits the same object again. Replace class and style maps when sharing updates
+with Angular or React compiled bindings, which compare object identity.
+
+Vue owns `v-html` rendering. Pass trusted HTML to this directive.
+
 The compiler classifies scope members before bridging them. Nested scope
 objects are traversed to their atom leaves (`{{ state.profile.name }}` bridges
 `state.get('profile').get('name')`), while `method(...)` members stay ordinary

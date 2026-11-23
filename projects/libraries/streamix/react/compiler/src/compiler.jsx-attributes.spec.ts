@@ -4,6 +4,17 @@ const compile = (source: string) => transformReactJsx(source, "component.tsx");
 const errorsOf = (source: string) => compile(source).diagnostics.filter(diagnostic => diagnostic.category === "error");
 
 describe("React JSX attribute contracts", () => {
+  it("keeps explicit raw HTML on React's native escape hatch", () => {
+    const result = compile(`
+      import { atom } from "@epikodelabs/streamix";
+      const trustedHtml = atom({ __html: "<b>trusted</b>" });
+      export function View() { return <div dangerouslySetInnerHTML={trustedHtml} />; }
+    `);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('useStreamixSource(trustedHtml, "trustedHtml")');
+    expect(result.code).toContain('dangerouslySetInnerHTML={__streamixBinding');
+  });
+
   it("passes a reactive style object to React's native style prop", () => {
     const result = compile(`
       import { atom } from "@epikodelabs/streamix";
