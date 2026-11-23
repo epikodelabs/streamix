@@ -21,6 +21,21 @@ describe('delay', () => {
     });
   });
 
+  it('delays values serially without preserving the source spacing', async () => {
+    const delayTime = 20;
+    const start = Date.now();
+    const values: number[] = [];
+    for await (const value of iterate(pipe(from([1, 2]), delay(delayTime)))) {
+      values.push(value);
+    }
+    const elapsed = Date.now() - start;
+
+    expect(values).toEqual([1, 2]);
+    // Two values each sleep for delayTime; the 1 ms source spacing between
+    // them is not carried through.
+    expect(elapsed).toBeGreaterThanOrEqual(delayTime * 2 - 5);
+  });
+
   it('should stop emitting if the stream is cancelled', async () => {
     const source = from([1, 2, 3]);
     const delayTime = 1000;
