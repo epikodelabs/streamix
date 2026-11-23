@@ -336,20 +336,60 @@ export const createHttpClient = (
       const onConsumerAbort = () => controller.abort(abortError());
       consumerSignal?.addEventListener('abort', onConsumerAbort, { once: true });
 
+      // A parser can be parked inside response.json()/text() when the
+      // consumer cancels. Racing each pull against cancellation releases the
+      // reader immediately; the finally block also cancels the body when the
+      // cancellation did not already error it.
+      let stopAbort = () => {};
+      const aborted = new Promise<never>((_resolve, reject) => {
+        if (consumerSignal?.aborted) {
+          reject(consumerSignal.reason);
+          return;
+        }
+        const listener = () => reject(consumerSignal?.reason);
+        consumerSignal?.addEventListener('abort', listener, { once: true });
+        stopAbort = () => consumerSignal?.removeEventListener('abort', listener);
+      });
+      void aborted.catch(() => {});
+
+      const pump = async function* (
+        source: AsyncIterable<T>,
+        response?: Response,
+      ): AsyncGenerator<T> {
+        const iterator = source[Symbol.asyncIterator]();
+        try {
+          while (true) {
+            const pending = iterator.next();
+            // The race may discard this pull when cancellation wins; keep its
+            // eventual rejection from becoming unhandled.
+            void pending.catch(() => {});
+            const item = await Promise.race([pending, aborted]);
+            if (item.done) return;
+            yield item.value;
+          }
+        } finally {
+          if (consumerSignal?.aborted) {
+            try { void Promise.resolve(iterator.return?.()).catch(() => {}); } catch { /* already closed */ }
+            try { void response?.body?.cancel().catch(() => {}); } catch { /* body locked or consumed */ }
+          }
+        }
+      };
+
       try {
         const resultPromise = initialRun ?? run(context);
         initialRun = null;
 
         const result = await resultPromise;
         if (result.kind === 'data') {
-          yield* result.data as AsyncIterable<T>;
+          yield* pump(result.data as AsyncIterable<T>);
           return;
         }
-        yield* parser(result.response);
+        yield* pump(parser(result.response), result.response);
       } catch (error) {
         if (consumerSignal?.aborted) return;
         throw error;
       } finally {
+        stopAbort();
         consumerSignal?.removeEventListener('abort', onConsumerAbort);
       }
     }) as HttpStream<T>;
