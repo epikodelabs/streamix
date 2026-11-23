@@ -28,8 +28,17 @@ export function getLexicalChecker(file: ts.SourceFile): ts.TypeChecker {
   const cached = lexicalCheckers.get(file);
   if (cached) return cached;
   const options = { noLib: true, noResolve: true, types: [] };
-  const host = ts.createCompilerHost(options);
-  host.getSourceFile = name => name === file.fileName ? file : undefined;
+  const host: ts.CompilerHost = {
+    getSourceFile: name => name === file.fileName ? file : undefined,
+    getDefaultLibFileName: () => '',
+    getCurrentDirectory: () => '',
+    getCanonicalFileName: name => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
+    fileExists: name => name === file.fileName,
+    readFile: name => name === file.fileName ? file.text : undefined,
+    writeFile: () => {},
+  };
   const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
   lexicalCheckers.set(file, checker);
   return checker;

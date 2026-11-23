@@ -56,6 +56,7 @@ export function formatVueSfcDiagnostics(
 
 interface FactoryImports {
   aliases: Map<string, FactoryKind>;
+  namespaces: Set<string>;
   /** Local names for Streamix's `method(...)` scope-member helper. */
   methodAliases: Set<string>;
 }
@@ -572,11 +573,13 @@ export function transformVueSfc(
 
     // Lowering writes a fresh `:value` / event pair. Emitting it next to an
     // authored one produces duplicate attributes, which Vue's parser rejects.
+    const prop = model.component ? '(?:modelValue|model-value)' : mapping.prop;
+    const event = model.component ? 'update:(?:modelValue|model-value)' : mapping.event;
     const authoredValue = !matchAttributes(model.attributes, new RegExp(
-      `^\\s*(?::${mapping.prop}|v-bind:${mapping.prop})(?:\\.[\\w-]+)*\\s*=`, 'g',
+      `^\\s*(?::${prop}|v-bind:${prop})(?:\\.[\\w-]+)*\\s*=`, 'g',
     )).next().done;
     const authoredEvent = !matchAttributes(model.attributes, new RegExp(
-      `^\\s*(?:@${mapping.event}|v-on:${mapping.event})(?:\\.[\\w-]+)*\\s*=`, 'g',
+      `^\\s*(?:@${event}|v-on:${event})(?:\\.[\\w-]+)*\\s*=`, 'g',
     )).next().done;
     if (authoredValue || authoredEvent) {
       const attribute = authoredValue ? `:${mapping.prop}` : `@${mapping.event}`;
@@ -1014,6 +1017,7 @@ function withRuntimeImport(source: string, installed: boolean): { insertion?: { 
 function factoryImports(script: string): FactoryImports {
   const aliases = new Map<string, FactoryKind>();
   const methodAliases = new Set<string>();
+  const namespaces = new Set<string>();
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
   for (const statement of file.statements) {
@@ -1021,25 +1025,45 @@ function factoryImports(script: string): FactoryImports {
       continue;
     }
 
-    const isStreamix = STREAMIX_MODULE.test(statement.moduleSpecifier.text);
+    if (!STREAMIX_MODULE.test(statement.moduleSpecifier.text) || statement.importClause?.isTypeOnly) continue;
     const bindings = statement.importClause?.namedBindings;
+    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
 
     if (bindings && ts.isNamedImports(bindings)) {
       for (const item of bindings.elements) {
+        if (item.isTypeOnly) continue;
         const imported = (item.propertyName ?? item.name).text;
 
-        if (isStreamix && imported === 'method') {
+        if (imported === 'method') {
           methodAliases.add(item.name.text);
-        } else if (isStreamix && imported === 'pipe') {
+        } else if (imported === 'pipe') {
           aliases.set(item.name.text, 'flow');
-        } else if (isStreamix && FACTORY_NAMES.has(imported as FactoryKind)) {
+        } else if (FACTORY_NAMES.has(imported as FactoryKind)) {
           aliases.set(item.name.text, imported as FactoryKind);
         }
       }
     }
   }
 
-  return { aliases, methodAliases };
+  return { aliases, methodAliases, namespaces };
+}
+
+function importedFactory(call: ts.CallExpression, imports: FactoryImports): FactoryKind | 'method' | undefined {
+  const callee = unwrapCast(call.expression);
+  const file = call.getSourceFile();
+  if (ts.isIdentifier(callee)) {
+    if (isShadowedIn(callee, file, callee.text, false)) return undefined;
+    return imports.methodAliases.has(callee.text) ? 'method' : imports.aliases.get(callee.text);
+  }
+  if (!ts.isPropertyAccessExpression(callee) && !ts.isElementAccessExpression(callee)) return undefined;
+  const receiver = unwrapCast(callee.expression);
+  if (!ts.isIdentifier(receiver) || !imports.namespaces.has(receiver.text) ||
+      isShadowedIn(receiver, file, receiver.text, false)) return undefined;
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
+    : ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined;
+  if (name === 'method') return 'method';
+  if (name === 'pipe') return 'flow';
+  return FACTORY_NAMES.has(name as FactoryKind) ? name as FactoryKind : undefined;
 }
 
 /**
@@ -1087,14 +1111,9 @@ function collectReactiveDeclarations(
         if (inner === current) { call = current; break; }
         current = unwrapCast(inner);
       }
-      if (!call || !ts.isIdentifier(call.expression)) continue;
-      const callee = call.expression.text;
-      const aliased = imports.aliases.get(callee);
-      // Adopt only an explicit Streamix import. A same-named local helper is
-      // ordinary application code and must never be silently transformed.
-      const kind = aliased;
-
-      if (!kind || !FACTORY_NAMES.has(kind)) continue;
+      if (!call) continue;
+      const kind = importedFactory(call, imports);
+      if (!kind || kind === 'method') continue;
       if ((statement.declarationList.flags & ts.NodeFlags.Const) === 0) mutable.add(declaration.name.text);
 
       if (kind === 'scope' && call.arguments[0]) {
@@ -1261,13 +1280,11 @@ function derivedAtomValueReadEdits(
   diagnostics: VueSfcDiagnostic[],
 ): readonly SpanEdit[] {
   const atoms = new Map(declarations.filter(item => item.kind !== 'scope').map(item => [item.name, item.valueMembers]));
-  if (![...imports.aliases.values()].includes('derived')) return [];
+  if (!imports.namespaces.size && ![...imports.aliases.values()].includes('derived')) return [];
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true);
   const edits: SpanEdit[] = [];
   const isDerivedCall = (node: ts.Node): node is ts.CallExpression =>
-    ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
-    imports.aliases.get(node.expression.text) === 'derived' &&
-    !isShadowedIn(node.expression, file, node.expression.text, false);
+    ts.isCallExpression(node) && importedFactory(node, imports) === 'derived';
   const lowerFormula = (
     callback: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
     named: boolean,
@@ -1282,20 +1299,19 @@ function derivedAtomValueReadEdits(
     }
     const body = callback.body;
     if (!body) return;
-    const lexical = named ? getLexicalChecker(file) : undefined;
     const readsSourceValue = (identifier: ts.Identifier): boolean => {
       if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
         return isValueIdentifier(identifier, atoms.get(identifier.text));
       }
-      const declaration = lexical?.getSymbolAtLocation(identifier)?.valueDeclaration;
+      const declaration = getLexicalChecker(file).getSymbolAtLocation(identifier)?.valueDeclaration;
       const initializer = declaration && ts.isVariableDeclaration(declaration) &&
         declaration.initializer && unwrapCast(declaration.initializer);
-      if (!initializer || !ts.isCallExpression(initializer) || !ts.isIdentifier(initializer.expression)) return false;
-      const callee = initializer.expression;
-      const kind = imports.aliases.get(callee.text);
+      if (!initializer || !ts.isCallExpression(initializer)) return false;
+      const inner = unwrapIntrospectionWrapper(initializer);
+      if (!ts.isCallExpression(inner)) return false;
+      const kind = importedFactory(inner, imports);
       return (kind === 'atom' || kind === 'derived' || kind === 'flow') &&
-        !isShadowedIn(callee, file, callee.text, false) &&
-        isValueIdentifier(identifier, kind === 'atom' ? objectValueMembers(initializer.arguments[0]) : undefined);
+        isValueIdentifier(identifier, kind === 'atom' ? objectValueMembers(inner.arguments[0]) : undefined);
     };
     const trackerNames = new Set(callback.parameters.flatMap(parameter =>
       ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
@@ -1523,12 +1539,12 @@ function classifyScopeMember(
     return { name, kind: 'nested', members: objectLiteralScopeMembers(value, imports) };
   }
 
-  if (ts.isCallExpression(value) && ts.isIdentifier(value.expression)) {
-    const imported = imports.aliases.get(value.expression.text);
+  if (ts.isCallExpression(value)) {
+    const imported = importedFactory(value, imports);
 
     // Safety wins over guessing: a call shaped like the core helper is never
     // treated as a source factory, even when its import is aliased or absent.
-    if (imports.methodAliases.has(value.expression.text) || value.expression.text === 'method') {
+    if (imported === 'method' || (ts.isIdentifier(value.expression) && value.expression.text === 'method')) {
       return { name, kind: 'method', members: [] };
     }
 
@@ -1540,8 +1556,8 @@ function classifyScopeMember(
     }
   }
 
-  const seed = ts.isCallExpression(value) && !value.typeArguments && ts.isIdentifier(value.expression) &&
-    (imports.aliases.get(value.expression.text) === 'atom' || value.expression.text === 'atom')
+  const seed = ts.isCallExpression(value) && !value.typeArguments &&
+    (importedFactory(value, imports) === 'atom' || (ts.isIdentifier(value.expression) && value.expression.text === 'atom'))
     ? value.arguments[0] : value;
   const primitiveValue = seed !== undefined && (ts.isStringLiteralLike(seed) || ts.isNumericLiteral(seed) ||
     ts.isBigIntLiteral(seed) || seed.kind === ts.SyntaxKind.TrueKeyword || seed.kind === ts.SyntaxKind.FalseKeyword ||

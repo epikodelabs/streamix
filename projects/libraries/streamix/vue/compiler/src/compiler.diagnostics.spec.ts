@@ -145,6 +145,19 @@ describe('Vue SFC compiler v-model attribute overlaps', () => {
     )).toBeTrue();
   });
 
+  it('rejects component model prop and update aliases alongside v-model', () => {
+    for (const attribute of [
+      ':modelValue', ':model-value', 'v-bind:model-value',
+      '@update:modelValue', '@update:model-value', 'v-on:update:model-value',
+    ]) {
+      const result = transformVueSfc(`${SCOPE_SCRIPT}
+        <template><Child v-model="state.title" ${attribute}="handler" /></template>
+      `);
+      expect(result.diagnostics.some(item => item.message.includes('cannot be combined')))
+        .withContext(attribute).toBeTrue();
+    }
+  });
+
   it('still lowers v-model when no conflicting attribute is authored', () => {
     const result = transformVueSfc(`${SCOPE_SCRIPT}
       <template><input v-model="state.title" class="field"></template>
@@ -216,6 +229,22 @@ describe('Vue SFC compiler async derived formulas', () => {
 });
 
 describe('Vue SFC compiler named formulas and writes', () => {
+  it('lowers lexically resolved local and namespace sources in inline formulas', () => {
+    const result = transformVueSfc(`<script setup lang="ts">
+      import * as sx from '@epikodelabs/streamix';
+      import { atom, derived } from '@epikodelabs/streamix';
+      const count = sx.atom(2);
+      const doubled = sx.derived(() => count * 2);
+      function local() { const value = atom(3); return derived(() => value * 2); }
+      function shadow(sx) { const value = sx.atom(3); return sx.derived(() => value * 2); }
+    </script><template><p>{{ doubled }}</p></template>`);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('sx.derived(() => count.value * 2)');
+    expect(result.code).toContain('derived(() => value.value * 2)');
+    expect(result.code).toContain('sx.derived(() => value * 2)');
+    expect(result.code).toContain('useIterable(doubled');
+  });
+
   it('diagnoses only unsafe statically resolved named formulas', () => {
     const result = transformVueSfc(`<script setup lang="ts">
       import { atom, derived } from '@epikodelabs/streamix';

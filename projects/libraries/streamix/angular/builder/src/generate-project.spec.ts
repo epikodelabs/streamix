@@ -1,6 +1,20 @@
 import { rewriteDerivedAtomReads } from './generate-project';
 
 describe('Angular derived shorthand', () => {
+  it('lowers lexically resolved local and namespace sources in inline formulas', () => {
+    const result = rewriteDerivedAtomReads(`
+      import * as sx from '@epikodelabs/streamix';
+      import { atom, derived } from '@epikodelabs/streamix';
+      const count = sx.atom(2);
+      const doubled = sx.derived(() => count * 2);
+      function local() { const value = atom(3); return derived(() => value * 2); }
+      function shadow(sx) { const value = sx.atom(3); return sx.derived(() => value * 2); }
+    `);
+    expect(result).toContain('sx.derived(() => count.value * 2)');
+    expect(result).toContain('derived(() => value.value * 2)');
+    expect(result).toContain('sx.derived(() => value * 2)');
+  });
+
   it('recognizes cast-wrapped class fields and debug wrappers in either order', () => {
     const transformed = rewriteDerivedAtomReads(`
       import { atom, derived, type Writable } from '@epikodelabs/streamix';
