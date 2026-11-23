@@ -413,16 +413,24 @@ export function createBindingTable(
 
 
 function boundTextNode(target: Element, textIndex = 0): Text {
-  const first = Array.from(target.childNodes).filter(node => node.nodeType === 3)[textIndex];
-  if (!first && textIndex > 0) throw new Error('Missing interpolation text node at index ' + textIndex);
+  const existing = Array.from(target.childNodes)
+    .filter(node => node.nodeType === 3)[textIndex];
+  if (existing) return existing as Text;
 
-  if (first?.nodeType === 3) {
-    return first as Text;
+  // An empty container has no authored position to preserve; creating the
+  // first text node is unambiguous. A missing node among existing children
+  // has no recoverable position, so refuse to guess where the interpolation
+  // belongs instead of appending it after unrelated elements.
+  if (textIndex === 0 && target.childNodes.length === 0) {
+    const text = target.ownerDocument.createTextNode('');
+    target.appendChild(text);
+    return text;
   }
 
-  const text = target.ownerDocument.createTextNode('');
-  target.insertBefore(text, first ?? null);
-  return text;
+  throw new Error(
+    `Missing interpolation text node at index ${textIndex} in <${target.tagName.toLowerCase()}>; ` +
+    'its authored position cannot be recovered.',
+  );
 }
 
 /** Compiler instruction: direct text-content binding. @internal */
