@@ -20,3 +20,30 @@ export function hoistedVarDeclarations(scope: ts.Node): readonly ts.VariableDecl
   hoistedVars.set(scope, declarations);
   return declarations;
 }
+
+/** Resolves a module-local named formula, following immutable identifier aliases. */
+export function resolveModuleFormula(
+  file: ts.SourceFile,
+  reference: ts.Identifier,
+  unwrap: (expression: ts.Expression) => ts.Expression,
+): ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined {
+  const seen = new Set<string>();
+  let name = reference.text;
+  while (!seen.has(name)) {
+    seen.add(name);
+    let initializer: ts.Expression | undefined;
+    for (const statement of file.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name && statement.body) return statement;
+      if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
+      initializer = statement.declarationList.declarations.find(declaration =>
+        ts.isIdentifier(declaration.name) && declaration.name.text === name)?.initializer;
+      if (initializer) break;
+    }
+    if (!initializer) return undefined;
+    const value = unwrap(initializer);
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return value;
+    if (!ts.isIdentifier(value)) return undefined;
+    name = value.text;
+  }
+  return undefined;
+}

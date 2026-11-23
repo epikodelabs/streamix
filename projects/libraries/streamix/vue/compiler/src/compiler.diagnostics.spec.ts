@@ -214,3 +214,81 @@ describe('Vue SFC compiler async derived formulas', () => {
     expect(sync.code).toContain('derived(() => source.value * 2)');
   });
 });
+
+describe('Vue SFC compiler named formulas and writes', () => {
+  it('diagnoses only unsafe statically resolved named formulas', () => {
+    const result = transformVueSfc(`<script setup lang="ts">
+      import { atom, derived } from '@epikodelabs/streamix';
+      const count = atom(2);
+      const multiply = () => count * 2;
+      const alias = multiply;
+      async function load() { return 2; }
+      function explicit() { return count.value; }
+      function tracker(read) { return read(count); }
+      function local() { const count = 5; return count * 2; }
+      derived(alias);
+      derived(load);
+      derived(explicit);
+      derived(tracker);
+      derived(local);
+      function shadow(load) { return derived(load); }
+    </script><template><p>{{ count }}</p></template>`);
+    expect(result.diagnostics.map(item => item.message)).toEqual([
+      jasmine.stringMatching(/named derived\(\) formula must read count.value/),
+      jasmine.stringMatching(/formulas must return synchronously/),
+    ]);
+  });
+
+  it('adopts wrapped declarations and diagnoses opaque literal member shapes explicitly', () => {
+    const valid = transformVueSfc(`<script setup lang="ts">
+      import { atom, scope, type Writable } from '@epikodelabs/streamix';
+      let state = (scope({ ['x']: 1 }));
+      const count = atom(0) satisfies Writable<number>;
+    </script><template><p>{{ state.x + count }}</p></template>`);
+    expect(valid.diagnostics).toEqual([]);
+    expect(valid.bridgedScopes).toEqual({ state: ['x'] });
+    expect(valid.code).toContain('__sx_count');
+    for (const members of ['get x() { return 1; }', '...base', '[key]: 1']) {
+      const invalid = transformVueSfc(`<script setup lang="ts">
+        import { scope } from '@epikodelabs/streamix';
+        const base = { x: 1 };
+        const key = 'x';
+        const state = scope({ ${members} });
+      </script><template><p>{{ state.x }}</p></template>`);
+      expect(invalid.diagnostics[0]?.message).withContext(members)
+        .toMatch(/cannot statically classify a scope spread, getter, or dynamic key/);
+    }
+  });
+
+  it('rejects reassignment of adopted mutable bindings and preserves local shadows', () => {
+    const result = transformVueSfc(`<script setup lang="ts">
+      import { scope } from '@epikodelabs/streamix';
+      let state = scope({ title: 'Ready' });
+      function plain() { let state = 0; state++; }
+      state = scope({ title: 'Replacement' });
+    </script><template><p>{{ state.title }}</p></template>`);
+    expect(result.diagnostics.map(item => item.message)).toEqual([
+      jasmine.stringMatching(/Cannot reassign Streamix binding state after adoption/),
+    ]);
+  });
+
+  it('rejects member mutations that cannot emit a reactive value', () => {
+    for (const [template, diagnostic] of [
+      ['<button @click="state.a.b = 1"/>', /holding an object/],
+      ['<button @click="delete state.a"/>', /deletion/],
+      ['<button @click="form.name = 1"/>', /mutate a member/],
+      ['<button @click="result.name = 1"/>', /mutate a member/],
+      [`<input v-model="state['a']"/>`, /Unsupported v-model target/],
+      ['<input v-model="(state.a)"/>', /Unsupported v-model target/],
+    ] as const) {
+      const result = transformVueSfc(`<script setup lang="ts">
+        import { atom, derived, scope } from '@epikodelabs/streamix';
+        const state = scope({ a: atom({ b: 0 }) });
+        const form = atom({ name: 0 });
+        const result = derived(() => ({ name: 0 }));
+      </script><template>${template}</template>`);
+      expect(result.diagnostics.map(item => item.message)).withContext(template)
+        .toContain(jasmine.stringMatching(diagnostic));
+    }
+  });
+});
