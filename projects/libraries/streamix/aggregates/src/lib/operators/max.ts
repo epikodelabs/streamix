@@ -8,7 +8,8 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * A comparator can be provided to override the default `>` comparison; asynchronous comparators
  * are supported because they are awaited internally.
  * The operator emits once with the maximum value (if any values were provided) and then completes.
- * For empty sources it returns `DONE` without emitting.
+ * For empty sources it returns `DONE` without emitting. With the default
+ * comparator, a `NaN` input keeps the result `NaN` regardless of its position.
  *
  * @template T The type of the values in the source stream.
  * @param comparator Optional comparison function: positive if `a > b`, negative if `a < b`.
@@ -42,6 +43,17 @@ export const max = <T = any>(
           if (!hasMax) {
             maxValue = value;
             hasMax = true;
+            continue;
+          }
+
+          if (
+            !comparator &&
+            typeof value === "number" &&
+            typeof maxValue === "number" &&
+            (Number.isNaN(value) || Number.isNaN(maxValue))
+          ) {
+            // Any NaN keeps the result NaN regardless of input order.
+            maxValue = NaN as unknown as T;
             continue;
           }
 

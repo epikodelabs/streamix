@@ -1,6 +1,11 @@
-import { atom, pipe } from '@epikodelabs/streamix';
+import { atom, from, pipe } from '@epikodelabs/streamix';
 import { average } from '@epikodelabs/streamix/aggregates';
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+const collect = async <T>(source: AsyncIterable<T>): Promise<T[]> => {
+    const values: T[] = [];
+    for await (const value of source) values.push(value);
+    return values;
+};
 describe('average', () => {
     let subject: ReturnType<typeof atom>;
     let source: ReturnType<typeof atom>;
@@ -38,6 +43,20 @@ describe('average', () => {
         subject.dispose();
         await settle();
         expect(results).toEqual([4]);
+    });
+    it('rejects non-number source values instead of concatenating them', async () => {
+        await expectAsync(collect(pipe(from(['1'] as any), average()))).toBeRejectedWithError(
+            /average\(\) expected a number at index 0, received string/,
+        );
+    });
+    it('rejects non-number selector outputs', async () => {
+        await expectAsync(collect(pipe(from([1]), average(() => 'nope' as any)))).toBeRejectedWithError(
+            /average\(\) expected a number at index 0, received string/,
+        );
+    });
+    it('propagates NaN regardless of input order', async () => {
+        expect(await collect(pipe(from([1, NaN, 2]), average()))).toEqual([NaN]);
+        expect(await collect(pipe(from([NaN, 1]), average()))).toEqual([NaN]);
     });
     it('should emit 0 when the source stream is empty', async () => {
         const averageResult = pipe(source, average());
