@@ -41,6 +41,13 @@ jobs:
       - name: Build streamix
         run: npm run build:packages
 
+      - name: Check derived formula parity
+        shell: bash
+        run: |
+          node scripts/run-testify.mjs --config testify.infra.json --headless --browser node --file generate-project.spec.ts --suite 'Angular derived shorthand'
+          node scripts/run-testify.mjs --config testify.infra.json --headless --browser node --file compiler.derived-maps.spec.ts --suite 'React derived formula wrappers'
+          node scripts/run-testify.mjs --config testify.infra.json --headless --browser node --file compiler.diagnostics.spec.ts --suite 'Vue SFC compiler named formulas and writes'
+
       - name: Install browser binaries for testify
         run: npm run test:install-browser
 
