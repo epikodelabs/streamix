@@ -1,9 +1,11 @@
+import { existsSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { basename, dirname } from 'node:path';
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import {
   streamixPathKey,
+  composeStreamixSourceMaps,
   createStreamixProgram,
   createTokenSourceMap,
   findStreamixProgramConfig,
@@ -126,10 +128,18 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
         const program = instrumentProgram(fileName, source, new Map());
         const sourceFile = program.getSourceFile(fileName);
         if (sourceFile) {
-          let code = instrumentStreamixSource({ file: sourceFile, checker: program.getTypeChecker(),
+          const instrumented = instrumentStreamixSource({ file: sourceFile, checker: program.getTypeChecker(),
             sourcePath: fileName, enabled: true });
-          if (ENTRY_NAMES.includes(basename(fileName).toLowerCase())) code = injectIntrospectionActivation(code, fileName);
-          if (code !== source) return { code, map: createTokenSourceMap(authored, code, fileName) };
+          const code = ENTRY_NAMES.includes(basename(fileName).toLowerCase())
+            ? injectIntrospectionActivation(instrumented, fileName) : instrumented;
+          if (code === source) return null;
+          if (instrumented === source || code === instrumented) {
+            return { code, map: createTokenSourceMap(source, code, fileName) };
+          }
+          return { code, map: composeStreamixSourceMaps([
+            createTokenSourceMap(instrumented, code, fileName),
+            createTokenSourceMap(source, instrumented, fileName),
+          ]) };
         }
         return null;
       }
@@ -156,7 +166,11 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
 
       const code = result?.code ?? source;
       if (code === authored) return null;
-      return { code, map: source === authored ? result?.sourceMap ?? null : createTokenSourceMap(authored, code, fileName) };
+      if (source === authored) return { code, map: result?.sourceMap ?? null };
+      const instrumentedMap = createTokenSourceMap(authored, source, fileName);
+      return { code, map: result?.sourceMap
+        ? composeStreamixSourceMaps([result.sourceMap, instrumentedMap])
+        : instrumentedMap };
     },
     watchChange(id, change) {
       const fileName = sourceFileName(id);
@@ -195,5 +209,9 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
 
 /** A hash in a directory or file name is valid on disk, including on Windows. */
 function sourceFileName(id: string): string {
-  return id.replace(/(\.(?:vue|[cm]?[jt]sx?|json))[?#].*$/i, '$1');
+  const path = id.split('?', 1)[0];
+  if (!path.includes('#') || existsSync(path)) return path;
+  const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  const fragment = /\.(?:vue|[cm]?[jt]sx?|json)#/i.exec(path.slice(separator + 1));
+  return fragment ? path.slice(0, separator + fragment.index + fragment[0].length) : path;
 }

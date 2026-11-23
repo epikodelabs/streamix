@@ -145,7 +145,7 @@ describe("Streamix React Vite plugin", () => {
   it("rebuilds a project after a dependency edit changes symbol identity", async () => {
     const root = await mkdtemp(join(tmpdir(), "streamix-react-vite-dependency-"));
     try {
-      const app = join(root, "app#workspace");
+      const app = join(root, "demo.ts#archive");
       await mkdir(app, { recursive: true });
       await writeFile(join(app, "tsconfig.json"), JSON.stringify({
         compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", jsx: "preserve" },
@@ -203,6 +203,31 @@ describe("Streamix React Vite plugin", () => {
     const plain = transformOf(off).call(context, source, entry) as { code: string };
     expect(plain.code).not.toContain('introspection/activate');
     expect(plain.code).not.toContain("__sxDebug");
+  });
+
+  it("maps authored JSX in debug entries, debug modules, and ordinary transforms", async () => {
+    const root = await mkdtemp(join(tmpdir(), "streamix-react-vite-debug-map-"));
+    const source = 'import { atom } from "@epikodelabs/streamix";\nconst count = atom(0);\nexport function App() { return <output>{count}</output>; }';
+    const context = { error: (message: string): never => { throw new Error(message); } } as any;
+    try {
+      await writeFile(join(root, "tsconfig.json"), JSON.stringify({
+        compilerOptions: { jsx: "preserve", module: "ESNext", noLib: true, types: [] },
+        files: ["main.tsx", "App.tsx"],
+      }));
+      await writeFile(join(root, "main.tsx"), source);
+      await writeFile(join(root, "App.tsx"), source);
+      for (const [introspection, name] of [[true, "main.tsx"], [true, "App.tsx"], [false, "main.tsx"]] as const) {
+        const { code, map } = transformOf(sx({ introspection })).call(context, source, join(root, name)) as {
+          code: string; map: ConstructorParameters<typeof SourceMap>[0];
+        };
+        const beforeTag = code.slice(0, code.indexOf("<output>") + 1).split("\n");
+        const location = new SourceMap(map).findEntry(beforeTag.length - 1, beforeTag.at(-1)!.length);
+        expect(location).toEqual(jasmine.objectContaining({ originalLine: 2,
+          originalColumn: source.split("\n")[2].indexOf("<output>") + 1 }));
+      }
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("activates the inspector in a plain entry without loading a semantic program", () => {
