@@ -671,14 +671,19 @@ function notifyEmitHandlers(atom: Readable<any>): void {
   }
 }
 
-function observeDependencyChange(dep: DependencySource<any>, handler: () => void): Subscription {
+/** Observes Streamix state transitions, including recovery without a value emission. @internal */
+export function ɵobserveAtomChange(dep: DependencySource<unknown>, handler: () => void): Subscription | undefined {
   const meta = tryGetAtomRuntimeMeta(dep);
-  if (meta) {
-    meta.changeHandlers.add(handler);
-    return createSubscription(() => {
-      meta.changeHandlers.delete(handler);
-    });
-  }
+  if (!meta) return undefined;
+  meta.changeHandlers.add(handler);
+  return createSubscription(() => {
+    meta.changeHandlers.delete(handler);
+  });
+}
+
+function observeDependencyChange(dep: DependencySource<any>, handler: () => void): Subscription {
+  const subscription = ɵobserveAtomChange(dep, handler);
+  if (subscription) return subscription;
 
   if (typeof dep.subscribe === "function") {
     const unsubscribe = dep.subscribe(() => handler());
