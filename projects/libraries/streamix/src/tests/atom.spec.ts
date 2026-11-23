@@ -1134,6 +1134,46 @@ describe('Atom System', () => {
       total.dispose();
     });
 
+    it('notifies equal writes directly but suppresses them inside a transaction', () => {
+      const a = atom(1);
+      const seen: number[] = [];
+      a.subscribe(value => seen.push(value));
+      seen.length = 0;
+
+      a.set(1);
+      expect(seen).toEqual([1]);
+
+      seen.length = 0;
+      transaction(() => a.set(1));
+      expect(seen).toEqual([]);
+      a.dispose();
+    });
+
+    it('suppresses same-reference and change-then-restore transactions', () => {
+      const value = { count: 0 };
+      const a = atom(value);
+      const seen: unknown[] = [];
+      a.subscribe(current => seen.push(current));
+      seen.length = 0;
+
+      value.count = 1;
+      a.set(value);
+      expect(seen).toEqual([value]);
+
+      value.count = 2;
+      a.set(value);
+      seen.length = 0;
+      transaction(() => { a.set(value); });
+      expect(seen).toEqual([]);
+
+      transaction(() => {
+        a.set({ count: 3 });
+        transaction(() => a.set(value));
+      });
+      expect(seen).toEqual([]);
+      a.dispose();
+    });
+
     it('should merge nested transactions into the outer commit', () => {
       const a = atom(0);
       const b = atom(0);
