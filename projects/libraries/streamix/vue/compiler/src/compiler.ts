@@ -1,7 +1,8 @@
+import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode.js';
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, hoistedVarDeclarations, objectValueMembers } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveModuleFormula } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -227,25 +228,24 @@ export function transformVueSfc(
   const templateContent = descriptor.template.content;
 
   const imports = factoryImports(scriptContent);
-  const declarations = collectReactiveDeclarations(scriptContent, imports);
+  const declarations = collectReactiveDeclarations(scriptContent, imports, scriptOffset, diagnostics);
   const formulaEdits = derivedAtomValueReadEdits(scriptContent, declarations, imports, scriptOffset, diagnostics);
 
   if (declarations.length === 0 && formulaEdits.length === 0) {
     return { code: source, bindingCount: 0, bridgedScopes: {}, diagnostics };
   }
 
-  const localScopes = collectTemplateLocalScopes(
-    (descriptor.template as { ast?: TemplateAstNode }).ast,
-    templateOffset,
-  );
+  const templateAst = (descriptor.template as { ast?: TemplateAstNode }).ast;
+  const localScopes = collectTemplateLocalScopes(templateAst, templateOffset);
+  const template = templateSyntax(templateContent, templateAst, templateOffset);
   const localsAt: TemplateLocalsAt = (offset: number) => templateLocalsAt(localScopes, offset);
 
-  diagnostics.push(...unsupportedTemplateDiagnostics(templateContent, templateOffset, declarations, localsAt));
-  diagnostics.push(...readonlyTemplateDiagnostics(templateContent, templateOffset, declarations, localsAt));
+  diagnostics.push(...unsupportedTemplateDiagnostics(template, templateOffset, declarations, localsAt));
+  diagnostics.push(...readonlyTemplateDiagnostics(template, templateOffset, declarations, localsAt));
   diagnostics.push(...generatedNameDiagnostics(scriptContent, scriptOffset, declarations));
 
-  const templateUsage = collectTemplateUsage(templateContent, declarations, localsAt);
-  const vModelBindings = collectVModelScopeBindings(templateContent, declarations, localsAt);
+  const templateUsage = collectTemplateUsage(template, declarations, localsAt);
+  const vModelBindings = collectVModelScopeBindings(template, declarations, localsAt);
   const usage: TemplateUsage = {
     reads: [
       ...templateUsage.reads,
@@ -286,7 +286,7 @@ export function transformVueSfc(
   }
 
   const writeSpans = templateUsage.writes.map(write => ({ start: write.start, end: write.end }));
-  for (const read of collectTemplateReactiveReads(templateContent, reactive, localsAt)) {
+  for (const read of collectTemplateReactiveReads(template, reactive, localsAt)) {
     // A scope write replaces its complete expression. Its RHS is rewritten as
     // part of that replacement, so an independent nested edit would shift the
     // outer span and corrupt the SFC.
@@ -300,7 +300,7 @@ export function transformVueSfc(
 
   // Vue 3.4 same-name bindings carry no value text; expand them so the
   // authored prop name stays while the expression reads the bridge.
-  for (const edit of sameNameBindingEdits(templateContent, declarations, localsAt)) {
+  for (const edit of sameNameBindingEdits(template, declarations, localsAt)) {
     templateEdits.push(edit);
   }
 
@@ -554,7 +554,9 @@ export function transformVueSfc(
     const unsupportedNative =
       (model.element === 'input' && inputType !== undefined && !['text', 'search', 'email', 'url', 'tel', 'password'].includes(inputType)) ||
       (model.element === 'select' && hasStaticAttribute(model.attributes, 'multiple'));
-    const mapping = unsupportedNative ? undefined : V_MODEL_NATIVE[model.element];
+    const mapping = model.component
+      ? { prop: 'modelValue', event: 'update:modelValue', value: '$event' }
+      : unsupportedNative ? undefined : V_MODEL_NATIVE[model.element];
 
     if (!mapping) {
       diagnostics.push({
@@ -570,12 +572,14 @@ export function transformVueSfc(
 
     // Lowering writes a fresh `:value` / event pair. Emitting it next to an
     // authored one produces duplicate attributes, which Vue's parser rejects.
-    const authoredValue = !matchAttributes(model.attributes, /^\s*(?::value|v-bind:value)(?:\.[\w-]+)*\s*=/g).next().done;
+    const authoredValue = !matchAttributes(model.attributes, new RegExp(
+      `^\\s*(?::${mapping.prop}|v-bind:${mapping.prop})(?:\\.[\\w-]+)*\\s*=`, 'g',
+    )).next().done;
     const authoredEvent = !matchAttributes(model.attributes, new RegExp(
       `^\\s*(?:@${mapping.event}|v-on:${mapping.event})(?:\\.[\\w-]+)*\\s*=`, 'g',
     )).next().done;
     if (authoredValue || authoredEvent) {
-      const attribute = authoredValue ? ':value' : `@${mapping.event}`;
+      const attribute = authoredValue ? `:${mapping.prop}` : `@${mapping.event}`;
       diagnostics.push({
         category: 'error',
         message:
@@ -652,7 +656,7 @@ function scopeRootName(node: ts.Expression, scopes: ReadonlySet<string>): string
 
 /** Reject shapes the compiler cannot lower without changing Vue semantics. */
 function unsupportedTemplateDiagnostics(
-  template: string,
+  template: TemplateSyntax,
   templateOffset: number,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
@@ -665,18 +669,18 @@ function unsupportedTemplateDiagnostics(
     diagnostics.push({ category: 'error', message, start: templateOffset + start, length });
   };
 
-  for (const span of templateExpressionSpans(template)) {
-    const expression = template.slice(span.start, span.end);
+  for (const span of template.expressions) {
+    const { expression, sourceOffset } = span;
     const { file, prefix } = parseTemplateExpression(expression);
     const shadowed = (node: ts.Node, root: string): boolean =>
-      localsAt(span.start + node.getStart(file) - prefix).has(root) ||
+      localsAt(sourceOffset(node.getStart(file) - prefix)).has(root) ||
       isShadowedIn(node, file, root);
     const visit = (node: ts.Node): void => {
       if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
         const root = scopeRootName(node, scopes);
         if (root && !shadowed(node, root) &&
             (ts.isElementAccessExpression(node) || node.questionDotToken)) {
-          add(span.start + node.getStart(file) - prefix, node.end - node.getStart(file),
+          add(sourceOffset(node.getStart(file) - prefix), node.end - node.getStart(file),
             `Unsupported dynamic scope access on ${root}. Use scope.get(...) in script and bind the returned ref.`);
         }
       }
@@ -685,10 +689,21 @@ function unsupportedTemplateDiagnostics(
           node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) write = node.left;
       if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
           (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) write = node.operand;
+      if (ts.isDeleteExpression(node)) write = node.expression;
+      const memberTarget = write ?? (ts.isBinaryExpression(node) &&
+        isAssignmentKind(node.operatorToken.kind) ? node.left : undefined);
+      if (memberTarget) {
+        const target = unwrapCast(memberTarget);
+        const root = scopeRootName(target, reactiveNames);
+        if (root && !ts.isIdentifier(target) && !shadowed(target, root)) {
+          add(sourceOffset(target.getStart(file) - prefix), target.getWidth(file),
+            `Cannot mutate a member of Streamix binding ${root}. Replace the whole atom value with atom.next(...).`);
+        }
+      }
       const writeRoot = write && scopeRootName(write, scopes);
       if (writeRoot && !shadowed(write!, writeRoot)) {
-        add(span.start + write!.getStart(file) - prefix, write!.end - write!.getStart(file),
-          `Unsupported compound scope write on ${writeRoot}. Use an explicit scope.set(...) handler.`);
+        add(sourceOffset(write!.getStart(file) - prefix), write!.end - write!.getStart(file),
+          `Unsupported compound scope write or deletion on ${writeRoot}. Use an explicit scope.set(...) handler.`);
       }
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const left = unwrapCast(node.left);
@@ -698,7 +713,7 @@ function unsupportedTemplateDiagnostics(
             return root !== undefined && !shadowed(target, root);
           }, unwrapCast);
           if (target) {
-            add(span.start + target.getStart(file) - prefix, target.end - target.getStart(file),
+            add(sourceOffset(target.getStart(file) - prefix), target.end - target.getStart(file),
               'Cannot destructure into a read-only Streamix binding or a scope member. Use an explicit handler for writable scope members.');
           }
         }
@@ -712,7 +727,7 @@ function unsupportedTemplateDiagnostics(
             return ts.forEachChild(child, containsNestedWrite) ?? false;
           };
           if (containsNestedWrite(node.right)) {
-            add(span.start + node.getStart(file) - prefix, node.end - node.getStart(file),
+            add(sourceOffset(node.getStart(file) - prefix), node.end - node.getStart(file),
               'Nested scope assignments are unsupported. Use separate scope.set(...) statements.');
           }
         }
@@ -722,15 +737,25 @@ function unsupportedTemplateDiagnostics(
     visit(file);
   }
 
-  for (const tag of openingTags(template)) {
+  for (const tag of template.tags) {
     for (const match of matchAttributes(tag.attributes, /^\s*(v-model(?:[:.][\w-]+)+)\s*=\s*(["'])([\s\S]*?)\2/g)) {
       add(tag.attributesStart + match.index!, match[0].length,
         'v-model arguments and modifiers are not compiled. Use :value and an explicit scope.set(...) handler.');
     }
     for (const match of matchAttributes(tag.attributes, /^\s*v-model\s*=\s*(["'])([\s\S]*?)\1/g)) {
-      const expression = match[2].trim();
-      const root = /^([A-Za-z_$][\w$]*)\s*(?:\.|\[)/.exec(expression)?.[1];
-      if (!root || !reactiveNames.has(root)) continue;
+      const { file } = parseTemplateExpression(match[2]);
+      const statement = file.statements[0];
+      if (!statement || !ts.isExpressionStatement(statement)) continue;
+      const target = unwrapCast(statement.expression);
+      const scope = scopeRootName(target, scopes);
+      if (scope && !localsAt(tag.attributesStart + match.index!).has(scope) &&
+          !/^\s*[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+\s*$/.test(match[2])) {
+        add(tag.attributesStart + match.index!, match[0].length,
+          'Unsupported v-model target for a Streamix scope. Use a dotted member or an explicit scope.set(...) handler.');
+        continue;
+      }
+      const root = !ts.isIdentifier(target) && scopeRootName(target, reactiveNames);
+      if (!root) continue;
       // A loop alias or slot prop can reuse a reactive name without touching
       // the outer binding; only an actual outer read is a v-model error.
       if (localsAt(tag.attributesStart + match.index!).has(root)) continue;
@@ -744,7 +769,7 @@ function unsupportedTemplateDiagnostics(
 
 /** Vue's setup auto-unwrapping cannot make derived values and flows writable. */
 function readonlyTemplateDiagnostics(
-  template: string,
+  template: TemplateSyntax,
   templateOffset: number,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
@@ -754,7 +779,7 @@ function readonlyTemplateDiagnostics(
   const diagnostics: VueSfcDiagnostic[] = [];
   if (readonlyNames.size === 0) return diagnostics;
 
-  for (const tag of openingTags(template)) {
+  for (const tag of template.tags) {
     for (const model of matchAttributes(tag.attributes, /^\s*v-model\s*=\s*(["'])([\s\S]*?)\1/g)) {
       const name = model[2].trim();
       if (!readonlyNames.has(name)) continue;
@@ -764,8 +789,8 @@ function readonlyTemplateDiagnostics(
         length: model[0].length, message: `v-model cannot write to read-only Streamix binding ${JSON.stringify(name)}.` });
     }
   }
-  for (const span of templateExpressionSpans(template)) {
-    const expression = template.slice(span.start, span.end);
+  for (const span of template.expressions) {
+    const { expression, sourceOffset } = span;
     const { file, prefix } = parseTemplateExpression(expression);
     const visit = (node: ts.Node): void => {
       let target: ts.Expression | undefined;
@@ -773,10 +798,10 @@ function readonlyTemplateDiagnostics(
       else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
           [ts.SyntaxKind.PlusPlusToken, ts.SyntaxKind.MinusMinusToken].includes(node.operator)) target = node.operand;
       if (target && ts.isIdentifier(target) && readonlyNames.has(target.text) &&
-          !localsAt(span.start + target.getStart(file) - prefix).has(target.text) &&
+          !localsAt(sourceOffset(target.getStart(file) - prefix)).has(target.text) &&
           !isShadowedIn(target, file, target.text)) {
-        diagnostics.push({ category: 'error', start: templateOffset + span.start + target.getStart(file) - prefix,
-          length: target.text.length, message: `Cannot assign to read-only Streamix binding ${JSON.stringify(target.text)}.` });
+        diagnostics.push({ category: 'error', start: templateOffset + sourceOffset(target.getStart(file) - prefix),
+          length: sourceOffset(target.end - prefix) - sourceOffset(target.getStart(file) - prefix), message: `Cannot assign to read-only Streamix binding ${JSON.stringify(target.text)}.` });
       }
       ts.forEachChild(node, visit);
     };
@@ -1041,15 +1066,15 @@ function unwrapCast(node: ts.Expression): ts.Expression {
 function collectReactiveDeclarations(
   script: string,
   imports: FactoryImports,
+  scriptOffset: number,
+  diagnostics: VueSfcDiagnostic[],
 ): ReactiveDeclaration[] {
   const declarations: ReactiveDeclaration[] = [];
+  const mutable = new Set<string>();
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
   for (const statement of file.statements) {
     if (!ts.isVariableStatement(statement)) continue;
-    // const and let (and legacy var) declarations adopt alike, mirroring the
-    // React compiler; the binding kind never gates reactivity.
-
     for (const declaration of statement.declarationList.declarations) {
       if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
       // Casts and the introspection wrapper may nest in either order; peel
@@ -1070,7 +1095,29 @@ function collectReactiveDeclarations(
       const kind = aliased;
 
       if (!kind || !FACTORY_NAMES.has(kind)) continue;
+      if ((statement.declarationList.flags & ts.NodeFlags.Const) === 0) mutable.add(declaration.name.text);
 
+      if (kind === 'scope' && call.arguments[0]) {
+        const inspect = (node: ts.Node): void => {
+          if (ts.isSpreadAssignment(node) || ts.isGetAccessorDeclaration(node) ||
+              (ts.isPropertyAssignment(node) && staticPropertyName(node.name) === undefined)) {
+            diagnostics.push({
+              category: 'error',
+              message: 'Streamix cannot statically classify a scope spread, getter, or dynamic key. Use explicit literal members, or create and bridge the scope outside script setup.',
+              start: scriptOffset + node.getStart(file),
+              length: node.getWidth(file),
+            });
+            return;
+          }
+          if (ts.isObjectLiteralExpression(node)) {
+            for (const property of node.properties) inspect(property);
+          } else if (ts.isPropertyAssignment(node)) {
+            const expression = unwrapCast(node.initializer);
+            if (ts.isObjectLiteralExpression(expression)) inspect(expression);
+          }
+        };
+        inspect(unwrapCast(call.arguments[0]));
+      }
       declarations.push({
         name: declaration.name.text,
         kind,
@@ -1081,6 +1128,32 @@ function collectReactiveDeclarations(
         members: kind === 'scope' ? scopeMemberDeclarations(call, imports) : [],
       });
     }
+  }
+
+  if (mutable.size > 0) {
+    const visit = (node: ts.Node): void => {
+      let target: ts.Expression | undefined;
+      if (ts.isBinaryExpression(node) && isAssignmentKind(node.operatorToken.kind)) target = node.left;
+      if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && ts.isExpression(node.initializer)) {
+        target = node.initializer;
+      }
+      if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+          (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+        target = node.operand;
+      }
+      if (target) {
+        const rebound = findAssignmentTarget(target, candidate => ts.isIdentifier(candidate) &&
+          mutable.has(candidate.text) && !isShadowedIn(candidate, file, candidate.text, false), unwrapCast);
+        if (rebound) diagnostics.push({
+          category: 'error',
+          message: `Cannot reassign Streamix binding ${rebound.getText(file)} after adoption. Keep its identity stable or manage its Vue bridge explicitly.`,
+          start: scriptOffset + rebound.getStart(file),
+          length: rebound.getWidth(file),
+        });
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
   }
 
   return declarations;
@@ -1110,20 +1183,20 @@ interface TemplateReactiveRead {
 
 /** Finds bare reactive identifiers in template expressions, excluding scope paths. */
 function collectTemplateReactiveReads(
-  template: string,
+  template: TemplateSyntax,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
 ): readonly TemplateReactiveRead[] {
   const names = new Map(declarations.map(declaration => [declaration.name, declaration.valueMembers]));
   const reads: TemplateReactiveRead[] = [];
 
-  for (const span of templateExpressionSpans(template)) {
-    const expression = template.slice(span.start, span.end);
+  for (const span of template.expressions) {
+    const { expression, sourceOffset } = span;
     // Wrapping produces a normal expression source file and prevents strings,
     // comments, and object keys from being mistaken for reactive identifiers.
     const { file, prefix } = parseTemplateExpression(expression);
     const isOuterSource = (node: ts.Identifier) => names.has(node.text) &&
-      !localsAt(span.start + node.getStart(file) - prefix).has(node.text) &&
+      !localsAt(sourceOffset(node.getStart(file) - prefix)).has(node.text) &&
       !isShadowedIn(node, file, node.text);
     const visit = (node: ts.Node): void => {
       if (!span.event && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
@@ -1138,19 +1211,19 @@ function collectTemplateReactiveReads(
           ts.isDeleteExpression(parent);
         if (valueAccess && !writesMember && ts.isIdentifier(receiver) && isOuterSource(receiver)) {
           reads.push({
-            start: span.start + node.getStart(file) - prefix,
-            end: span.start + node.end - prefix,
+            start: sourceOffset(node.getStart(file) - prefix),
+            end: sourceOffset(node.end - prefix),
             name: receiver.text,
           });
           return;
         }
       }
       if (ts.isIdentifier(node) && isOuterSource(node) && isValueIdentifier(node, names.get(node.text))) {
-          const start = span.start + node.getStart(file) - prefix;
+          const start = sourceOffset(node.getStart(file) - prefix);
           const shorthand = ts.isShorthandPropertyAssignment(node.parent);
           reads.push({
             start,
-            end: start + node.text.length,
+            end: sourceOffset(node.end - prefix),
             name: node.text,
             replacement: shorthand ? `${node.text}: ${reactiveBridgeName(node.text)}` : undefined,
           });
@@ -1161,7 +1234,7 @@ function collectTemplateReactiveReads(
     visit(file);
   }
 
-  for (const tag of openingTags(template)) {
+  for (const tag of template.tags) {
     for (const match of matchAttributes(tag.attributes, /^\s*v-model\s*=\s*(["'])([A-Za-z_$][\w$]*)\1/g)) {
       const name = match[2];
       if (!names.has(name)) continue;
@@ -1195,7 +1268,10 @@ function derivedAtomValueReadEdits(
     ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
     imports.aliases.get(node.expression.text) === 'derived' &&
     !isShadowedIn(node.expression, file, node.expression.text, false);
-  const lowerFormula = (callback: ts.ArrowFunction | ts.FunctionExpression): void => {
+  const lowerFormula = (
+    callback: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+    named: boolean,
+  ): void => {
     if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
       diagnostics.push({
         category: 'error',
@@ -1205,6 +1281,7 @@ function derivedAtomValueReadEdits(
       });
     }
     const body = callback.body;
+    if (!body) return;
     const trackerNames = new Set(callback.parameters.flatMap(parameter =>
       ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
     const visit = (node: ts.Node): void => {
@@ -1215,11 +1292,16 @@ function derivedAtomValueReadEdits(
         const reader = ts.isPropertyAccessExpression(callee) &&
           ['read', 'use'].includes(callee.name.text) ? callee.expression : callee;
         if (ts.isIdentifier(reader) && trackerNames.has(reader.text) &&
-            !isShadowedIn(reader, callback.body, reader.text)) return;
+            !isShadowedIn(reader, body, reader.text)) return;
       }
       if (ts.isIdentifier(node) && atoms.has(node.text) &&
           isValueIdentifier(node, atoms.get(node.text)) && !isShadowedIn(node, file, node.text, false)) {
         const start = node.getStart(file);
+        if (named) {
+          diagnostics.push({ category: 'error', start: scriptOffset + start, length: node.getWidth(file),
+            message: `A named derived() formula must read ${node.text}.value explicitly or use the formula tracker.` });
+          return;
+        }
         const shorthand = ts.isShorthandPropertyAssignment(node.parent);
         edits.push({ start, end: node.end,
           replacement: shorthand ? `${node.text}: ${node.text}.value` : `${node.text}.value` });
@@ -1232,7 +1314,12 @@ function derivedAtomValueReadEdits(
   const scan = (node: ts.Node): void => {
     if (isDerivedCall(node) && node.arguments[0]) {
       const callback = unwrapCast(node.arguments[0]);
-      if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) lowerFormula(callback);
+      if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
+        lowerFormula(callback, false);
+      } else if (ts.isIdentifier(callback) && !isShadowedIn(callback, file, callback.text, false)) {
+        const resolved = resolveModuleFormula(file, callback, unwrapCast);
+        if (resolved) lowerFormula(resolved, true);
+      }
     }
     ts.forEachChild(node, scan);
   };
@@ -1359,7 +1446,7 @@ function scopeMemberDeclarations(
   call: ts.CallExpression,
   imports: FactoryImports,
 ): readonly ScopeMemberDeclaration[] {
-  const argument = call.arguments[0];
+  const argument = call.arguments[0] && unwrapCast(call.arguments[0]);
 
   return argument && ts.isObjectLiteralExpression(argument)
     ? objectLiteralScopeMembers(argument, imports)
@@ -1395,6 +1482,10 @@ function objectLiteralScopeMembers(
 }
 
 function staticPropertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isComputedPropertyName(name)) {
+    const key = unwrapCast(name.expression);
+    return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
+  }
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) {
     return name.text;
   }
@@ -1485,7 +1576,7 @@ function explicitScopeValueRead(node: ts.Node, scopeNames: ReadonlySet<string>):
 }
 
 function collectTemplateUsage(
-  template: string,
+  template: TemplateSyntax,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
 ): TemplateUsage {
@@ -1494,32 +1585,37 @@ function collectTemplateUsage(
   const reads: ScopeMemberRead[] = [];
   const writes: ScopeMemberWrite[] = [];
 
-  for (const span of templateExpressionSpans(template)) {
-    const expression = template.slice(span.start, span.end);
+  for (const span of template.expressions) {
+    const { expression, sourceOffset } = span;
     const { file, prefix } = parseTemplateExpression(expression);
     const shadowedName = (absoluteOffset: number, name: string): boolean =>
       localsAt(absoluteOffset).has(name);
     const shadowed = (node: ts.Node, name: string): boolean =>
-      shadowedName(span.start + node.getStart(file) - prefix, name) ||
+      shadowedName(sourceOffset(node.getStart(file) - prefix), name) ||
       isShadowedIn(node, file, name);
     const visit = (node: ts.Node): void => {
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const target = scopeMemberChain(node.left, scopeNames);
         if (target && !shadowed(node.left, target.scope)) {
-          const rhsStart = span.start + node.right.getStart(file) - prefix;
-          const rhs = expression.slice(node.right.getStart(file) - prefix, node.right.end - prefix);
+          const rhsStart = node.right.getStart(file) - prefix;
+          const rhs = expression.slice(rhsStart, node.right.end - prefix);
+          const rhsLocals = (offset: number, name: string) => shadowedName(sourceOffset(offset), name);
+          const rhsReads: ScopeMemberRead[] = [];
           const rewritten = rewriteReactiveReadsInText(
-            rewriteReadsInText(rhs, declarations, reads, rhsStart, shadowedName),
+            rewriteReadsInText(rhs, declarations, rhsReads, rhsStart, rhsLocals),
             reactiveNames,
             rhsStart,
-            shadowedName,
+            rhsLocals,
           );
+          reads.push(...rhsReads.map(read => ({
+            ...read, start: sourceOffset(read.start), end: sourceOffset(read.end),
+          })));
           writes.push({
-            start: span.start + node.getStart(file) - prefix,
-            end: span.start + node.end - prefix,
+            start: sourceOffset(node.getStart(file) - prefix),
+            end: sourceOffset(node.end - prefix),
             scope: target.scope,
             path: target.path,
-            rhs: rewritten,
+            rhs: span.attribute ? escapeTemplateAttribute(rewritten, span.attribute) : rewritten,
           });
           // Nested assignments require explicit sequencing, not overlapping edits.
           return;
@@ -1530,8 +1626,8 @@ function collectTemplateUsage(
       const chain = explicit ?? scopeMemberChain(node, scopeNames);
       if (chain && !shadowed(node, chain.scope)) {
         reads.push({
-          start: span.start + node.getStart(file) - prefix,
-          end: span.start + node.end - prefix,
+          start: sourceOffset(node.getStart(file) - prefix),
+          end: sourceOffset(node.end - prefix),
           scope: chain.scope,
           path: chain.path,
         });
@@ -1633,6 +1729,7 @@ function rewriteReadsInText(
 
 interface VModelScopeBinding {
   readonly element: string;
+  readonly component: boolean;
   readonly attributes: string;
   readonly scope: string;
   readonly path: readonly string[];
@@ -1641,14 +1738,14 @@ interface VModelScopeBinding {
 }
 
 function collectVModelScopeBindings(
-  template: string,
+  template: TemplateSyntax,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
 ): readonly VModelScopeBinding[] {
   const scopeNames = new Set(declarations.filter(item => item.kind === 'scope').map(item => item.name));
   const bindings: VModelScopeBinding[] = [];
 
-  for (const tag of openingTags(template)) {
+  for (const tag of template.tags) {
     for (const model of matchAttributes(tag.attributes, /^\s*(v-model)\s*=\s*(["'])([\s\S]*?)\2/g)) {
       const match = /^([A-Za-z_$][\w$]*)((?:\.[A-Za-z_$][\w$]*)+)$/.exec(model[3].trim());
       if (!match || !scopeNames.has(match[1])) continue;
@@ -1656,7 +1753,7 @@ function collectVModelScopeBindings(
       if (localsAt(tag.attributesStart + model.index!).has(match[1])) continue;
       const start = tag.attributesStart + model.index! + model[0].indexOf('v-model');
       bindings.push({
-        element: tag.name,
+        element: tag.name, component: tag.component,
         attributes: tag.attributes,
         scope: match[1],
         path: match[2].slice(1).split('.'),
@@ -1668,45 +1765,31 @@ function collectVModelScopeBindings(
   return bindings;
 }
 
-/** Find opening tags without confusing `>` inside quoted attribute values for tag ends. */
-function openingTags(template: string): { name: string; attributes: string; attributesStart: number }[] {
-  const result: { name: string; attributes: string; attributesStart: number }[] = [];
-  for (let offset = 0; offset < template.length;) {
-    const open = template.indexOf('<', offset);
-    if (open < 0) break;
-    if (template.startsWith('<!--', open)) {
-      const close = template.indexOf('-->', open + 4);
-      offset = close < 0 ? template.length : close + 3;
-      continue;
-    }
-    const tag = /^<([A-Za-z][\w-]*)/.exec(template.slice(open));
-    if (!tag) { offset = open + 1; continue; }
-    const attributesStart = open + tag[0].length;
-    let quote: string | undefined;
-    let end = attributesStart;
-    for (; end < template.length; end++) {
-      const char = template[end];
-      if (quote) { if (char === quote) quote = undefined; }
-      else if (char === '"' || char === "'") quote = char;
-      else if (char === '>') break;
-    }
-    result.push({ name: tag[1].toLowerCase(),
-      attributes: template.slice(attributesStart, end), attributesStart });
-    offset = end + 1;
-  }
-  return result;
+interface TemplateTag {
+  readonly name: string;
+  readonly component: boolean;
+  readonly attributes: string;
+  readonly attributesStart: number;
+}
+
+interface TemplateSyntax {
+  readonly tags: readonly TemplateTag[];
+  readonly expressions: readonly TemplateExpressionSpan[];
 }
 
 interface TemplateExpressionSpan {
-  /** Absolute offset in the template string. */
-  readonly start: number;
-  readonly end: number;
   readonly event?: boolean;
+  readonly attribute?: string;
+  readonly expression: string;
+  readonly sourceOffset: (offset: number) => number;
 }
 
 /** Minimal structural view of Vue's parsed template AST. */
 interface TemplateAstNode {
   readonly type: number;
+  readonly tag?: string;
+  readonly tagType?: number;
+  readonly content?: TemplateAstProp['exp'];
   readonly loc?: {
     readonly start: { readonly offset: number };
     readonly end: { readonly offset: number };
@@ -1917,39 +2000,78 @@ const NON_EXPRESSION_DIRECTIVE_VALUES = new Set([
  * `v-memo`). Same-name `:foo` / `v-bind:foo` shorthands have no value and are
  * expanded separately. Static attributes and prose are never returned.
  */
-function templateExpressionSpans(template: string): TemplateExpressionSpan[] {
-  const spans: TemplateExpressionSpan[] = [];
+function escapeTemplateAttribute(value: string, quote: string): string {
+  return value.replace(/&/g, '&amp;').split(quote).join(quote === '"' ? '&quot;' : '&#39;');
+}
 
-  for (const match of template.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
-    spans.push({
-      start: match.index! + 2,
-      end: match.index! + match[0].length - 2,
-    });
+/** Decode like Vue while retaining the authored boundaries for each edit. */
+function decodeTemplateExpression(raw: string, start: number, attribute: boolean): {
+  expression: string;
+  sourceOffset: (offset: number) => number;
+} {
+  if (!raw.includes('&')) return { expression: raw, sourceOffset: offset => start + offset };
+  let expression = '';
+  let decoded = '';
+  const offsets = [start];
+  const decoder = new EntityDecoder(htmlDecodeTree, point => { decoded += String.fromCodePoint(point); });
+  for (let index = 0; index < raw.length;) {
+    decoded = '';
+    let length = 0;
+    if (raw[index] === '&') {
+      decoder.startEntity(attribute ? DecodingMode.Attribute : DecodingMode.Legacy);
+      length = decoder.write(raw, index + 1);
+      if (length < 0) length = decoder.end();
+    }
+    if (length === 0) {
+      decoded = raw[index];
+      length = 1;
+    }
+    expression += decoded;
+    for (let unit = 1; unit < decoded.length; unit++) offsets.push(start + index);
+    index += length;
+    offsets.push(start + index);
   }
+  return { expression, sourceOffset: offset => offsets[offset] ?? start + raw.length };
+}
 
-  for (const tag of openingTags(template)) {
-    for (const match of matchAttributes(tag.attributes,
-      /^\s*(?:[:@][\w.:[\]-]+|v-([A-Za-z][\w-]*)(?::[\w.:[\]-]+)?(?:\.[\w-]+)*)\s*=\s*(["'])([\s\S]*?)\2$/g,
-    )) {
-      const directive = match[1]?.toLowerCase();
-      if (directive && NON_EXPRESSION_DIRECTIVE_VALUES.has(directive)) continue;
-      const valueStart = tag.attributesStart + match.index! + match[0].length - match[3].length - 1;
-      if (directive === 'for') {
-        // The aliases are binding patterns. Only rewrite the iterated source.
-        const split = splitForExpression(match[3]);
-        if (!split) continue;
-        spans.push({ start: valueStart + split.sourceStart, end: valueStart + match[3].length });
-      } else {
-        spans.push({
-          start: valueStart,
-          end: valueStart + match[3].length,
-          event: directive === 'on' || match[0].trimStart().startsWith('@'),
-        });
+function templateSyntax(text: string, ast: TemplateAstNode | undefined, offset: number): TemplateSyntax {
+  const tags: TemplateTag[] = [];
+  const expressions: TemplateExpressionSpan[] = [];
+  const addExpression = (expression: TemplateAstProp['exp'], directive?: string): void => {
+    if (!expression?.loc) return;
+    const start = expression.loc.start.offset - offset;
+    const end = expression.loc.end.offset - offset;
+    const quote = directive && ['"', "'"].includes(text[start - 1]) ? text[start - 1] : undefined;
+    const decoded = decodeTemplateExpression(text.slice(start, end), start, directive !== undefined);
+    const split = directive === 'for' ? splitForExpression(decoded.expression) : undefined;
+    if (directive === 'for' && !split) return;
+    const sourceStart = split?.sourceStart ?? 0;
+    expressions.push({
+      event: directive === 'on',
+      attribute: quote,
+      expression: decoded.expression.slice(sourceStart),
+      sourceOffset: index => decoded.sourceOffset(sourceStart + index),
+    });
+  };
+  const visit = (node: TemplateAstNode): void => {
+    if (node.type === 5) addExpression(node.content);
+    if (node.type === 1 && node.loc && node.tag) {
+      const attributesStart = node.loc.start.offset - offset + node.tag.length + 1;
+      const end = node.loc.end.offset - offset;
+      const attributes = /^(?:[^"'<>]|"[^"]*"|'[^']*')*/.exec(text.slice(attributesStart, end))![0];
+      // Vue represents v-pre as a static attribute and its subtree as literal text.
+      if (hasStaticAttribute(attributes, 'v-pre')) return;
+      tags.push({ name: node.tag, component: node.tagType === 1, attributes, attributesStart });
+      for (const prop of node.props ?? []) {
+        if (prop.type === 7 && prop.name && !NON_EXPRESSION_DIRECTIVE_VALUES.has(prop.name)) {
+          addExpression(prop.exp, prop.name);
+        }
       }
     }
-  }
-
-  return spans;
+    for (const child of node.children ?? []) visit(child);
+  };
+  if (ast) visit(ast);
+  return { tags, expressions };
 }
 
 /**
@@ -1959,7 +2081,7 @@ function templateExpressionSpans(template: string): TemplateExpressionSpan[] {
  * value.
  */
 function sameNameBindingEdits(
-  template: string,
+  template: TemplateSyntax,
   declarations: readonly ReactiveDeclaration[],
   localsAt: TemplateLocalsAt,
 ): readonly SpanEdit[] {
@@ -1968,7 +2090,7 @@ function sameNameBindingEdits(
   );
   const edits: SpanEdit[] = [];
 
-  for (const tag of openingTags(template)) {
+  for (const tag of template.tags) {
     for (const match of matchAttributes(tag.attributes,
       /^\s*((:|v-bind:)([A-Za-z_$][\w$]*))$/g,
     )) {

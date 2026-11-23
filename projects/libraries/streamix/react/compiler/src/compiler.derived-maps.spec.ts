@@ -69,6 +69,30 @@ describe("React derived formula wrappers", () => {
     `, "local-derived.ts"))).toEqual([]);
   });
 
+  it("diagnoses only unsafe statically resolved named formulas", () => {
+    const source = `
+      import { atom, derived } from '@epikodelabs/streamix';
+      const count = atom(2);
+      const multiply = () => count * 2;
+      const alias = multiply;
+      async function load() { return 2; }
+      function explicit() { return count.value; }
+      function tracker(read) { return read(count); }
+      function local() { const count = 5; return count * 2; }
+      derived(alias);
+      derived(load);
+      derived(explicit);
+      derived(tracker);
+      derived(local);
+      function shadow(load) { return derived(load); }
+    `;
+    const result = transformReactJsx(source, "formulas.ts");
+    expect(errors(result).map(error => error.message)).toEqual([
+      jasmine.stringMatching(/named derived\(\) formula must read count.value/),
+      jasmine.stringMatching(/formulas must return synchronously/),
+    ]);
+  });
+
   it("lowers standalone formulas and validates nested formulas without adopting shadowed factories", () => {
     const result = transformReactJsx(`
       import { atom, derived } from "@epikodelabs/streamix";

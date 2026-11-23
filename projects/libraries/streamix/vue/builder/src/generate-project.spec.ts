@@ -117,7 +117,7 @@ describe('Vue builder production safety', () => {
     try {
       const source = join(workspace, sourceRoot);
       await mkdir(source, { recursive: true });
-      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><x-control v-model="state.name"/></template>`);
+      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><input type="checkbox" v-model="state.name"/></template>`);
 
       const capture = (promise: Promise<unknown>): Promise<Error> =>
         promise.then(() => { throw new Error('Expected regeneration to fail'); }, error => error as Error);
@@ -161,7 +161,7 @@ describe('Vue builder production safety', () => {
     const { generateVueProject } = await import('./generate-project');
     const workspace = await mkdtemp(join(tmpdir(), 'streamix-vue-aggregate-'));
     const sourceRoot = 'projects/apps/demo/src';
-    const broken = `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><x-control v-model="state.name"/></template>`;
+    const broken = `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><input type="checkbox" v-model="state.name"/></template>`;
     try {
       const source = join(workspace, sourceRoot);
       await mkdir(source, { recursive: true });
@@ -171,7 +171,7 @@ describe('Vue builder production safety', () => {
         .then(() => { throw new Error('Expected generation to fail'); }, (reason: unknown) => reason as Error);
       expect(error.message).toContain(`${relative(workspace, join(source, 'One.vue'))}:`);
       expect(error.message).toContain(`${relative(workspace, join(source, 'Two.vue'))}:`);
-      expect((error.message.match(/v-model on <x-control>/g) ?? []).length).toBe(2);
+      expect((error.message.match(/v-model on <input>/g) ?? []).length).toBe(2);
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
@@ -186,8 +186,8 @@ describe('Vue builder production safety', () => {
       await writeFile(join(source, 'Counter.vue'), `<script setup>import { atom } from '@epikodelabs/streamix'; const count = atom(1);</script><template>{{ count }}</template>`);
       await generateVueProject(workspace, sourceRoot);
       const before = await snapshotTree(join(workspace, '.angular'));
-      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><x-control v-model="state.name"/></template>`);
-      await expectAsync(generateVueProject(workspace, sourceRoot)).toBeRejectedWithError(/v-model on <x-control>/);
+      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><input type="checkbox" v-model="state.name"/></template>`);
+      await expectAsync(generateVueProject(workspace, sourceRoot)).toBeRejectedWithError(/v-model on <input>/);
       // The failed pass must not touch one byte of the served virtual tree.
       expect(await snapshotTree(join(workspace, '.angular'))).toEqual(before);
       const siblings = await readdir(join(workspace, '.angular/.streamix/demo'));
@@ -212,8 +212,8 @@ describe('Vue builder production safety', () => {
       const appDir = join(workspace, '.angular/.streamix/demo');
       await rename(join(appDir, 'src'), join(appDir, '.src-sx-backup-11111111-2222-3333-4444-555555555555'));
       await mkdir(join(appDir, '.src-sx-stage-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'), { recursive: true });
-      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><x-control v-model="state.name"/></template>`);
-      await expectAsync(generateVueProject(workspace, sourceRoot)).toBeRejectedWithError(/v-model on <x-control>/);
+      await writeFile(join(source, 'Broken.vue'), `<script setup>import { scope } from '@epikodelabs/streamix'; const state = scope({ name: '' });</script><template><input type="checkbox" v-model="state.name"/></template>`);
+      await expectAsync(generateVueProject(workspace, sourceRoot)).toBeRejectedWithError(/v-model on <input>/);
       // The sweep restored the backup into the live tree and cleaned the
       // abandoned stage before the failing pass ran.
       expect(await snapshotTree(join(workspace, '.angular'))).toEqual(before);
