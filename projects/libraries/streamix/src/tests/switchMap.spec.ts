@@ -172,6 +172,48 @@ describe('switchMap', () => {
     expect(notify).toBeUndefined();
   });
 
+  it('keeps independent readiness listeners across teardown', async () => {
+    const listeners = new Set<() => void>();
+    const observed: string[] = [];
+    let done = false;
+    const source: StreamixSource<number> = {
+      pollSync: () => done
+        ? { status: 'available', result: DONE }
+        : { status: 'unavailable' },
+      onReady(listener) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      next: async () => DONE,
+    };
+    const original = () => { observed.push('original'); };
+    const stopOriginal = source.onReady!(original);
+    const iterator = switchMap<number, number>(value => [value]).apply(source);
+    const later = () => { observed.push('later'); };
+    const stopLater = source.onReady!(later);
+
+    try {
+      expect(listeners.size).toBe(3);
+      for (const listener of [...listeners]) listener();
+      expect(observed).toEqual(['original', 'later']);
+
+      done = true;
+      for (const listener of [...listeners]) listener();
+      expect(await iterator.next()).toEqual(DONE);
+
+      // switchMap unregistered only its own drain; both independent
+      // listeners survive and still receive later readiness notifications.
+      expect(listeners.size).toBe(2);
+      observed.length = 0;
+      for (const listener of [...listeners]) listener();
+      expect(observed).toEqual(['original', 'later']);
+    } finally {
+      stopOriginal();
+      stopLater();
+      await iterator.return?.();
+    }
+  });
+
   it('uses async pull when a polling source has no readiness notifications', async () => {
     let calls = 0;
     const next = jasmine.createSpy('next').and.callFake(async () => ++calls === 1 ? NEXT(7) : DONE);
