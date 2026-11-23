@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveModuleFormula } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -1316,8 +1316,8 @@ function derivedAtomValueReadEdits(
       const callback = unwrapCast(node.arguments[0]);
       if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
         lowerFormula(callback, false);
-      } else if (ts.isIdentifier(callback) && !isShadowedIn(callback, file, callback.text, false)) {
-        const resolved = resolveModuleFormula(file, callback, unwrapCast);
+      } else if (ts.isIdentifier(callback)) {
+        const resolved = resolveNamedFormula(callback, unwrapCast);
         if (resolved) lowerFormula(resolved, true);
       }
     }

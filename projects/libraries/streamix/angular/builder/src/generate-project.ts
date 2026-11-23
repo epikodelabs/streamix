@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { createStreamixProgram, createTokenSourceMap, injectIntrospectionActivation, mapVirtualTypeScriptRoots } from '@epikodelabs/streamix/compiler';
+import { createStreamixProgram, createTokenSourceMap, injectIntrospectionActivation, mapVirtualTypeScriptRoots, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -1016,20 +1016,6 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
   };
   collectAtoms(file);
 
-  const resolveFormula = (expression: ts.Expression, seen = new Set<ts.Symbol>()):
-    ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined => {
-    const value = unwrapReactiveInitializer(expression);
-    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return value;
-    if (!ts.isIdentifier(value)) return undefined;
-    const symbol = checker.getSymbolAtLocation(value);
-    if (!symbol || seen.has(symbol)) return undefined;
-    seen.add(symbol);
-    const declaration = symbol.valueDeclaration;
-    if (declaration && ts.isFunctionDeclaration(declaration)) return declaration;
-    if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer &&
-        (declaration.parent.flags & ts.NodeFlags.Const)) return resolveFormula(declaration.initializer, seen);
-    return undefined;
-  };
   const edits: Array<{ start: number; end: number; replacement: string }> = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -1037,9 +1023,11 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
       factoryKind(node.expression) === 'derived' &&
       node.arguments.length > 0
     ) {
-      const named = ts.isIdentifier(unwrapReactiveInitializer(node.arguments[0]));
-      const callback = resolveFormula(node.arguments[0]);
-      if (callback?.body) {
+      const argument = unwrapReactiveInitializer(node.arguments[0]);
+      const named = ts.isIdentifier(argument);
+      const callback = named ? resolveNamedFormula(argument, unwrapReactiveInitializer, checker) : argument;
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ||
+          ts.isFunctionDeclaration(callback)) && callback.body) {
         if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           const { line, character } = file.getLineAndCharacterOfPosition(callback.getStart(file));
           throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: derived() formulas must return synchronously. Use flow() for async work.`);

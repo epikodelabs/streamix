@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveModuleFormula } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -2232,8 +2232,8 @@ export function transformReactJsx(
     // calls, nested formulas, and classes that need no JSX adapter.
     if (isDerivedCall(node) && node.arguments[0]) {
       const argument = unwrapCast(node.arguments[0]);
-      const named = ts.isIdentifier(argument) && !isShadowedName(argument.text, argument, sourceFile);
-      const callback = named ? resolveModuleFormula(sourceFile, argument, unwrapCast) : argument;
+      const named = ts.isIdentifier(argument);
+      const callback = named ? resolveNamedFormula(argument, unwrapCast, checker) : argument;
       if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback))) {
         if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           diagnostics.push(diagnostic(argument, "error",

@@ -21,29 +21,36 @@ export function hoistedVarDeclarations(scope: ts.Node): readonly ts.VariableDecl
   return declarations;
 }
 
-/** Resolves a module-local named formula, following immutable identifier aliases. */
-export function resolveModuleFormula(
-  file: ts.SourceFile,
+const lexicalCheckers = new WeakMap<ts.SourceFile, ts.TypeChecker>();
+
+function lexicalChecker(file: ts.SourceFile): ts.TypeChecker {
+  const cached = lexicalCheckers.get(file);
+  if (cached) return cached;
+  const options = { noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = name => name === file.fileName ? file : undefined;
+  const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
+  lexicalCheckers.set(file, checker);
+  return checker;
+}
+
+/** Resolve function declarations and immutable aliases in their lexical scope. */
+export function resolveNamedFormula(
   reference: ts.Identifier,
   unwrap: (expression: ts.Expression) => ts.Expression,
+  checker = lexicalChecker(reference.getSourceFile()),
 ): ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined {
-  const seen = new Set<string>();
-  let name = reference.text;
-  while (!seen.has(name)) {
-    seen.add(name);
-    let initializer: ts.Expression | undefined;
-    for (const statement of file.statements) {
-      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name && statement.body) return statement;
-      if (!ts.isVariableStatement(statement) || (statement.declarationList.flags & ts.NodeFlags.Const) === 0) continue;
-      initializer = statement.declarationList.declarations.find(declaration =>
-        ts.isIdentifier(declaration.name) && declaration.name.text === name)?.initializer;
-      if (initializer) break;
-    }
-    if (!initializer) return undefined;
-    const value = unwrap(initializer);
-    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return value;
-    if (!ts.isIdentifier(value)) return undefined;
-    name = value.text;
+  const seen = new Set<ts.Symbol>();
+  let value: ts.Expression = reference;
+  while (ts.isIdentifier(value)) {
+    const symbol = checker.getSymbolAtLocation(value);
+    if (!symbol || seen.has(symbol)) return undefined;
+    seen.add(symbol);
+    const declaration = symbol.valueDeclaration;
+    if (declaration && ts.isFunctionDeclaration(declaration) && declaration.body) return declaration;
+    if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer ||
+        (declaration.parent.flags & ts.NodeFlags.Const) === 0) return undefined;
+    value = unwrap(declaration.initializer);
   }
-  return undefined;
+  return ts.isArrowFunction(value) || ts.isFunctionExpression(value) ? value : undefined;
 }
