@@ -285,6 +285,8 @@ export class RendererScheduler {
         }
 
         this.dirtyFlags[id] = false;
+        // A binding may destroy itself and recycle its slot before throwing.
+        const sink = this.errorSinks[id];
 
         try {
           this.bindings[id]?.();
@@ -293,7 +295,6 @@ export class RendererScheduler {
           // other queued bindings. The owning consumer's sink routes the
           // failure to its application's ErrorHandler; the console fallback
           // covers raw schedulers created outside an Angular context.
-          const sink = this.errorSinks[id];
           if (sink) {
             try { sink(error); }
             catch (reportError) {
