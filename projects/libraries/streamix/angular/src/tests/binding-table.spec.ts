@@ -10,6 +10,7 @@ import {
   ɵsxStyle,
   ɵsxStyleMap,
   ɵsxText,
+  ɵsxTextNode,
 } from '../lib/binding-table';
 import {
   RendererScheduler,
@@ -60,6 +61,24 @@ idescribe('SxBindingTable', () => {
     expect(frame.scheduleCount).toBe(0);
 
     table.destroy();
+  });
+
+  it('creates a missing interpolation text node only for an empty container', () => {
+    const table = createBindingTable(2);
+    const source = atom('hi');
+
+    const empty = document.createElement('p');
+    ɵsxTextNode(table, 0, empty, source);
+    expect(empty.textContent).toBe('hi');
+
+    const mixed = document.createElement('p');
+    mixed.appendChild(document.createElement('b'));
+    expect(() => ɵsxTextNode(table, 1, mixed, source))
+      .toThrowError(/authored position cannot be recovered/);
+    expect(mixed.childNodes.length).toBe(1);
+
+    table.destroy();
+    source.dispose();
   });
 
   it('uses one table scheduler entry for many dirty slots', () => {
