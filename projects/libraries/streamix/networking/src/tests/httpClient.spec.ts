@@ -132,6 +132,24 @@ describe('http client', () => {
     await expectAsync(collect(stream)).toBeRejected();
   });
 
+  it('releases a reader parked in response.json() when iteration returns', async () => {
+    const cancel = jasmine.createSpy('cancel').and.resolveTo();
+    const fetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      const response = new Response(null, { status: 200 });
+      spyOn(response, 'json').and.returnValue(new Promise(() => {}));
+      spyOnProperty(response, 'body', 'get').and.returnValue({ cancel } as unknown as ReadableStream);
+      return response;
+    });
+    const client = withFetch(fetch as typeof globalThis.fetch);
+    const iterator = client.request('/pending', readJson)[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    await expectAsync(iterator.return?.()).toBeResolved();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect((await pending).done).toBeTrue();
+  });
+
   it('combines caller cancellation with stream cancellation', async () => {
     const caller = new AbortController();
     let seenSignal: AbortSignal | undefined;
