@@ -59,7 +59,13 @@ export function equalClass(previous: unknown, next: unknown): boolean {
   return Boolean(previous) === Boolean(next);
 }
 
-/** Reactive class-map value accepted by the generated class-map writer. */
+/**
+ * Reactive class-map value accepted by the generated class-map writer.
+ *
+ * Treat the map as immutable: the binding uses reference equality, so replace
+ * the object to publish changes. Mutating a previously rendered map and
+ * setting the same reference again is intentionally ignored.
+ */
 export type SxClassMap = Readonly<Record<string, unknown>>;
 
 type OwnedMapWriter<T> = ((value: T | null | undefined) => void) & {
@@ -117,7 +123,13 @@ export function writeClassMap(
   return write;
 }
 
-/** Reactive style-map value accepted by the generated style-map writer. */
+/**
+ * Reactive style-map value accepted by the generated style-map writer.
+ *
+ * Treat the map as immutable: the binding uses reference equality, so replace
+ * the object to publish changes. Mutating a previously rendered map and
+ * setting the same reference again is intentionally ignored.
+ */
 export type SxStyleMap = Readonly<Record<string, unknown>>;
 
 const SECURITY_SENSITIVE_STYLE_PROPERTIES = new Set([
