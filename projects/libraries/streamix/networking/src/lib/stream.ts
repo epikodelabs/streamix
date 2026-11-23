@@ -64,6 +64,12 @@ export class AsyncQueue<T> {
   private closed = false;
   private error: Error | undefined;
 
+  /** Number of buffered values awaiting a read. */
+  get size(): number { return this.values.length; }
+
+  /** Whether a read is parked and can accept a value without buffering. */
+  get waiting(): boolean { return this.waiter !== undefined; }
+
   push(value: T): void {
     if (this.closed || this.error) return;
 

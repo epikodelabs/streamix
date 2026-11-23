@@ -288,6 +288,63 @@ idescribe('webSocket', () => {
     expect(lastWs.sent).toEqual([]);
   });
 
+  it('fails a consumer that exceeds the incoming queue limit', async () => {
+    const stream = webSocket<string>('ws://test', {
+      factory,
+      codec: textWebSocketCodec,
+      maxIncoming: 1,
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+
+    lastWs.triggerRawMessage('first');
+    expect((await iterator.next()).value).toBe('first');
+
+    lastWs.triggerRawMessage('buffered');
+    lastWs.triggerRawMessage('overflow');
+
+    await expectAsync(iterator.next()).toBeRejectedWithError(/incoming queue limit exceeded \(1\)/);
+  });
+
+  it('drops pre-open sends beyond the outgoing queue limit', () => {
+    const stream = webSocket<string>('ws://test', {
+      factory,
+      codec: textWebSocketCodec,
+      maxOutgoing: 1,
+    });
+
+    expect(stream.send('one')).toBeTrue();
+    expect(stream.send('two')).toBeFalse();
+    lastWs.triggerOpen();
+    expect(lastWs.sent).toEqual(['one']);
+    stream.close();
+  });
+
+  it('skips undecodable frames when configured', async () => {
+    const errors: unknown[] = [];
+    const stream = webSocket<any>('ws://test', {
+      factory,
+      codec: jsonWebSocketCodec,
+      codecError: 'skip',
+      onCodecError: error => errors.push(error),
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    const pending = iterator.next();
+
+    lastWs.triggerRawMessage('{');
+    expect(errors.length).toBe(1);
+
+    lastWs.triggerRawMessage('{"ok":1}');
+    expect((await pending).value).toEqual({ ok: 1 });
+    stream.close();
+  });
+
+  it('rejects invalid queue limits', () => {
+    expect(() => webSocket('ws://test', { factory, codec: textWebSocketCodec, maxIncoming: -1 }))
+      .toThrowError(RangeError, /maxIncoming/);
+    expect(() => webSocket('ws://test', { factory, codec: textWebSocketCodec, maxOutgoing: 1.5 }))
+      .toThrowError(RangeError, /maxOutgoing/);
+  });
+
   it('discards accepted frames when the socket fails before delivery', async () => {
     const stream = webSocket<string>('ws://test', { factory, codec: textWebSocketCodec });
     const iterator = stream[Symbol.asyncIterator]();
