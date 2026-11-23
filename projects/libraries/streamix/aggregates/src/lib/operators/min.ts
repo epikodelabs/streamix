@@ -6,6 +6,7 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * This terminal operator consumes every value, retaining the minimum seen so far as the stream progresses.
  * A comparator may be provided to customize how values are ordered (asynchronous comparators are supported).
  * Once the source completes, the minimum is emitted exactly once; empty sources result in `DONE` without emission.
+ * With the default comparator, a `NaN` input keeps the result `NaN` regardless of its position.
  *
  * @template T The type of the values in the source stream.
  * @param comparator Optional comparison function. It should return a negative number when `a < b`, zero when equal,
@@ -40,6 +41,17 @@ export const min = <T = any>(
           if (!hasMin) {
             minValue = value;
             hasMin = true;
+            continue;
+          }
+
+          if (
+            !comparator &&
+            typeof value === "number" &&
+            typeof minValue === "number" &&
+            (Number.isNaN(value) || Number.isNaN(minValue))
+          ) {
+            // Any NaN keeps the result NaN regardless of input order.
+            minValue = NaN as unknown as T;
             continue;
           }
 
