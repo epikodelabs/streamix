@@ -116,6 +116,24 @@ describe('observeOn', () => {
     }
   });
 
+  it('delivers scheduled values before a source error', async () => {
+    const failure = new Error('boom');
+    let step = 0;
+    const source = {
+      async next(): Promise<IteratorResult<number>> {
+        step += 1;
+        if (step === 1) return { done: false, value: 1 };
+        if (step === 2) return { done: false, value: 2 };
+        throw failure;
+      },
+    };
+
+    const iterator = observeOn<number>('macrotask').apply(source);
+    expect(await iterator.next()).toEqual({ done: false, value: 1 });
+    expect(await iterator.next()).toEqual({ done: false, value: 2 });
+    await expectAsync(iterator.next()).toBeRejectedWith(failure);
+  });
+
   it('should handle empty streams', async () => {
     const values: number[] = [];
 
