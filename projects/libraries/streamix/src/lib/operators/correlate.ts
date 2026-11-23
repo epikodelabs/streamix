@@ -108,8 +108,8 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
       for (const entry of pending.values()) if (entry.timer) clearTimeout(entry.timer);
       pending.clear();
       early.clear();
-      void Promise.resolve(source.return?.()).catch(() => {});
-      void Promise.resolve(responseIt.return?.()).catch(() => {});
+      void Promise.resolve().then(() => source.return?.()).catch(() => {});
+      void Promise.resolve().then(() => responseIt.return?.()).catch(() => {});
     };
     const fail = (error: unknown) => { if (!stopped) { stop(); output.fail(normalizeError(error)); } };
     void (async () => {

@@ -114,11 +114,7 @@ export function createAsyncIterator<T>(opts: {
         state.queue.length = 0;
         const unsubscribe$ = unsubscribe?.();
         unsubscribe = null;
-        if (state.pullReject) {
-          const r = state.pullReject;
-          state.pullResolve = state.pullReject = null;
-          r(error);
-        }
+        for (const pull of state.pulls.splice(0)) pull.reject(error);
         state.clear();
         try {
           await unsubscribe$;

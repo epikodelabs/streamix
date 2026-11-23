@@ -79,11 +79,7 @@ export function createAsyncPushable<R>(options?: { conflate?: boolean }): AsyncP
       state.completed = true;
       state.pendingError = null;
       state.queue.length = 0;
-      if (state.pullReject) {
-        const r = state.pullReject;
-        state.pullResolve = state.pullReject = null;
-        r(error);
-      }
+      for (const pull of state.pulls.splice(0)) pull.reject(error);
       state.clear();
       return Promise.reject(error);
     },
@@ -115,10 +111,9 @@ export function createAsyncPushable<R>(options?: { conflate?: boolean }): AsyncP
 
     if (conflate) {
       // A consumer is already waiting: deliver immediately.
-      if (state.pullResolve) {
-        const r = state.pullResolve;
-        state.pullResolve = state.pullReject = null;
-        r({ done: false, value });
+      const pull = state.pulls.shift();
+      if (pull) {
+        pull.resolve({ done: false, value });
         readiness.notify();
         return;
       }

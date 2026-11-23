@@ -3,6 +3,25 @@ import { atom, flow, iterate, pipe, share } from '@epikodelabs/streamix';
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('share', () => {
+  it('keeps a shared reader usable when disposing its unused iterator throws synchronously', async () => {
+    const upstream = atom(3);
+    const op = share<number>();
+    const first = op.apply(upstream[Symbol.asyncIterator]());
+    const close = jasmine.createSpy('return').and.throwError('unused iterator cleanup failed');
+    const second = op.apply({
+      next: async () => ({ done: true, value: undefined }),
+      return: close,
+    });
+    try {
+      expect(await second.next()).toEqual({ done: false, value: 3 });
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      await first.return?.();
+      await second.return?.();
+      upstream.dispose();
+    }
+  });
+
   it('starts a fresh session after finite completion', async () => {
     const op = share<number>();
     const collect = async (value: number) => {

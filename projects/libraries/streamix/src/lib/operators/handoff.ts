@@ -77,7 +77,7 @@ export interface HandoffOptions<T, R> {
  *
  * `prepare` and `ready` should honor their abort signal. The latest hooks
  * gate normal completion. Cancellation aborts pending work and closes reads
- * immediately. Awaiting cancellation also waits for outstanding preparations
+ * immediately. Only one pending next() call is supported. Awaiting cancellation also waits for outstanding preparations
  * and resource disposal. After normal completion, superseded preparations
  * may settle in the background. Set `awaitSupersededOnCompletion` when the
  * resources depend on an owning session that will be closed.
@@ -127,6 +127,7 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
     let unreadController: AbortController | undefined;
     let pendingController: AbortController | undefined;
     let waiting = false;
+    let pendingRead = false;
     let outputClosePending = false;
     let latestPending = false;
     let closing: Promise<void> | undefined;
@@ -247,6 +248,7 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
     })();
     return {
       next: () => {
+        if (pendingRead) return Promise.reject(new TypeError('handoff() already has a pending next()'));
         if (hasUnread) {
           // A buffered resource is delivered even after the source completed.
           const resource = unread as R;
@@ -263,8 +265,10 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
           return Promise.resolve({ done: false, value: resource });
         }
         if (!stopped) waiting = true;
+        pendingRead = true;
         return output.next().then(result => {
           waiting = false;
+          pendingRead = false;
           if (result.done) {
             releaseActive();
             releaseUnread();
@@ -272,6 +276,7 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
           return result;
         }, error => {
           waiting = false;
+          pendingRead = false;
           throw error;
         });
       },

@@ -18,6 +18,19 @@ function controlledSource<T>() {
 }
 
 describe('handoff', () => {
+  it('rejects a second pending read and keeps delivering subsequent resources', async () => {
+    const upstream = controlledSource<number>();
+    const output = handoff<number, number>({ prepare: value => value, ready() {}, dispose() {} }).apply(upstream.source);
+    const first = output.next();
+    await expectAsync(output.next()).toBeRejectedWithError(TypeError, /pending next/);
+    upstream.emit(1);
+    expect(await first).toEqual({ done: false, value: 1 });
+    const second = output.next();
+    upstream.emit(2);
+    expect(await second).toEqual({ done: false, value: 2 });
+    await output.return?.();
+  });
+
   it('emits each ready resource and disposes the previous one after its successor is ready', async () => {
     const source = atom<number>();
     const events: string[] = [];
