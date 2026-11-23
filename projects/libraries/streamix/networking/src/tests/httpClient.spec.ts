@@ -309,6 +309,43 @@ describe('execution middleware', () => {
     });
   }
 
+  it('retries idempotent requests on retryable statuses by default', async () => {
+    let attempts = 0;
+    const fetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      attempts += 1;
+      return attempts < 3
+        ? new Response('busy', { status: 503 })
+        : jsonResponse({ ok: true });
+    });
+    const client = withFetch(fetch).withDefaults(useRetry(2, 0));
+
+    expect(await collect(client.request('/retry', readJson))).toEqual([{ ok: true }]);
+    expect(attempts).toBe(3);
+  });
+
+  it('does not retry non-idempotent methods or non-retryable statuses by default', async () => {
+    let postAttempts = 0;
+    const postFetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      postAttempts += 1;
+      return new Response('busy', { status: 503 });
+    });
+    const postClient = withFetch(postFetch).withDefaults(useRetry(2, 0));
+
+    await expectAsync(collect(postClient.request('/post', readJson, { method: 'POST' })))
+      .toBeRejected();
+    expect(postAttempts).toBe(1);
+
+    let getAttempts = 0;
+    const getFetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      getAttempts += 1;
+      return new Response('missing', { status: 404 });
+    });
+    const getClient = withFetch(getFetch).withDefaults(useRetry(2, 0));
+
+    await expectAsync(collect(getClient.request('/missing', readJson))).toBeRejected();
+    expect(getAttempts).toBe(1);
+  });
+
   it('honors retry predicates', async () => {
     let attempts = 0;
     const client = createHttpClient().withDefaults(
