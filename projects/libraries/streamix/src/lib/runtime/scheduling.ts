@@ -202,5 +202,15 @@ export function getScheduler(): Scheduler { return runtimeScheduling.scheduler; 
 
 export function isTransactionActive(): boolean { return runtimeScheduling.isTransactionActive(); }
 export function finalizeAfterTransaction(callback: () => void): void { runtimeScheduling.finalizeAfterTransaction(callback); }
+/**
+ * Batches synchronous atom writes into one commit.
+ *
+ * Transaction notifications are state-based: when the committed value equals
+ * the last notified value, subscribers are not called. This covers setting an
+ * equal primitive, writing the same object reference again, and a
+ * change-then-restore sequence inside one transaction. Direct writes outside
+ * a transaction are event-based and do notify subscribers even for an equal
+ * value. Derived atoms keep their own equality gate in both cases.
+ */
 export function transaction<T>(fn: () => T extends PromiseLike<any> ? never : T): T { return runtimeScheduling.transaction(fn); }
 
