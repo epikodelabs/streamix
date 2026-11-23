@@ -1,4 +1,5 @@
 import ts from "typescript";
+import remapping from "@jridgewell/remapping";
 
 /** A source map v3 whose only source is the authored file text. */
 export interface TokenSourceMap {
@@ -190,4 +191,11 @@ export function createTokenSourceMap(source: string, generated: string, fileName
     }).join(",");
   }).join(";");
   return { version: 3, file: fileName.split(/[\\/]/).pop() || fileName, sources: [fileName], sourcesContent: [source], names: [], mappings };
+}
+
+/** Compose generated-to-authored stages in reverse transform order for Vite. */
+export function composeStreamixSourceMaps(maps: TokenSourceMap[]) {
+  const map = remapping(maps, () => null, { decodedMappings: false });
+  // remapping's return type includes decoded mappings regardless of options.
+  return { ...map, mappings: map.mappings as string };
 }
