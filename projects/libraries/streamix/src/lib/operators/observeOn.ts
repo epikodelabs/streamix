@@ -148,6 +148,9 @@ export const observeOn = <T = any>(context: "microtask" | "macrotask" | "idle") 
         // Wait for all scheduled emissions before completing
         await waitForPending();
       } catch (err) {
+        // Preserve ordering: values accepted before the failure are emitted
+        // in their scheduled turn, then the terminal error follows.
+        await waitForPending();
         output.fail(normalizeError(err));
       } finally {
         if (!output.disposed) output.dispose();
