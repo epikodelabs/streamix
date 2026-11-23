@@ -21,6 +21,35 @@ idescribe('compiled sx block runtime', () => {
     expect(block.first).toBe(span);
   });
 
+  it('builds fragments in the supplied owner document', () => {
+    const iframe = document.body.appendChild(document.createElement('iframe'));
+    try {
+      const doc = iframe.contentDocument!;
+      const span = doc.createElement('span');
+      const range = ɵcreateSxFragmentRange([span]);
+
+      expect(range.fragment.ownerDocument).toBe(doc);
+      expect(range.first).toBe(span);
+      expect(range.last).toBe(span);
+    } finally {
+      iframe.remove();
+    }
+  });
+
+  it('uses an explicit document for an empty fragment', () => {
+    const iframe = document.body.appendChild(document.createElement('iframe'));
+    try {
+      const doc = iframe.contentDocument!;
+      const range = ɵcreateSxFragmentRange([], doc);
+
+      expect(range.fragment.ownerDocument).toBe(doc);
+      expect(range.first).toBe(range.last);
+      expect(range.first.nodeType).toBe(Node.COMMENT_NODE);
+    } finally {
+      iframe.remove();
+    }
+  });
+
   it('updates compiler-created nodes directly', () => {
     const span = document.createElement('span');
     const text = document.createTextNode('');
