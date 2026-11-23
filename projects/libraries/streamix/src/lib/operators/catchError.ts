@@ -1,5 +1,6 @@
 import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Operator } from "../atoms";
 import { normalizeError } from "../atoms";
+import { toAsyncIterable, type PipeInput } from "../atoms/pipe";
 
 /**
  * Creates a stream operator that catches errors from the source stream and handles them.
@@ -9,28 +10,47 @@ import { normalizeError } from "../atoms";
  * pull, preventing the error from propagating further down the pipeline.
  *
  * - **Error Handling:** The `handler` is executed only for the first error encountered.
- * - **Completion:** After the handler runs, the operator completes, terminating
- *   the stream's flow. No value is emitted for the suppressed error.
- * - **Subsequent Errors:** Any errors after the first will be re-thrown.
+ * - **Recovery:** When the handler returns a stream, promise, value, or iterable,
+ *   that fallback is consumed and its values are emitted in place of the failed
+ *   source. Returning `undefined` (or a `Promise<void>`) keeps the
+ *   side-effect-and-complete behavior: no value is emitted for the suppressed error.
+ * - **Completion:** After the handler or fallback finishes, the operator completes.
+ * - **Subsequent Errors:** Any errors from the fallback will be re-thrown.
  *
- * This is useful for error-handling strategies where you want to perform a specific
- * cleanup action and then gracefully terminate the stream.
+ * This is useful for error-handling strategies that clean up and terminate, or
+ * that recover with a fallback stream.
  *
  * @template T The type of the values emitted by the stream.
- * @param handler The function to call when an error is caught. It can return a `void` or a `Promise<void>`.
+ * @param handler The function to call when an error is caught. It may return a
+ * fallback {@link PipeInput}, `void`, or a promise of either.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.
  */
 export const catchError = <T = any>(
-  handler: (error: any) => MaybePromise<void> = () => {}
+  handler: (error: any) => MaybePromise<void | PipeInput<T>> = () => {}
 ) =>
   createOperator<T, T>('catchError', function (this: Operator, source) {
     let errorCaughtAndHandled = false;
     let completed = false;
+    let fallback: AsyncIterator<T> | undefined;
+
+    const pullFallback = async (): Promise<IteratorResult<T>> => {
+      const result = await fallback!.next();
+      if (result.done) {
+        completed = true;
+        fallback = undefined;
+        return DONE;
+      }
+      return NEXT(result.value);
+    };
 
     return {
       next: async () => {
-        if (errorCaughtAndHandled || completed) {
+        if (completed) {
           return DONE;
+        }
+
+        if (fallback) {
+          return pullFallback();
         }
 
         try {
@@ -46,13 +66,24 @@ export const catchError = <T = any>(
           if (!errorCaughtAndHandled) {
             errorCaughtAndHandled = true;
             const handlerResult = handler(normalizedError);
-            if (isPromiseLike(handlerResult)) await handlerResult;
-            completed = true;
-            return DONE;
+            const recovered = isPromiseLike(handlerResult) ? await handlerResult : handlerResult;
+            if (recovered === undefined) {
+              completed = true;
+              return DONE;
+            }
+            fallback = toAsyncIterable(recovered as PipeInput<T>)[Symbol.asyncIterator]();
+            return pullFallback();
           }
 
           throw normalizedError;
         }
-      }
+      },
+      async return(value?: any) {
+        completed = true;
+        const closing = fallback;
+        fallback = undefined;
+        try { await closing?.return?.(); } finally { await source.return?.(value); }
+        return DONE;
+      },
     };
   });
