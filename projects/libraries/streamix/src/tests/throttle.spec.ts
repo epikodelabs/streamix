@@ -26,6 +26,43 @@ describe('throttle', () => {
     expect(output).toEqual([1, 3, 4]);
   });
 
+  it('does not emit a trailing value when the cooldown stayed empty', async () => {
+    const output: number[] = [];
+    const subject: Writable<any> = atom<number>();
+    const reader = (async () => {
+      for await (const v of iterate(pipe(subject, throttle<number>(40)))) {
+        output.push(v);
+      }
+    })();
+
+    subject.next(1);
+    await sleep(60);
+    subject.dispose();
+    await reader;
+
+    expect(output).toEqual([1]);
+  });
+
+  it('flushes only the final value suppressed in a cooldown window', async () => {
+    const output: number[] = [];
+    const subject: Writable<any> = atom<number>();
+    const reader = (async () => {
+      for await (const v of iterate(pipe(subject, throttle<number>(40)))) {
+        output.push(v);
+      }
+    })();
+
+    subject.next(1);
+    subject.next(2);
+    subject.next(3);
+    subject.next(4);
+    await sleep(60);
+    subject.dispose();
+    await reader;
+
+    expect(output).toEqual([1, 4]);
+  });
+
   it('should complete after source completes', async () => {
     const subject: Writable<any> = atom<number>();
 
