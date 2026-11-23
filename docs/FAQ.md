@@ -414,6 +414,10 @@ therefore behaves more like an RxJS `BehaviorSubject` (or a source shared with
   per atom instance. The factory runs when the producer activates (first
   subscriber / first pull), not once per subscriber. All subscribers share
   that single producer.
+- Reading a flow through a derived formula (or `.value`) does not activate it.
+  While no consumer has started the producer, dependent formulas see the
+  unavailable sentinel and stay silent. Subscribe to the flow (or `iterate`
+  it) to start it; the derived chain then receives the value.
 - Cold behaviour lives in the *factory call*: each call to `flow(...)`,
   `interval(...)`, `from(...)`, etc. creates a separate cold-to-hot instance
   with its own producer and state.
