@@ -117,6 +117,23 @@ idescribe("jsonp", () => {
     expect(refs.removedScript).toBe(refs.appendedScript);
   });
 
+  it("rejects and cleans up a request that never invokes its callback", async () => {
+    const refs = setupJsonpMock(undefined, false);
+
+    const stream = jsonp("https://example.com/never.jsonp", "callback", 10);
+
+    await expectAsync(firstValueFrom(stream)).toBeRejectedWithError(/timed out after 10ms/);
+    expect(refs.callbackName && (window as any)[refs.callbackName]).toBeFalsy();
+    expect(refs.removedScript).toBe(refs.appendedScript);
+  });
+
+  it("rejects an invalid timeout", () => {
+    expect(() => jsonp("https://example.com/data", "callback", -1)).toThrowError(
+      RangeError,
+      /non-negative finite number/,
+    );
+  });
+
   it("should cleanup even if iterator is closed early", async () => {
     const testData = { hello: "world" };
     const refs = setupJsonpMock(testData);
