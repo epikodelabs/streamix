@@ -47,22 +47,37 @@ export function createSubscription(
   /** Internal mutable subscription state */
   let _unsubscribed = false;
   let completion: Promise<unknown> | undefined;
+  let tearingDown = false;
+  let reentrant: PromiseWithResolvers<unknown> | undefined;
 
   const unsubscribe = (): MaybePromise => {
     if (!_unsubscribed) {
       _unsubscribed = true;
-      __streamixDebugDispose(subscription, 'unsubscribe');
+      tearingDown = true;
       try {
+        __streamixDebugDispose(subscription, 'unsubscribe');
         const result: unknown = teardown?.();
+        if (reentrant) reentrant.resolve(result === reentrant.promise ? undefined : result);
         if (isPromiseLike(result)) {
-          completion = Promise.resolve(result);
+          completion = reentrant?.promise ?? Promise.resolve(result);
           void completion.catch(() => {});
           return completion;
         }
         return result;
       } catch (err) {
+        reentrant?.reject(err);
         console.error("Error during unsubscribe callback:", err);
+      } finally {
+        tearingDown = false;
+        reentrant = undefined;
       }
+    }
+    if (tearingDown) {
+      if (!reentrant) {
+        reentrant = Promise.withResolvers<unknown>();
+        void reentrant.promise.catch(() => {});
+      }
+      return reentrant.promise;
     }
     return completion;
   };

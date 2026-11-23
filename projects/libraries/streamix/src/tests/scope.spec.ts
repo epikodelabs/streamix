@@ -14,6 +14,7 @@ import {
   pipe,
   pipeExpr,
   scope,
+  setCurrentScope,
   startWith,
   transaction,
   type Scope
@@ -24,6 +25,25 @@ type IsAny<T> = 0 extends (1 & T) ? true : false;
 type ExpectNotAny<T> = IsAny<T> extends true ? ['expected non-any type'] : true;
 
 describe('Scope System', () => {
+  it('releases tracking hooks when owned atoms are disposed before their scope', async () => {
+    const owner = scope({});
+    const baseline = owner.cleanups.size;
+    const owned = owner._ownedAtoms.size;
+    const previous = setCurrentScope(owner);
+    const children = [];
+    try {
+      for (let i = 0; i < 20; i++) children.push(atom(i), flow([i]));
+    } finally {
+      setCurrentScope(previous);
+    }
+    try {
+      await Promise.all(children.map(child => child.dispose()));
+      expect(owner.cleanups.size).toBe(baseline);
+      expect(owner._ownedAtoms.size).toBe(owned);
+    } finally {
+      await owner.dispose();
+    }
+  });
 
   describe('scope creation', () => {
     it('should create a scope', () => {

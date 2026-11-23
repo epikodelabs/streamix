@@ -550,10 +550,10 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     pending: Array<{ current: T; previous: T }>;
   };
 
-  const subs = new Map<Callback, Subscriber>();
+  const subs = new Set<Subscriber>();
 
   const finish = (sub: Subscriber): void => {
-    if (!subs.has(sub.callback)) return;
+    if (!subs.has(sub)) return;
     sub.busy = false;
     const queued = sub.pending.shift();
     if (queued !== undefined) invoke(sub, queued);
@@ -564,7 +564,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     let queued: { current: T; previous: T } | undefined = initial;
 
     while (queued !== undefined) {
-      if (!subs.has(sub.callback)) {
+      if (!subs.has(sub)) {
         sub.busy = false;
         sub.pending.length = 0;
         return;
@@ -604,11 +604,12 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
   return {
     get size() { return subs.size; },
     add(callback: Callback) {
-      subs.set(callback, { callback, busy: false, pending: [] });
+      const subscriber: Subscriber = { callback, busy: false, pending: [] };
+      subs.add(subscriber);
+      return subscriber;
     },
-    emit(callback: Callback, current: T, previous: T) {
-      const sub = subs.get(callback);
-      if (!sub) return;
+    emit(sub: Subscriber, current: T, previous: T) {
+      if (!subs.has(sub)) return;
       if (sub.busy) {
         if (conflate) sub.pending.length = 0;
         sub.pending.push({ current, previous });
@@ -616,9 +617,11 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
         invoke(sub, { current, previous });
       }
     },
-    delete(callback: Callback) { subs.delete(callback); },
+    delete(sub: Subscriber) {
+      subs.delete(sub);
+      sub.pending.length = 0;
+    },
     clear() { subs.clear(); },
-    has(callback: Callback) { return subs.has(callback); },
     broadcast(current: T, previous: T) {
       for (const sub of Array.from(subs.values())) {
         if (sub.busy) {
@@ -745,12 +748,18 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
     get subscriberCount() { return config.getSubscriberCount?.() ?? subs.size; },
 
     get value() {
-      const value = config.getValue(instance);
       const ctx = getCurrentFormulaContext();
-      if (ctx) {
-        ctx.dependencies.add(instance);
-        if (value === NO_INITIAL_VALUE) throw UNAVAILABLE_DEPENDENCY;
+      let value: T;
+      try {
+        value = config.getValue(instance);
+      } catch (error) {
+        // Record recoverable failed dependencies without registering a read
+        // rejected by the circular evaluation or disposal guards.
+        if (ctx && !config.getDisposed() && config.getError() === error) ctx.dependencies.add(instance);
+        throw error;
       }
+      ctx?.dependencies.add(instance);
+      if (ctx && value === NO_INITIAL_VALUE) throw UNAVAILABLE_DEPENDENCY;
       return value;
     },
 
@@ -783,10 +792,10 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
       if (subs.size >= config.maxSubscribers) {
         throw new Error(`Maximum subscriber limit (${config.maxSubscribers}) reached`);
       }
-      if (callback) subs.add(callback);
+      const subscriber = callback ? subs.add(callback) : undefined;
 
       const unsubscribe = createSubscription(async () => {
-        if (callback) subs.delete(callback);
+        if (subscriber) subs.delete(subscriber);
         await config.onUnsubscribe?.(callback, unsubscribe, instance);
       });
       config.onSubscribed?.(callback, unsubscribe, instance);
@@ -796,8 +805,8 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
       // subscriber queue rather than invoking the callback directly so async
       // callbacks keep the same serialization/conflation guarantees as normal
       // emissions.
-      if (callback && !config.getDisposed() && hasAtomEmitted(instance) && instance.safeValue !== NO_INITIAL_VALUE) {
-        subs.emit(callback, instance.safeValue, config.getPrevious(instance));
+      if (subscriber && !config.getDisposed() && hasAtomEmitted(instance) && instance.safeValue !== NO_INITIAL_VALUE) {
+        subs.emit(subscriber, instance.safeValue, config.getPrevious(instance));
       }
 
       return unsubscribe;
@@ -881,6 +890,8 @@ function fromIteratorInternal<T>(
   let instance!: Readable<T> & InternalAtomContainer & { fail(err: any, options?: { terminate?: boolean }): void };
   const subscriptions = new Set<Subscription>();
   let iterator: AsyncIterator<T> | undefined;
+  let acquiringIterator: Promise<void> | undefined;
+  let closingIterator: Promise<void> | undefined;
   const cleanupErrors: unknown[] = [];
   let awaitingNext = false;
   let execution: ExecutionSpan | undefined;
@@ -907,12 +918,20 @@ function fromIteratorInternal<T>(
   };
 
   const stopIterator = async (captureFailure: boolean) => {
+    if (acquiringIterator) await acquiringIterator;
+    if (closingIterator) return closingIterator;
     // Detach before awaiting return() so reentrant shutdown cannot close it twice.
     const closing = iterator;
     iterator = undefined;
     if (closing && typeof (closing as any).return === "function") {
+      const completion = Promise.withResolvers<void>();
+      closingIterator = completion.promise;
       try { await closing.return!(); }
       catch (error) { if (captureFailure) cleanupErrors.push(error); }
+      finally {
+        closingIterator = undefined;
+        completion.resolve();
+      }
     }
   };
 
@@ -949,7 +968,14 @@ function fromIteratorInternal<T>(
     const span = internalRuntime.beginExecution(instance, instance.name, internalRuntime.diagnostics.originOf(instance));
     execution = span;
     try {
-      iterator = source[Symbol.asyncIterator]();
+      const acquisition = Promise.withResolvers<void>();
+      acquiringIterator = acquisition.promise;
+      try {
+        iterator = source[Symbol.asyncIterator]();
+      } finally {
+        acquiringIterator = undefined;
+        acquisition.resolve();
+      }
       while (lifecycle.canEmit(session)) {
         awaitingNext = true;
         const requestedAt = span.reports ? performance.now() : undefined;
@@ -980,14 +1006,20 @@ function fromIteratorInternal<T>(
         executionExit = "complete";
         // Deliver the final analog value before consumers finish iteration.
         if (conflate) broadcastLatest();
+        const cleanupStart = cleanupErrors.length;
+        await stopIterator(true);
+        if (!lifecycle.canEmit(session)) return;
+        if (cleanupErrors.length > cleanupStart) {
+          executionExit = "error";
+          instance.fail(cleanupErrors[cleanupStart], { terminate: options?.terminateOnError });
+          return;
+        }
         await lifecycle.complete();
       }
     } catch (err) {
       executionExit = "error";
       if (lifecycle.canEmit(session)) {
-        errorValue = normalizeError(err);
-        isErrorState = true;
-        instance.fail(errorValue, { terminate: options?.terminateOnError });
+        instance.fail(err, { terminate: options?.terminateOnError });
       }
     } finally {
       if (execution === span) {
@@ -1088,6 +1120,7 @@ function fromIteratorInternal<T>(
   Object.assign(instance, {
     fail(err: any, errorOptions?: { terminate?: boolean }) {
       if (disposed) return;
+      const enteredError = !isErrorState;
       errorValue = normalizeError(err);
       isErrorState = true;
       for (const h of errorHandlers) try { h(errorValue); } catch {}
@@ -1095,6 +1128,9 @@ function fromIteratorInternal<T>(
 
       if (errorOptions?.terminate ?? false) {
         void lifecycle.dispose("error");
+      } else if (enteredError && isErrorState && !disposed) {
+        notifyChangeHandlers(instance);
+        getScheduler().flush();
       }
     }
   });
@@ -1247,17 +1283,25 @@ export function flow<T>(
           signal.addEventListener("abort", () => cleanupDeps?.(), { once: true });
 
           const iterator = getIterator(produced);
+          let completed = false;
 
           try {
             while (!signal.aborted) {
               const result = await raceNext(iterator, signal);
-              if (signal.aborted || result.done) break;
+              if (signal.aborted) break;
+              if (result.done) {
+                completed = true;
+                break;
+              }
               yield result.value;
             }
           } finally {
             cleanupDeps?.();
             try { await iterator.return?.(); }
-            catch (error) { if (stopped) cleanupErrors.push(error); }
+            catch (error) {
+              if (stopped) cleanupErrors.push(error);
+              else if (completed && !signal.aborted) throw error;
+            }
           }
         }
 
@@ -1492,6 +1536,7 @@ export function atom<T = any>(
     set(value: T) { this.next(value); },
     fail(err: any, errorOptions?: { terminate?: boolean }) {
       if (disposed) return;
+      const enteredError = !isErrorState;
       errorValue = normalizeError(err);
       isErrorState = true;
 
@@ -1512,15 +1557,21 @@ export function atom<T = any>(
         subs.clear();
         errorHandlers.clear();
         cleanupRuntime();
-      } else if (propagateErrors) {
-        instance[MARK_DIRTY]();
+      } else {
+        if (propagateErrors) instance[MARK_DIRTY]();
+        if (enteredError && isErrorState && !disposed) {
+          notifyChangeHandlers(instance);
+          getScheduler().flush();
+        }
       }
     },
     recover() {
       if (disposed || !isErrorState) return;
       isErrorState = false;
       errorValue = undefined;
+      notifyChangeHandlers(instance);
       instance[MARK_DIRTY]();
+      getScheduler().flush();
     },
     clearError() { this.recover?.(); },
   });
@@ -1827,9 +1878,11 @@ export function derived<T>(...args: any[]): Readable<T> {
     const { result: next } = compute();
     setDirty(false);
 
+    const recovered = isErrorState;
     isErrorState = false;
     errorValue = undefined;
 
+    if (recovered && Object.is(current, next)) notifyChangeHandlers(instance);
     commitValue(next);
   };
 
@@ -1843,6 +1896,7 @@ export function derived<T>(...args: any[]): Readable<T> {
         notifyPending = false;
       }
     } catch (err) {
+      const enteredError = !isErrorState;
       errorValue = normalizeError(err);
       isErrorState = true;
       setDirty(false);
@@ -1850,6 +1904,7 @@ export function derived<T>(...args: any[]): Readable<T> {
       if (terminateOnError) {
         instance.dispose();
       } else {
+        if (enteredError) notifyChangeHandlers(instance);
         // Report the error through the error channel instead of re-broadcasting
         // the stale last value, which would surface as a duplicate emission.
         for (const h of errorHandlers) try { h(errorValue); } catch {}
@@ -1891,8 +1946,10 @@ export function derived<T>(...args: any[]): Readable<T> {
           }
         } catch (err) {
           initialized = true;
+          const enteredError = !isErrorState;
           errorValue = normalizeError(err);
           isErrorState = true;
+          if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
           for (const h of errorHandlers) try { h(errorValue); } catch {}
           if (terminateOnError) {
             instance.dispose();
@@ -1904,8 +1961,10 @@ export function derived<T>(...args: any[]): Readable<T> {
           recompute();
           if (notifyPending && subs.size > 0) instance[MARK_DIRTY]();
         } catch (err) {
+          const enteredError = !isErrorState;
           errorValue = normalizeError(err);
           isErrorState = true;
+          if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
           for (const h of errorHandlers) try { h(errorValue); } catch {}
           if (terminateOnError) {
             instance.dispose();
