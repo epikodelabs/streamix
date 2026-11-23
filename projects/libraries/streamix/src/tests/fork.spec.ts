@@ -55,6 +55,11 @@ describe('fork', () => {
     expect(caught?.message).toBe('No handler found for value: 1');
   });
 
+  it('reports the unmatched Symbol in the no-handler error', async () => {
+    const stream = pipe(of(Symbol('unmatched')), fork({ on: () => false, handler: () => of('unused') }));
+    await expectAsync(iterate(stream).next()).toBeRejectedWithError('No handler found for value: Symbol(unmatched)');
+  });
+
   it('should handle a custom stream correctly for each case', async () => {
     const atom = pipe(
       of(10),
