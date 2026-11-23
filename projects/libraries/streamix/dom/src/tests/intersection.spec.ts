@@ -142,6 +142,47 @@ idescribe('onIntersection', () => {
     });
   });
 
+  for (const alternateDocument of [false, true]) {
+    it(`tracks shadow-root connectivity in the ${alternateDocument ? 'iframe' : 'main'} document`, async () => {
+      const iframe = alternateDocument ? document.body.appendChild(document.createElement('iframe')) : undefined;
+      const owner = iframe?.contentDocument ?? document;
+      const host = owner.body.appendChild(owner.createElement('div'));
+      const root = host.attachShadow({ mode: 'open' });
+      const target = root.appendChild(owner.createElement('div'));
+      const observed = jasmine.createSpy('observe');
+      const disconnected = jasmine.createSpy('disconnect');
+      class FakeIntersectionObserver {
+        observe = observed;
+        disconnect = disconnected;
+      }
+      try {
+        await withGlobal('IntersectionObserver', FakeIntersectionObserver, async () => {
+          const stream = on('intersection', target);
+          const stop = stream.subscribe(() => {});
+          try {
+            expect(observed).toHaveBeenCalledOnceWith(target);
+            const unrelated = owner.body.appendChild(owner.createElement('div'));
+            await Promise.resolve();
+            expect(disconnected).not.toHaveBeenCalled();
+            unrelated.remove();
+            target.remove();
+            await Promise.resolve();
+            expect(disconnected).toHaveBeenCalledTimes(1);
+            root.appendChild(target);
+            await Promise.resolve();
+            expect(observed).toHaveBeenCalledTimes(2);
+          } finally {
+            await stop();
+            await stream.dispose();
+          }
+        });
+      } finally {
+        host.remove();
+        iframe?.remove();
+      }
+    });
+  }
+
   it('supports async iteration', async () => {
     class FakeIntersectionObserver {
       constructor(private cb: (entries: IntersectionObserverEntry[]) => void) {}

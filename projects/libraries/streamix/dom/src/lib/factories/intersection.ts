@@ -80,9 +80,10 @@ export function intersection(
       }
 
       const computeInitial = (target: Element): boolean => {
-        if (typeof window === "undefined") return false;
+        const viewport = target.ownerDocument.defaultView;
+        if (!viewport) return false;
         const rect = target.getBoundingClientRect();
-        return rect.top < window.innerHeight && rect.bottom > 0;
+        return rect.top < viewport.innerHeight && rect.bottom > 0;
       };
 
       const observe = () => {
@@ -100,26 +101,40 @@ export function intersection(
       }
 
       if (typeof MutationObserver !== "undefined") {
+        let roots = new Set<Node>();
+        const watchConnectivity = () => {
+          const next = new Set<Node>([el.ownerDocument]);
+          let root = el.getRootNode();
+          while ('host' in root) {
+            next.add(root);
+            root = (root as ShadowRoot).host.getRootNode();
+          }
+          if (roots.size === next.size && [...next].every(target => roots.has(target))) return;
+          roots = next;
+          mo?.disconnect();
+          for (const target of roots) mo?.observe(target, { childList: true, subtree: true });
+        };
         mo = new MutationObserver(() => {
           if (cleaned) return;
 
-          if (!document.body.contains(el)) {
+          if (!el.isConnected) {
             // The element left the DOM (a framework may detach and re-attach
             // it, e.g. list recycling). Pause observation instead of tearing
             // the shared source down while subscribers are still attached.
-            paused = true;
-            try {
-              io?.disconnect();
-            } catch {}
+            if (!paused) {
+              paused = true;
+              try { io?.disconnect(); } catch {}
+            }
             return;
           }
 
+          watchConnectivity();
           if (paused) {
             paused = false;
             observe();
           }
         });
-        mo.observe(document.body, { childList: true, subtree: true });
+        watchConnectivity();
       }
     })();
 
