@@ -8,6 +8,7 @@ export interface SxBuilderOptions {
   readonly delegateTarget: string;
   readonly sourceRoot: string;
   readonly introspection?: boolean;
+  readonly lowering?: boolean;
   readonly [key: string]: unknown;
 }
 
@@ -45,7 +46,7 @@ export function buildDelegateOptions(
   const delegateOptions: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(options ?? {})) {
-    if (key === 'delegateTarget' || key === 'sourceRoot' || key === 'introspection') {
+    if (key === 'delegateTarget' || key === 'sourceRoot' || key === 'introspection' || key === 'lowering') {
       continue;
     }
 
@@ -64,7 +65,7 @@ export function buildDelegateOptions(
     delegateOptions[key] = value;
   }
 
-  if (options?.['introspection'] === true) {
+  if (options?.['lowering'] !== false && options?.['introspection'] === true) {
     delegateOptions['define'] = { ...(delegateOptions['define'] as Record<string, string> ?? {}), 'import.meta.env.DEV': 'true' };
   }
   return delegateOptions;

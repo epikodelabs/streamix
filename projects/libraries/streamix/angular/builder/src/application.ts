@@ -206,14 +206,8 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   }
 
   const sourceRoot = resolveSourceRoot(options);
-  const introspection = options['introspection'] === true;
-
-  await generateProject({
-    sourceRoot,
-    introspection,
-    workspaceRoot: context.workspaceRoot,
-  });
-
+  const lowering = options['lowering'] !== false;
+  const introspection = lowering && options['introspection'] === true;
   const delegateOptions = buildDelegateOptions(options);
   // Redirect both compiler roots into the generated tree. A consuming
   // workspace therefore never needs to add `.angular/.streamix` to its own
@@ -223,15 +217,26 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   if (context.target?.configuration !== undefined) {
     delegate.configuration = context.target.configuration;
   }
-  // Dev-server validates a different schema; its buildTarget supplies these roots.
-  if (target !== 'serve' && target !== 'dev-server') {
-    const configured = await context.getTargetOptions(delegate);
+  const builderName = await context.getBuilderNameForTarget(delegate);
+  const serving = builderName.endsWith(':dev-server') || target === 'serve' || target === 'dev-server';
+  const configured = serving ? {} : await context.getTargetOptions(delegate);
+  const virtualTsConfig = virtualTsconfigOf(sourceRoot);
+  const tsConfigOption = delegateOptions['tsConfig'] ?? configured['tsConfig'];
+  const tsConfig = typeof tsConfigOption === 'string' &&
+    resolve(context.workspaceRoot, tsConfigOption) !== resolve(context.workspaceRoot, virtualTsConfig)
+    ? tsConfigOption : undefined;
+  const generate = () => generateProject({
+    sourceRoot, introspection, lowering, tsConfig, workspaceRoot: context.workspaceRoot,
+  });
+  await generate();
+
+  if (!serving) {
     Object.assign(delegateOptions, virtualApplicationPathOverrides(
       configured, delegateOptions, sourceRoot, virtualRoot,
       path => existsSync(resolve(context.workspaceRoot, path)),
     ));
     delegateOptions['browser'] = `${virtualRoot}/main.ts`;
-    delegateOptions['tsConfig'] = virtualTsconfigOf(sourceRoot);
+    delegateOptions['tsConfig'] = virtualTsConfig;
   }
 
   // `buildDelegateOptions` returns plain JSON values; architect types its
@@ -246,7 +251,8 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   // regenerated virtual component is rewritten. A mid-edit save can fail
   // compilation; the queue keeps the previous virtual tree serving and
   // retries on the next change.
-  const shouldWatch = shouldWatchSources(target, context.target?.target, delegateOptions['watch']);
+  const shouldWatch = shouldWatchSources(serving ? 'dev-server' : target, context.target?.target, delegateOptions['watch']);
+  const incremental = lowering && tsConfig === undefined;
   let stopped = false;
   let rebuildQueue = Promise.resolve();
   let stopWatcher: () => void = () => undefined;
@@ -255,16 +261,16 @@ const applicationBuilder = createBuilder(async function* (options, context) {
     stopLibraries = watchLibraries(context.workspaceRoot, sourceRoot, () => {
       rebuildQueue = rebuildQueue.then(async () => {
         if (!stopped) await refreshApplication(context.workspaceRoot, sourceRoot,
-          (workspace, root, files) => regenerateAngularFiles(workspace, root, files, introspection));
+          (workspace, root, files) => incremental ? regenerateAngularFiles(workspace, root, files, introspection) : generate());
       }).catch(error => context.logger.warn(`Streamix library update failed: ${String(error)}`));
     }, message => context.logger.warn(message));
     stopWatcher = startSourceWatcher(context, sourceRoot, paths => {
       rebuildQueue = rebuildQueue.then(async () => {
         if (stopped) return;
-        if (paths && !paths.some(path => path.endsWith('.html'))) {
+        if (incremental && paths && !paths.some(path => path.endsWith('.html'))) {
           await regenerateAngularFiles(context.workspaceRoot, sourceRoot, paths, introspection);
         } else {
-          await generateProject({ sourceRoot, introspection, workspaceRoot: context.workspaceRoot });
+          await generate();
         }
       }).catch(error => context.logger.warn(`Streamix Angular source update failed: ${String(error)}`));
     });

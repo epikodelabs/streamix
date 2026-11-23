@@ -5,6 +5,7 @@
     "CHANGELOG.md",
     "angular/builder/builders.json",
     "angular/builder/schema.json",
+    "angular/builder/schema-dev-server.json",
     "angular/builder/README.md",
     "angular/builder/application.mjs",
     "angular/editor/README.md",
@@ -28,6 +29,8 @@
   "allowedNonPeerDependencies": [
     "@epikodelabs/streamix",
     "vite",
-    "@vitejs/plugin-vue"
+    "@vitejs/plugin-vue",
+    "entities",
+    "@jridgewell/remapping"
   ]
 }

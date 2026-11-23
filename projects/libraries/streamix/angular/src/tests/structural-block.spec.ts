@@ -4,17 +4,22 @@ import {
   type Subscription,
 } from '@epikodelabs/streamix';
 
-import {
-  ɵcreateSxConditionalBlock,
-  ɵcreateSxKeyedBlock,
-  ɵcreateSxValueBlock,
-  type SxBlockInstance,
-} from '../lib';
+import ts from 'typescript';
+import { transformAngularComponentTemplate } from '../../compiler/src/build-transform';
+import * as angularRuntime from '../lib';
 import {
   rendererScheduler,
 } from '../lib/render-scheduler';
 
 import { idescribe } from '../../../src/tests/env.spec';
+
+const {
+  ɵcreateSxCompiledBlock,
+  ɵcreateSxConditionalBlock,
+  ɵcreateSxKeyedBlock,
+  ɵcreateSxValueBlock,
+} = angularRuntime;
+type SxBlockInstance = angularRuntime.SxBlockInstance;
 
 function elementBlock(tag: string, text: string): SxBlockInstance {
   const element = document.createElement(tag);
@@ -132,6 +137,86 @@ idescribe('sx structural runtime', () => {
     block.destroy();
     rows.dispose();
     expect(host.querySelectorAll('div').length).toBe(0);
+  });
+
+  it('keeps generated nested rows and empty branches current after same-key replacements', () => {
+    const { template, setup } = transformAngularComponentTemplate(
+      `@for (group of groups; track group.id) {
+        <ul>@for (tag of group.tags; track tag.id) {
+          <li>{{ group.name }}: {{ tag.name }}</li>
+        } @empty { <li>{{ group.name }} none</li> }</ul>
+      } @empty { <p>{{ emptyTitle }}</p> }`,
+      'nested.html',
+      { resolveReactiveSource: path => ['groups', 'emptyTitle'].includes(path) ? path : undefined },
+    );
+    const javascript = ts.transpileModule(setup, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText;
+    const createBindings = new Function(
+      ...Object.keys(angularRuntime), javascript + '\nreturn ɵsetupSxBindings;',
+    )(...Object.values(angularRuntime));
+    const host = document.createElement('div');
+    host.innerHTML = template;
+    const tag = { id: 10, name: 'tag' };
+    const groups = atom([{ id: 1, name: 'Before', tags: [tag] }]);
+    const emptyTitle = atom('No groups');
+    const bindings = createBindings(host, { groups, emptyTitle });
+    try {
+      const row = host.querySelector('li');
+      expect(row?.textContent?.trim()).toBe('Before: tag');
+
+      groups.next([{ id: 1, name: 'After', tags: [tag] }]);
+      rendererScheduler.flushNow();
+      expect(host.querySelector('li')).toBe(row);
+      expect(row?.textContent?.trim()).toBe('After: tag');
+
+      groups.next([{ id: 1, name: 'After', tags: [] }]);
+      rendererScheduler.flushNow();
+      const empty = host.querySelector('li');
+      expect(empty?.textContent?.trim()).toBe('After none');
+
+      groups.next([{ id: 1, name: 'Newest', tags: [] }]);
+      rendererScheduler.flushNow();
+      expect(host.querySelector('li')).toBe(empty);
+      expect(empty?.textContent?.trim()).toBe('Newest none');
+
+      groups.next([]);
+      rendererScheduler.flushNow();
+      expect(host.querySelector('p')?.textContent?.trim()).toBe('No groups');
+      emptyTitle.next('Still no groups');
+      rendererScheduler.flushNow();
+      expect(host.querySelector('p')?.textContent?.trim()).toBe('Still no groups');
+    } finally {
+      bindings.destroy();
+      groups.dispose();
+      emptyTitle.dispose();
+    }
+  });
+
+  it('refreshes an existing compiled empty branch against the latest enclosing context', () => {
+    const host = document.createElement('div');
+    const anchor = host.appendChild(document.createComment('sx'));
+    const rows = atom<number[]>([]);
+    let label = 'Before';
+    const block = ɵcreateSxKeyedBlock(anchor, rows, {
+      create(item) { return elementBlock('li', String(item)); },
+    }, (_index, item) => item, () => {
+      const element = document.createElement('p');
+      return ɵcreateSxCompiledBlock(element, element, () => {
+        element.textContent = label;
+      }, {});
+    });
+    try {
+      const empty = host.querySelector('p');
+      expect(empty?.textContent).toBe('Before');
+      label = 'After';
+      block.refresh();
+      expect(host.querySelector('p')).toBe(empty);
+      expect(empty?.textContent).toBe('After');
+    } finally {
+      block.destroy();
+      rows.dispose();
+    }
   });
 
   it('creates and destroys a direct value block', () => {

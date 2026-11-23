@@ -53,7 +53,7 @@
           "defaultConfiguration": "production"
         },
         "serve": {
-          "builder": "@epikodelabs/streamix/angular/builder:application",
+          "builder": "@epikodelabs/streamix/angular/builder:dev-server",
           "options": {
             "delegateTarget": "app1:dev-server",
             "sourceRoot": "projects/apps/app1/src",
@@ -120,7 +120,7 @@
           "defaultConfiguration": "production"
         },
         "serve": {
-          "builder": "@epikodelabs/streamix/angular/builder:application",
+          "builder": "@epikodelabs/streamix/angular/builder:dev-server",
           "options": {
             "delegateTarget": "app2:dev-server",
             "sourceRoot": "projects/apps/app2/src",
@@ -187,7 +187,7 @@
           "defaultConfiguration": "production"
         },
         "serve": {
-          "builder": "@epikodelabs/streamix/angular/builder:application",
+          "builder": "@epikodelabs/streamix/angular/builder:dev-server",
           "options": {
             "delegateTarget": "app3:dev-server",
             "sourceRoot": "projects/apps/app3/src",
@@ -259,7 +259,7 @@
           "defaultConfiguration": "production"
         },
         "serve": {
-          "builder": "@epikodelabs/streamix/angular/builder:application",
+          "builder": "@epikodelabs/streamix/angular/builder:dev-server",
           "options": {
             "delegateTarget": "app4:dev-server",
             "sourceRoot": "projects/apps/app4/src",
