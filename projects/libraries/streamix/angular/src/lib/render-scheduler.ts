@@ -243,22 +243,18 @@ export class RendererScheduler {
 
     this.schedulingFrame = true;
 
-    const handle = this.scheduler.schedule(() => {
+    try {
+      const handle = this.scheduler.schedule(() => {
+        this.schedulingFrame = false;
+        this.cancelFrame = undefined;
+        this.flush();
+      });
+
+      // Store the handle only if a synchronous callback still hasn't run.
+      if (this.schedulingFrame) this.cancelFrame = handle;
+    } finally {
       this.schedulingFrame = false;
-      this.cancelFrame = undefined;
-      this.flush();
-    });
-
-    if (this.schedulingFrame) {
-      // The callback has not run yet (asynchronous scheduling): the frame is
-      // pending and the returned handle is live.
-      this.cancelFrame = handle;
     }
-    // A synchronous callback cleared the flag itself, consumed the frame,
-    // and left nothing pending: the returned handle is stale and must be
-    // dropped.
-
-    this.schedulingFrame = false;
   }
 
   private flush(): void {

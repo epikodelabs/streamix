@@ -25,6 +25,30 @@ class ManualFrameScheduler implements RenderScheduler {
   }
 }
 
+describe('RendererScheduler delegate failure', () => {
+  it('retries scheduling and drains both dirty bindings after a transient failure', () => {
+    const frame = new ManualFrameScheduler();
+    let attempts = 0;
+    const scheduler = new RendererScheduler({
+      schedule(callback) {
+        if (++attempts === 1) throw new Error('transient scheduling failure');
+        return frame.schedule(callback);
+      },
+    });
+    const first = jasmine.createSpy('first');
+    const second = jasmine.createSpy('second');
+    const a = scheduler.register(first);
+    const b = scheduler.register(second);
+    expect(() => a.markDirty()).toThrowError('transient scheduling failure');
+    b.markDirty();
+    frame.flush();
+    expect(attempts).toBe(2);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(scheduler.pendingCount).toBe(0);
+  });
+});
+
 idescribe('RendererScheduler', () => {
   it('falls back when requestAnimationFrame is paused', () => {
     jasmine.clock().install();
