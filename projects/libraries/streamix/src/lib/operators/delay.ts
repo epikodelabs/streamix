@@ -8,6 +8,10 @@ import { normalizeError } from "../atoms";
  * being emitted downstream. Cancellation clears the pending sleep timer and
  * stops pulling the source: a value whose delay was interrupted is dropped.
  *
+ * Delivery is serial: the operator pulls one value, sleeps, emits it, and only
+ * then pulls the next one. `n` values therefore take about `n * ms`, and the
+ * source's original inter-arrival spacing is not preserved.
+ *
  * @template T The type of the values in the source and output streams.
  * @param ms The time in milliseconds to delay each value.
  * @returns An Operator instance for use in a stream's `pipe` method.
