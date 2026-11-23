@@ -252,6 +252,17 @@ with directly imported atom fields in backtick inline templates. Quoted or
 external templates and derived or flow fields need explicit `.value` reads.
 Follow build diagnostics for template ownership and write safety.
 
+### Imperative bindings and trust
+
+The exported `bindProperty`, `bindAttribute`, `bindStyle`, and class-map
+helpers write raw DOM state and do **not** run Angular's sanitizer. HTML- and
+URL-bearing sinks (`innerHTML`, `outerHTML`, `srcdoc`, `href`, `src`,
+`srcset`, `formaction`, `action`) are refused unless `{ unsafe: true }` is
+passed. Only opt in for values that never contain attacker-controlled markup
+or URLs; prefer `bindText` or a safe property/attribute for everything else.
+Compiled templates reject these sinks at build time and leave that region
+Angular-owned.
+
 ### Troubleshooting
 
 - A template is not adopted: confirm the Streamix builder is the active target
