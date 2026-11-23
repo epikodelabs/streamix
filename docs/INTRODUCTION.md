@@ -107,7 +107,7 @@ In `angular.json`, keep your existing Angular build target as `application`, the
     }
   },
   "serve": {
-    "builder": "@epikodelabs/streamix/angular/builder:application",
+    "builder": "@epikodelabs/streamix/angular/builder:dev-server",
     "options": {
       "delegateTarget": "my-app:dev-server",
       "sourceRoot": "projects/my-app/src"
@@ -142,7 +142,7 @@ Merge this into the application's TypeScript configuration:
 }
 ```
 
-Restart the TypeScript server. Use an **inline template** for the atom shorthand below. In external `templateUrl` files, use explicit `.value` reads for editor checking; scope fields are typed as values.
+Restart the TypeScript server. Use a **backtick inline template** for the atom shorthand below. Quoted templates, external `templateUrl` files, and derived or flow fields need explicit `.value` reads for editor checking; scope fields are typed as values.
 
 ### 4. Add a counter
 

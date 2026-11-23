@@ -258,14 +258,14 @@ export function analyzeSxExpression(
   if (direct && !isLocal(direct[1]) && (!resolveReactiveSource || directSource)) {
     return {
       expression,
-      dependencies: [directSource ?? direct[1]],
-      directSource: directSource ?? direct[1],
+      dependencies: [directSource ?? direct[1].replace(/^this\./, '')],
+      directSource: directSource ?? direct[1].replace(/^this\./, ''),
       mode: 'direct',
       sourceTransparent: normalized.changed,
     };
   }
 
-  const reads = findDependencyReads(expression).filter(read => !isLocal(read.source) &&
+  const reads = findDependencyReads(expression).filter(read => (read.text.startsWith('this.') || !isLocal(read.source)) &&
     (!resolveReactiveSource || resolveReactiveSource(read.source) ||
       resolveReactiveSource(read.source.replace(/\.get\(\s*['"]([^'"]+)['"]\s*\)/g, '.$1'))));
   if (reads.length === 0) {
@@ -313,7 +313,7 @@ export function analyzeSxTextInterpolation(
 export function extractDirectValueSource(
   expression: string,
 ): string | undefined {
-  return SIMPLE_VALUE_READ.exec(expression.trim())?.[1];
+  return SIMPLE_VALUE_READ.exec(expression.trim())?.[1].replace(/^this\./, '');
 }
 
 /** Extracts a plain component path such as `busy` or `model.busy`. */
@@ -382,7 +382,7 @@ export function rewriteSxTextExpression(
 
   for (const read of reads) {
     rewritten += expression.slice(cursor, read.start);
-    rewritten += `${contextName}.${read.text}`;
+    rewritten += `${contextName}.${read.text.replace(/^this\./, '')}`;
     cursor = read.end;
   }
 
@@ -606,7 +606,7 @@ function findDependencyReads(expression: string): DependencyRead[] {
         VALUE_READ_AT_START.exec(remaining);
       if (match) {
         const text = match[0];
-        const source = match[1];
+        const source = match[1].replace(/^this\./, '');
 
         // A source path itself containing `.value.` is ambiguous: the first
         // `.value` could be ordinary object state rather than a Streamix read.

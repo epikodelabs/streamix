@@ -68,14 +68,14 @@ It delegates to Angular's official language service after presenting inline
 <code v-pre>{{ count * 2 }}</code> type-checks `count` as a number when `count = atom(1)`.
 Restart the TypeScript server after changing this configuration.
 
-The current editor companion intentionally covers inline templates only.
-External `templateUrl` files still need explicit `.value` until an Angular
-template-host virtual-file layer is added.
+The editor companion covers directly imported atom fields in backtick
+inline templates. Quoted and external templates and derived or flow fields
+need explicit `.value` reads.
 
 Scope members are typed as ordinary values, so scope-based templates stay clean
 in the editor and in the build.
 
-With the Streamix editor plugin active for **inline templates**, expressions
+With the Streamix editor plugin active for **backtick inline templates**, expressions
 such as <code v-pre>{{ count * 2 }}</code> and `@if (count > 3)` are virtualized to `.value`
 reads before Angular's language service checks them. Without this plugin,
 Angular sees the raw atom type and may underline the expression. External

@@ -109,13 +109,6 @@ module.exports = function init(modules) {
               edits.push({ start: child.getStart(file), end: child.end, text: child.getText(file) + ".value" });
               return;
             }
-            if (ts.isIdentifier(child) && atoms.has(child.text) &&
-                !(ts.isPropertyAccessExpression(child.parent) && child.parent.name === child) &&
-                !(ts.isPropertyAccessExpression(child.parent) && child.parent.expression === child && child.parent.name.text === "value") &&
-                !ts.isShorthandPropertyAssignment(child.parent)) {
-              edits.push({ start: child.getStart(file), end: child.end, text: child.text + ".value" });
-              return;
-            }
             ts.forEachChild(child, visitCallback);
           };
           visitCallback(callback.body);
@@ -182,7 +175,7 @@ module.exports = function init(modules) {
   }
 
   /** Match a control-flow header, ignoring nested calls and quoted parentheses. */
-  function closingParen(text, open) {
+  function closingDelimiter(text, open, opening = "(", closing = ")") {
     let depth = 0;
     let quote = "";
     let escaped = false;
@@ -195,8 +188,8 @@ module.exports = function init(modules) {
         continue;
       }
       if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
-      if (ch === '(') depth++;
-      else if (ch === ')' && --depth === 0) return index;
+      if (ch === opening) depth++;
+      else if (ch === closing && --depth === 0) return index;
     }
     return -1;
   }
@@ -204,22 +197,38 @@ module.exports = function init(modules) {
   /** Return source-relative edits so hover/navigation offsets stay precise. */
   function rewriteTemplateEdits(template, atoms) {
     const edits = [];
-    const addExpression = (expression, offset) => {
-      for (const edit of rewriteExpression(expression, atoms, true)) {
-        edits.push({ start: offset + edit.start, end: offset + edit.end, text: edit.text });
-      }
-    };
+    const localScopes = [];
+    const headers = [];
     const header = /@(?:else\s+)?(?:if|switch|for)\s*\(/g;
     for (const match of template.matchAll(header)) {
       const start = match.index + match[0].length;
-      const close = closingParen(template, start - 1);
-      if (close < 0 || !/^\s*\{/.test(template.slice(close + 1))) continue;
+      const close = closingDelimiter(template, start - 1);
+      const opening = close >= 0 && /^\s*\{/.exec(template.slice(close + 1));
+      if (!opening) continue;
       const original = template.slice(start, close);
       if (/\bfor\s*\($/.test(match[0])) {
-        const loop = /^(\s*[\w$]+\s+of\s+)([^;]+)([\s\S]*)$/.exec(original);
-        if (loop) addExpression(loop[2], start + loop[1].length);
-      } else addExpression(original, start);
+        const loop = /^(\s*([\w$]+)\s+of\s+)([^;]+)([\s\S]*)$/.exec(original);
+        if (!loop) continue;
+        headers.push({ expression: loop[3], offset: start + loop[1].length });
+        const bodyStart = close + opening[0].length;
+        const bodyEnd = closingDelimiter(template, bodyStart, "{", "}");
+        if (bodyEnd < 0) continue;
+        const names = new Set([loop[2], ...[...loop[4].matchAll(/(?:\blet\s+|,)\s*([\w$]+)\s*=/g)].map(alias => alias[1])]);
+        localScopes.push({ start: bodyStart + 1, end: bodyEnd, names });
+      } else headers.push({ expression: original, offset: start });
     }
+    const addExpression = (expression, offset) => {
+      const available = new Set(atoms);
+      for (const scope of localScopes) {
+        if (offset >= scope.start && offset < scope.end) {
+          for (const name of scope.names) available.delete(name);
+        }
+      }
+      for (const edit of rewriteExpression(expression, available, true)) {
+        edits.push({ start: offset + edit.start, end: offset + edit.end, text: edit.text });
+      }
+    };
+    for (const header of headers) addExpression(header.expression, header.offset);
     for (const match of template.matchAll(/(@let\s+[\w$]+\s*=\s*)([^;]+);/g)) {
       addExpression(match[2], match.index + match[1].length);
     }

@@ -30,6 +30,28 @@ const total = derived(((async () => 2) as () => Promise<number>)!);`;
       .toThrowError(/counter\.ts:2:\d+.*formulas must return synchronously/);
   });
 
+  it('validates named formulas without changing shared callbacks', () => {
+    const source = `
+      import { atom, derived } from '@epikodelabs/streamix';
+      const count = atom(2);
+      const multiply = () => count * 2;
+      const alias = multiply;
+      async function load() { return 2; }
+      function explicit() { return count.value; }
+      function tracker(read) { return read(count); }
+      function local() { const count = 5; return count * 2; }
+      derived(explicit);
+      derived(tracker);
+      derived(local);
+      function shadow(load) { return derived(load); }
+    `;
+    expect(rewriteDerivedAtomReads(source)).toBe(source);
+    expect(() => rewriteDerivedAtomReads(source + 'derived(alias);'))
+      .toThrowError(/named derived\(\) formula must read count.value/);
+    expect(() => rewriteDerivedAtomReads(source + 'derived(load);'))
+      .toThrowError(/formulas must return synchronously/);
+  });
+
   it('preserves explicit safeValue reads in derived formulas', () => {
     const output = rewriteDerivedAtomReads(`
       import { atom, derived } from '@epikodelabs/streamix';

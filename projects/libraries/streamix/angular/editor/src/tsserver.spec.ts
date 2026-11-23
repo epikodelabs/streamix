@@ -108,6 +108,26 @@ describe("Streamix Angular tsserver plugin", () => {
     expect(document.code).toContain('isReady((count.value + 1), "a)")');
   });
 
+  it('preserves derived callback locals and Angular loop aliases', () => {
+    const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
+      __streamixVirtualize(fileName: string, source: string): { code: string };
+    };
+    const source = [
+      'import { atom, derived } from "@epikodelabs/streamix";',
+      '@Component({ template: `@for (count of items; track count; let index = $index) {',
+      '  <p>{{ count + index }}</p> } <p>{{ count }}</p><p>{{ total.value }}</p>` })',
+      'class Test { count = atom(1); index = atom(0);',
+      '  total = derived(() => { const count = 5; return count * this.count; });',
+      '  other = derived((count) => count * 2); }',
+    ].join('\n');
+    const result = plugin.__streamixVirtualize('fixture.ts', source).code;
+    expect(result).toContain('const count = 5; return count * this.count.value;');
+    expect(result).toContain('derived((count) => count * 2)');
+    expect(result).toContain('{{ count + index }}');
+    expect(result).toContain('{{ count.value }}');
+    expect(result).toContain('{{ total.value }}');
+  });
+
   it('keeps exact offsets across separate atom reads in the same template', () => {
     const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
       __streamixVirtualize(fileName: string, source: string): {

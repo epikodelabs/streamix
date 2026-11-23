@@ -26,6 +26,15 @@ describe('Angular interpolation combinations', () => {
     }
   });
 
+  it('normalizes this-qualified dependencies in text and property bindings', () => {
+    const result = compile('<p [title]="this.count.value">{{ this.count.value }}</p>');
+    expect(result.bindingCount).toBe(2);
+    expect(result.setup).toContain('ctx.count');
+    expect(result.setup).not.toContain('ctx.this');
+    expect(rewriteSxTextExpression('this.count.value + this.other.value'))
+      .toBe('ctx.count.value + ctx.other.value');
+  });
+
   it('supports literal, repeated and quoted-brace interpolation runs', () => {
     for (const content of [
       '{{ label }}: {{ count }} / {{ model.rate }} {{ unit }}',

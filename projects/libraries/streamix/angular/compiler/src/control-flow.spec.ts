@@ -273,7 +273,7 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('ɵcreateSxKeyedBlock');
     // The row context is initialized from a captured enclosing context, never
     // from its own shadowing declaration.
-    expect(result.setup).toContain('Parent = currentContext;');
+    expect(result.setup).toContain('Parent = () => currentContext;');
     expect(result.setup).not.toContain(
       'let currentContext = { ...currentContext',
     );
@@ -338,6 +338,22 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('ɵcreateSxKeyedBlock');
     expect(result.setup).toContain('createComment("sx:empty")');
     expect(result.setup).not.toContain('undefined as unknown as Node');
+  });
+
+  it('emits live parent context for reused nested rows and contextual empty branches', () => {
+    const result = transformAngularComponentTemplate(
+      `@for (group of model.items; track group.id) {
+        <ul>@for (tag of group.tags; track tag.id) {
+          <li>{{ group.name }}: {{ tag.name }}</li>
+        } @empty { <li>{{ group.name }} none</li> }</ul>
+      } @empty { <p>{{ model.message }}</p> }`,
+      'inline.html',
+      { resolveReactiveSource },
+    );
+    expect(result.setup).toMatch(/const block\d+Parent = \(\) => currentContext/);
+    expect(result.setup).toMatch(/instance\.update\(\{ \.\.\.block\d+Parent\(\), tag,/);
+    expect(result.setup.match(/ReadLocal\(currentContext, "group.name"\)/g)?.length).toBe(2);
+    expect(result.setup).toContain("ctx.model.get('message')");
   });
 
   it('lowers a top-level empty branch through a stable anchor', () => {
@@ -588,9 +604,9 @@ describe('standard Angular atom templates', () => {
     // The nested context extends the enclosing one through a captured parent,
     // so outer locals stay visible without the row declaration shadowing the
     // variable its own initializer reads.
-    expect(result.setup).toContain('Parent = currentContext;');
+    expect(result.setup).toContain('Parent = () => currentContext;');
     expect(result.setup).toMatch(
-      /let currentContext = \{ \.\.\.block\d+Parent, /,
+      /let currentContext = \{ \.\.\.block\d+Parent\(\), /,
     );
   });
 });
