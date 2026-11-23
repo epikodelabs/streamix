@@ -1,12 +1,43 @@
 import '@angular/compiler';
-import { Component, ErrorHandler } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import { Component, ElementRef, ErrorHandler, inject } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { provideServerRendering, renderApplication } from '@angular/platform-server';
-import { atom } from '@epikodelabs/streamix';
+import { atom, flow } from '@epikodelabs/streamix';
+import { ɵcreateSxFragmentRange } from '../../lib/compiled-block';
 import { ɵsxNoInitialValue } from '../../lib/view-value';
 import { transformAngularComponentTemplate } from '../../../compiler/src/build-transform';
 
 describe('Angular pending SSR markup', () => {
+  it('uses the Angular server document for a multi-node fragment', async () => {
+    @Component({ selector: 'sx-fragment', standalone: true, template: '' })
+    class FragmentFixture {
+      private readonly document = inject(DOCUMENT);
+      private readonly host = inject<ElementRef<Element>>(ElementRef).nativeElement;
+
+      ngAfterViewInit() {
+        const document = this.document;
+        const legacyGlobal = Reflect.get(globalThis, 'document');
+        expect(legacyGlobal).toBeUndefined();
+        const first = document.createElement('span');
+        const last = document.createElement('span');
+        first.textContent = 'first';
+        last.textContent = 'last';
+        const range = ɵcreateSxFragmentRange([first, last]);
+        expect(range.fragment.ownerDocument).toBe(document);
+        this.host.appendChild(range.fragment);
+      }
+    }
+    const html = await renderApplication(context => bootstrapApplication(FragmentFixture, {
+      providers: [provideServerRendering()],
+    }, context), {
+      document: '<sx-fragment></sx-fragment>',
+      url: 'http://localhost/',
+      allowedHosts: ['localhost'],
+    });
+    expect(html).toContain('<span>first</span><span>last</span>');
+  });
+
   it('renders generated interpolation and native-binding fallbacks without a sentinel', async () => {
     const compiled = transformAngularComponentTemplate(
       '<output>{{ count.value + "!" }}</output><button [disabled]="count.value">Run</button>',
@@ -84,5 +115,27 @@ describe('Angular pending SSR markup', () => {
     expect(html).toContain('<output></output>');
     expect(html).not.toContain('stale');
     expect(handled.some(error => (error as Error)?.message === 'source failed')).toBeTrue();
+  });
+
+  it('renders the retained value of a completed flow during server rendering', async () => {
+    const completed = flow(['retained']);
+    try {
+      for await (const value of completed) expect(value).toBe('retained');
+      const compiled = transformAngularComponentTemplate('<output>{{ count.value }}</output>', 'completed.html', {
+        resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
+      });
+      class CompletedFixture { readonly count = completed; }
+      Component({ selector: 'sx-completed', standalone: true, template: compiled.template })(CompletedFixture);
+      const html = await renderApplication(context => bootstrapApplication(CompletedFixture, {
+        providers: [provideServerRendering()],
+      }, context), {
+        document: '<sx-completed></sx-completed>',
+        url: 'http://localhost/',
+        allowedHosts: ['localhost'],
+      });
+      expect(html).toContain('<output>retained</output>');
+    } finally {
+      await completed.dispose();
+    }
   });
 });
