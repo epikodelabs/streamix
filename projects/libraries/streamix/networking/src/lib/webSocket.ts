@@ -18,7 +18,16 @@ export type WebSocketOptions<T> = {
 };
 
 export type WebSocketStream<T = unknown> = Stream<T> & {
-  send(message: T): void;
+  /**
+   * Encodes and sends a message.
+   *
+   * Returns `true` when the message was handed to the socket or queued while
+   * it was still connecting. Returns `false` without sending when the stream
+   * is closed, the socket is closing or closed, or encoding fails. Dropped
+   * sends are deliberate no-ops; callers that need to react can check the
+   * result.
+   */
+  send(message: T): boolean;
   close(): void;
 };
 
@@ -55,6 +64,11 @@ export const textWebSocketCodec: WebSocketCodec<string> = {
  * consumer. The connection stays open for the remaining consumers and for
  * {@link WebSocketStream.send} until {@link WebSocketStream.close} is called
  * or the socket terminates.
+ *
+ * Failure is fail-fast: a socket error, decode failure, or factory rejection
+ * discards frames that were accepted but not yet delivered and surfaces the
+ * error to every active consumer. {@link WebSocketStream.close} is the
+ * graceful path and drains already-buffered frames before completing.
  */
 export function webSocket<T>(
   url: string,
@@ -103,9 +117,10 @@ export function webSocket<T>(
     closeSocket();
   };
 
-  const sendEncoded = (data: WebSocketData, queued: boolean) => {
+  const sendEncoded = (data: WebSocketData, queued: boolean): boolean => {
     try {
       socket!.send(data);
+      return true;
     } catch (error) {
       console.warn(
         queued
@@ -113,6 +128,7 @@ export function webSocket<T>(
           : 'Failed to send WebSocket message:',
         error,
       );
+      return false;
     }
   };
 
@@ -213,25 +229,29 @@ export function webSocket<T>(
     }
   }) as WebSocketStream<T>;
 
-  stream.send = (message) => {
-    if (closed) return;
+  stream.send = (message): boolean => {
+    if (closed) return false;
 
     let data: WebSocketData;
     try {
       data = codec.encode(message);
     } catch (error) {
       console.warn('Failed to encode WebSocket message:', error);
-      return;
+      return false;
     }
 
     if (!socket || socket.readyState === CONNECTING) {
       outgoing.push(data);
-      return;
+      return true;
     }
 
     if (socket.readyState === OPEN) {
-      sendEncoded(data, false);
+      return sendEncoded(data, false);
     }
+
+    // CLOSING and CLOSED sockets drop the message deliberately; the return
+    // value makes the drop observable without throwing from send().
+    return false;
   };
 
   stream.close = () => {
