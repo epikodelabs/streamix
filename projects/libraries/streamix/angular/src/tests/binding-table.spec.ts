@@ -251,6 +251,27 @@ idescribe('SxBindingTable', () => {
     table.destroy();
   });
 
+  it('requires a new class-map reference to observe in-place changes', () => {
+    const frame = new ManualFrameScheduler();
+    const scheduler = new RendererScheduler(frame);
+    const table = createBindingTable(1, scheduler);
+    const classes = { active: true };
+    const source = atom(classes);
+    const div = document.createElement('div');
+    ɵsxClassMap(table, 0, div, source);
+    expect(div.classList.contains('active')).toBeTrue();
+
+    classes.active = false;
+    source.set(classes);
+    frame.flush();
+    expect(div.classList.contains('active')).toBeTrue();
+
+    source.set({ ...classes });
+    frame.flush();
+    expect(div.classList.contains('active')).toBeFalse();
+    table.destroy();
+  });
+
   it('releases class-map ownership when a compiled table is replaced', () => {
     const first = atom<Record<string, unknown>>({ active: true });
     const second = atom<Record<string, unknown>>({});
@@ -288,6 +309,27 @@ idescribe('SxBindingTable', () => {
     expect(div.style.transform).toBe('scale(0.5)');
     expect(div.style.opacity).toBe('');
 
+    table.destroy();
+  });
+
+  it('requires a new style-map reference to observe in-place changes', () => {
+    const frame = new ManualFrameScheduler();
+    const scheduler = new RendererScheduler(frame);
+    const table = createBindingTable(1, scheduler);
+    const styles = { color: 'red' };
+    const source = atom(styles);
+    const div = document.createElement('div');
+    ɵsxStyleMap(table, 0, div, source);
+    expect(div.style.color).toBe('red');
+
+    styles.color = 'blue';
+    source.set(styles);
+    frame.flush();
+    expect(div.style.color).toBe('red');
+
+    source.set({ ...styles });
+    frame.flush();
+    expect(div.style.color).toBe('blue');
     table.destroy();
   });
 
