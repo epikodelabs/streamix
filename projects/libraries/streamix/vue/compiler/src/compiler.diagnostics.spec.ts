@@ -232,9 +232,15 @@ describe('Vue SFC compiler named formulas and writes', () => {
       derived(tracker);
       derived(local);
       function shadow(load) { return derived(load); }
+      function nested() {
+        const read = async () => 2;
+        const alias = read;
+        return derived(alias);
+      }
     </script><template><p>{{ count }}</p></template>`);
     expect(result.diagnostics.map(item => item.message)).toEqual([
       jasmine.stringMatching(/named derived\(\) formula must read count.value/),
+      jasmine.stringMatching(/formulas must return synchronously/),
       jasmine.stringMatching(/formulas must return synchronously/),
     ]);
   });
