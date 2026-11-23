@@ -81,6 +81,24 @@ idescribe('SxBindingTable', () => {
     source.dispose();
   });
 
+  it('protects later authored text when an earlier interpolation node is missing', () => {
+    const table = createBindingTable(1);
+    const source = atom('updated');
+    const mixed = document.createElement('p');
+    mixed.innerHTML = '<!--hydration--><b>label</b>trailing text';
+    expect(() => ɵsxTextNode(table, 0, mixed, source, 0, 0))
+      .toThrowError(/authored position cannot be recovered/);
+    expect(mixed.textContent).toBe('labeltrailing text');
+
+    const interpolation = document.createTextNode('');
+    mixed.insertBefore(interpolation, mixed.querySelector('b'));
+    ɵsxTextNode(table, 0, mixed, source, 0, 0);
+    expect(interpolation.data).toBe('updated');
+    expect(mixed.textContent).toBe('updatedlabeltrailing text');
+    table.destroy();
+    source.dispose();
+  });
+
   it('uses one table scheduler entry for many dirty slots', () => {
     const frame = new ManualFrameScheduler();
     const scheduler = new RendererScheduler(frame);

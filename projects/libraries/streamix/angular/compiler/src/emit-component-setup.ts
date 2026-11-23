@@ -145,7 +145,7 @@ export function emitComponentSetup(
         break;
       case 'text-node':
         lines.push(
-          `  ɵsxTextNode(table, ${entry.slot}, ${entry.node}, ${source(entry.source)}${entry.name === undefined ? '' : ', ' + entry.name});`,
+          `  ɵsxTextNode(table, ${entry.slot}, ${entry.node}, ${source(entry.source)}${entry.name === undefined ? '' : ', ' + entry.name}${entry.textChildIndex === undefined ? '' : ', ' + entry.textChildIndex});`,
         );
         break;
       case 'text-expression':
@@ -155,7 +155,7 @@ export function emitComponentSetup(
         break;
       case 'text-expression-node':
         lines.push(
-          `  ɵsxTextExpressionNode(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)}${entry.name === undefined ? '' : ', ' + entry.name});`,
+          `  ɵsxTextExpressionNode(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)}${entry.name === undefined ? '' : ', ' + entry.name}${entry.textChildIndex === undefined ? '' : ', ' + entry.textChildIndex});`,
         );
         break;
       case 'property':

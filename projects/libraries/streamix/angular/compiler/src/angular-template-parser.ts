@@ -47,6 +47,7 @@ export interface SxTemplateBinding {
   readonly node: string;
   readonly source: string;
   readonly name?: string;
+  readonly textChildIndex?: number;
   readonly dependencies?: readonly string[];
   /** Angular event modifiers (`stop`, `prevent`, `enter`, …). */
   readonly modifiers?: readonly string[];
@@ -655,6 +656,7 @@ function visitElement(
   // Keep sibling elements and their text nodes intact when updating a run.
   if (!hasExplicitTextBinding) {
     let textIndex = 0;
+    let textChildIndex = 0;
     let dynamicSibling = false;
     // Transparent containers render their children as siblings at this
     // element level, so the DOM text order follows the flattened sequence -
@@ -663,6 +665,7 @@ function visitElement(
     for (const child of textSiblings) {
       if (child instanceof TmplAstBoundText) {
         const index = textIndex++;
+        const childIndex = textChildIndex++;
         // A topology-shifting sibling renders a runtime-decided number of
         // text nodes (dynamic block content, lowered block ranges), so a
         // positional text index would follow the shifts. Such interpolations
@@ -675,14 +678,17 @@ function visitElement(
         // resolves the element's first text node, inserting it if missing.
         const positional = !dynamicSibling && textSiblings.length > 1;
 
-        bindTextInterpolation(child, state, nodeId, positional ? index : undefined, wrapId);
+        bindTextInterpolation(child, state, nodeId, positional ? index : undefined, wrapId,
+          positional ? childIndex : undefined);
         continue;
       }
       if (child instanceof TmplAstText) {
         if (!child.value.trim() && !preserveWhitespaces) continue;
         textIndex += 1;
+        textChildIndex += 1;
         continue;
       }
+      if (child instanceof TmplAstElement) textChildIndex += 1;
       if (shiftsElementTopology(child) ||
           (child instanceof TmplAstElement &&
             child.attributes.some(attribute => attribute.name === MARKER_ATTRIBUTE))) {
@@ -1210,6 +1216,7 @@ function bindTextInterpolation(
   nodeId: string,
   index?: number,
   wrapId?: string,
+  textChildIndex?: number,
 ): void {
   const analysis = analyzeInterpolation(child.value, state);
   if (!analysis) return;
@@ -1239,6 +1246,7 @@ function bindTextInterpolation(
   state.bindings.push({
     kind: analysis.mode === 'direct' ? 'text-node' : 'text-expression-node',
     node: wrapId ?? nodeId, name: wrapId !== undefined ? undefined : index === undefined ? undefined : String(index),
+    textChildIndex,
     source: analysis.directSource ?? analysis.expression,
     dependencies: analysis.dependencies, span,
   });

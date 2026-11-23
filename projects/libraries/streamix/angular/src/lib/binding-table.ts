@@ -412,16 +412,19 @@ export function createBindingTable(
 }
 
 
-function boundTextNode(target: Element, textIndex = 0): Text {
-  const existing = Array.from(target.childNodes)
-    .filter(node => node.nodeType === 3)[textIndex];
-  if (existing) return existing as Text;
+function boundTextNode(target: Element, textIndex = 0, textChildIndex?: number): Text {
+  const children = Array.from(target.childNodes);
+  const existing = children.filter(node => node.nodeType === 3)[textIndex];
+  if (existing && (textChildIndex === undefined ||
+      children.filter(node => node.nodeType === 1 || node.nodeType === 3)[textChildIndex] === existing)) {
+    return existing as Text;
+  }
 
   // An empty container has no authored position to preserve; creating the
   // first text node is unambiguous. A missing node among existing children
   // has no recoverable position, so refuse to guess where the interpolation
   // belongs instead of appending it after unrelated elements.
-  if (textIndex === 0 && target.childNodes.length === 0) {
+  if (textChildIndex === undefined && textIndex === 0 && target.childNodes.length === 0) {
     const text = target.ownerDocument.createTextNode('');
     target.appendChild(text);
     return text;
@@ -455,8 +458,9 @@ export function ɵsxTextNode(
   target: Element,
   source: DependencySource<unknown>,
   textIndex = 0,
+  textChildIndex?: number,
 ): void {
-  table.bind(slot, source, writeText(boundTextNode(target, textIndex)), equalText);
+  table.bind(slot, source, writeText(boundTextNode(target, textIndex, textChildIndex)), equalText);
 }
 
 /** Compiler instruction: direct reactive text expression. @internal */
@@ -478,12 +482,13 @@ export function ɵsxTextExpressionNode(
   sources: readonly DependencySource<unknown>[],
   read: () => unknown,
   textIndex = 0,
+  textChildIndex?: number,
 ): void {
   table.bindExpression(
     slot,
     sources,
     read,
-    writeText(boundTextNode(target, textIndex)),
+    writeText(boundTextNode(target, textIndex, textChildIndex)),
     equalText,
   );
 }
