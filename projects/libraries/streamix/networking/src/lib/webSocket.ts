@@ -47,13 +47,25 @@ export const textWebSocketCodec: WebSocketCodec<string> = {
   },
 };
 
+/**
+ * Creates a WebSocket-backed stream.
+ *
+ * Incoming message delivery is multicast: every active consumer receives each
+ * decoded message, and ending one consumer's iteration releases only that
+ * consumer. The connection stays open for the remaining consumers and for
+ * {@link WebSocketStream.send} until {@link WebSocketStream.close} is called
+ * or the socket terminates.
+ */
 export function webSocket<T>(
   url: string,
   options: WebSocketOptions<T>,
 ): WebSocketStream<T> {
   const { codec } = options;
   const factory = options.factory ?? ((target: string) => new WebSocket(target));
-  const incoming = new AsyncQueue<T>();
+  const consumers = new Set<AsyncQueue<T>>();
+  // Messages that arrived before any consumer attached are held for the next
+  // one, matching the stream's graceful-completion buffering contract.
+  const pending: T[] = [];
   const outgoing: WebSocketData[] = [];
 
   let socket: WebSocket | undefined;
@@ -76,7 +88,7 @@ export function webSocket<T>(
     if (closed) return;
     closed = true;
     outgoing.length = 0;
-    incoming.close();
+    for (const incoming of consumers) incoming.close();
     release();
   };
 
@@ -85,7 +97,8 @@ export function webSocket<T>(
     failure = normalizeError(error);
     closed = true;
     outgoing.length = 0;
-    incoming.fail(failure);
+    pending.length = 0;
+    for (const incoming of consumers) incoming.fail(failure);
     release();
     closeSocket();
   };
@@ -124,7 +137,9 @@ export function webSocket<T>(
     const onMessage = (event: MessageEvent) => {
       if (closed) return;
       try {
-        incoming.push(codec.decode(event.data));
+        const value = codec.decode(event.data);
+        if (consumers.size === 0) pending.push(value);
+        else for (const incoming of consumers) incoming.push(value);
       } catch (error) {
         fail(error);
       }
@@ -170,11 +185,16 @@ export function webSocket<T>(
   }
 
   const stream = flow<T>(async function* (signal) {
-    const abort = () => {
-      finish();
-      closeSocket();
-    };
-
+    const incoming = new AsyncQueue<T>();
+    if (pending.length > 0) {
+      for (const value of pending.splice(0)) incoming.push(value);
+    }
+    consumers.add(incoming);
+    if (failure) incoming.fail(failure);
+    else if (closed) incoming.close();
+    // Aborting one consumer must wake only its own pending read; the shared
+    // connection and every other consumer keep running.
+    const abort = () => incoming.close();
     signal.addEventListener('abort', abort, { once: true });
 
     try {
@@ -188,8 +208,8 @@ export function webSocket<T>(
       }
     } finally {
       signal.removeEventListener('abort', abort);
-      release();
-      closeSocket();
+      consumers.delete(incoming);
+      incoming.close();
     }
   }) as WebSocketStream<T>;
 
