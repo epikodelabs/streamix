@@ -142,6 +142,47 @@ idescribe('onIntersection', () => {
     });
   });
 
+  it('retains the last state while detached and resumes observation on reattach', async () => {
+    let notify: ((entries: IntersectionObserverEntry[]) => void) | undefined;
+    let observeCalls = 0;
+    let disconnectCalls = 0;
+    class FakeIntersectionObserver {
+      constructor(callback: (entries: IntersectionObserverEntry[]) => void) { notify = callback; }
+      observe() { observeCalls += 1; }
+      disconnect() { disconnectCalls += 1; }
+      unobserve() {}
+    }
+
+    await withGlobal('IntersectionObserver', FakeIntersectionObserver as any, async () => {
+      const stream = on('intersection', element);
+      const values: boolean[] = [];
+      const stop = stream.subscribe(value => values.push(value));
+      try {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        notify!([{ isIntersecting: true } as IntersectionObserverEntry]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(values.at(-1)).toBeTrue();
+        const emittedBeforeDetach = values.length;
+
+        element.remove();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(values.length).toBe(emittedBeforeDetach);
+        expect(disconnectCalls).toBeGreaterThan(0);
+
+        document.body.appendChild(element);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(observeCalls).toBeGreaterThanOrEqual(2);
+
+        notify!([{ isIntersecting: false } as IntersectionObserverEntry]);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(values.at(-1)).toBeFalse();
+      } finally {
+        await stop();
+        await stream.dispose();
+      }
+    });
+  });
+
   for (const alternateDocument of [false, true]) {
     it(`tracks shadow-root connectivity in the ${alternateDocument ? 'iframe' : 'main'} document`, async () => {
       const iframe = alternateDocument ? document.body.appendChild(document.createElement('iframe')) : undefined;
