@@ -118,9 +118,23 @@ idescribe('webSocket', () => {
     socket.readyState = 1;
     const stream = webSocket('ws://test', { factory: () => socket as unknown as WebSocket, codec: textWebSocketCodec });
     try {
-      stream.send('ready');
+      expect(stream.send('ready')).toBeTrue();
       expect(socket.sent).toEqual(['ready']);
     } finally { stream.close(); }
+  });
+
+  it('reports dropped sends on closing, closed, and stream-closed sockets', () => {
+    const stream = webSocket<any>('ws://test', { factory, codec: jsonWebSocketCodec });
+    expect(stream.send({ queued: true })).toBeTrue();
+
+    lastWs.readyState = 2;
+    expect(stream.send({ closing: true })).toBeFalse();
+    lastWs.readyState = 3;
+    expect(stream.send({ closed: true })).toBeFalse();
+
+    stream.close();
+    expect(stream.send({ afterClose: true })).toBeFalse();
+    expect(lastWs.sent).toEqual([]);
   });
 
   it('supports the text codec', async () => {
@@ -236,7 +250,7 @@ idescribe('webSocket', () => {
     const warn = spyOn(console, 'warn');
     const stream = webSocket('ws://test', { factory, codec });
 
-    stream.send('boom');
+    expect(stream.send('boom')).toBeFalse();
     lastWs.triggerOpen();
 
     expect(warn).toHaveBeenCalled();
@@ -272,6 +286,27 @@ idescribe('webSocket', () => {
     stream.send({ cmd: 'nope' });
 
     expect(lastWs.sent).toEqual([]);
+  });
+
+  it('discards accepted frames when the socket fails before delivery', async () => {
+    const stream = webSocket<string>('ws://test', { factory, codec: textWebSocketCodec });
+    const iterator = stream[Symbol.asyncIterator]();
+
+    lastWs.triggerRawMessage('one');
+    lastWs.triggerRawMessage('two');
+    lastWs.triggerError();
+
+    await expectAsync(iterator.next()).toBeRejectedWithError('WebSocket error');
+  });
+
+  it('discards earlier valid frames when a later frame fails to decode', async () => {
+    const stream = webSocket<any>('ws://test', { factory, codec: jsonWebSocketCodec });
+    const iterator = stream[Symbol.asyncIterator]();
+
+    lastWs.triggerRawMessage('{"ok":1}');
+    lastWs.triggerRawMessage('{');
+
+    await expectAsync(iterator.next()).toBeRejected();
   });
 
   it('drains buffered messages before graceful socket completion', async () => {
