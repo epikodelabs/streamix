@@ -1,5 +1,5 @@
 import '@angular/compiler';
-import { Component } from '@angular/core';
+import { Component, ErrorHandler } from '@angular/core';
 import { bootstrapApplication } from '@angular/platform-browser';
 import { provideServerRendering, renderApplication } from '@angular/platform-server';
 import { atom } from '@epikodelabs/streamix';
@@ -28,5 +28,61 @@ describe('Angular pending SSR markup', () => {
     expect(html).toContain('<output></output>');
     expect(html).not.toContain('disabled="');
     expect(html).not.toContain('streamix.noInitialValue');
+  });
+
+  it('renders an initialized source value during server rendering', async () => {
+    const compiled = transformAngularComponentTemplate(
+      '<output>{{ count.value }}</output>',
+      'ready.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+    class ReadyFixture {
+      readonly count = atom('ready');
+    }
+    Component({ selector: 'sx-ready', standalone: true, template: compiled.template })(ReadyFixture);
+
+    const html = await renderApplication(context => bootstrapApplication(ReadyFixture, {
+      providers: [provideServerRendering()],
+    }, context), {
+      document: '<sx-ready></sx-ready>',
+      url: 'http://localhost/',
+      allowedHosts: ['localhost'],
+    });
+
+    expect(html).toContain('<output>ready</output>');
+  });
+
+  it('reports an errored source through ErrorHandler and never renders stale markup', async () => {
+    const compiled = transformAngularComponentTemplate(
+      '<output>{{ count.value }}</output>',
+      'failed.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+    const handled: unknown[] = [];
+    class CapturingErrorHandler {
+      handleError(error: unknown): void { handled.push(error); }
+    }
+    class FailedFixture {
+      readonly count = atom<string>('stale');
+      constructor() {
+        this.count.fail(new Error('source failed'));
+      }
+    }
+    Component({ selector: 'sx-failed', standalone: true, template: compiled.template })(FailedFixture);
+
+    const html = await renderApplication(context => bootstrapApplication(FailedFixture, {
+      providers: [
+        provideServerRendering(),
+        { provide: ErrorHandler, useClass: CapturingErrorHandler },
+      ],
+    }, context), {
+      document: '<sx-failed></sx-failed>',
+      url: 'http://localhost/',
+      allowedHosts: ['localhost'],
+    });
+
+    expect(html).toContain('<output></output>');
+    expect(html).not.toContain('stale');
+    expect(handled.some(error => (error as Error)?.message === 'source failed')).toBeTrue();
   });
 });

@@ -235,6 +235,20 @@ Lowered Streamix `@if` and `@for` blocks render hydration markers on the server
 and populate after browser hydration. Keep SEO-critical first-paint content in
 ordinary Angular-rendered regions.
 
+There is no separate snapshot serialization API: compiled bindings render the
+source's current synchronous state.
+
+- An initialized atom renders its current value.
+- A pending or unavailable source renders empty text and omits boolean
+  attributes through the `ɵsxNoInitialValue` fallback; the sentinel itself
+  never reaches the markup.
+- A completed source serializes no stale value. If its last value remains
+  readable it renders normally; a disposed atom follows the errored-source
+  path below.
+- An errored source is reported through Angular's `ErrorHandler` and its
+  template position renders empty; stale values are never serialized. Start
+  async work before rendering when the first paint needs its result.
+
 Install `@angular/language-service` and configure the Streamix editor plugin:
 
 ```json
