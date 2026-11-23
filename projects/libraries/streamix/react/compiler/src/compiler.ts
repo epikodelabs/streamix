@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, getLexicalChecker, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -2239,6 +2239,18 @@ export function transformReactJsx(
           diagnostics.push(diagnostic(argument, "error",
             "derived() formulas must return synchronously. Use flow() for async work."));
         } else if (named && callback.body) {
+          const lexical = checker ?? getLexicalChecker(sourceFile);
+          const isReactiveRead = (expression: ts.Expression): boolean => {
+            const reference = unwrapCast(expression);
+            if (!ts.isIdentifier(reference)) return false;
+            if (moduleAtoms.has(reference.text) && !isShadowedName(reference.text, reference, sourceFile)) return true;
+            const declaration = lexical.getSymbolAtLocation(reference)?.valueDeclaration;
+            const initializer = declaration && ts.isVariableDeclaration(declaration) &&
+              declaration.initializer && unwrapCast(declaration.initializer);
+            if (!initializer || !ts.isCallExpression(initializer)) return false;
+            const kind = factoryKind(initializer, imports, lexical);
+            return kind === 'atom' || kind === 'derived' || kind === 'flow';
+          };
           const tracked = new Set(callback.parameters.flatMap(parameter =>
             ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
           const implicitRead = (child: ts.Node): ts.Identifier | undefined => {
@@ -2250,10 +2262,8 @@ export function transformReactJsx(
               if (ts.isIdentifier(reader) && tracked.has(reader.text) &&
                   !isShadowedName(reader.text, reader, callback.body!)) return undefined;
             }
-            if (isSourceApiMemberAccess(child, receiver =>
-              ts.isIdentifier(unwrapCast(receiver)) && moduleAtoms.has((unwrapCast(receiver) as ts.Identifier).text))) return undefined;
-            if (ts.isIdentifier(child) && moduleAtoms.has(child.text) && !isNamePosition(child) &&
-                !isShadowedName(child.text, child, sourceFile)) return child;
+            if (isSourceApiMemberAccess(child, isReactiveRead, hasValueMember)) return undefined;
+            if (ts.isIdentifier(child) && !isNamePosition(child) && isReactiveRead(child)) return child;
             return ts.forEachChild(child, implicitRead);
           };
           const read = implicitRead(callback.body);

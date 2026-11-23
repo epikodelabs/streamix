@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, getLexicalChecker, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -1282,6 +1282,21 @@ function derivedAtomValueReadEdits(
     }
     const body = callback.body;
     if (!body) return;
+    const lexical = named ? getLexicalChecker(file) : undefined;
+    const readsSourceValue = (identifier: ts.Identifier): boolean => {
+      if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
+        return isValueIdentifier(identifier, atoms.get(identifier.text));
+      }
+      const declaration = lexical?.getSymbolAtLocation(identifier)?.valueDeclaration;
+      const initializer = declaration && ts.isVariableDeclaration(declaration) &&
+        declaration.initializer && unwrapCast(declaration.initializer);
+      if (!initializer || !ts.isCallExpression(initializer) || !ts.isIdentifier(initializer.expression)) return false;
+      const callee = initializer.expression;
+      const kind = imports.aliases.get(callee.text);
+      return (kind === 'atom' || kind === 'derived' || kind === 'flow') &&
+        !isShadowedIn(callee, file, callee.text, false) &&
+        isValueIdentifier(identifier, kind === 'atom' ? objectValueMembers(initializer.arguments[0]) : undefined);
+    };
     const trackerNames = new Set(callback.parameters.flatMap(parameter =>
       ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
     const visit = (node: ts.Node): void => {
@@ -1294,8 +1309,7 @@ function derivedAtomValueReadEdits(
         if (ts.isIdentifier(reader) && trackerNames.has(reader.text) &&
             !isShadowedIn(reader, body, reader.text)) return;
       }
-      if (ts.isIdentifier(node) && atoms.has(node.text) &&
-          isValueIdentifier(node, atoms.get(node.text)) && !isShadowedIn(node, file, node.text, false)) {
+      if (ts.isIdentifier(node) && readsSourceValue(node)) {
         const start = node.getStart(file);
         if (named) {
           diagnostics.push({ category: 'error', start: scriptOffset + start, length: node.getWidth(file),

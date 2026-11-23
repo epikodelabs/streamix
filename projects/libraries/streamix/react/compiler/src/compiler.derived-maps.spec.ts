@@ -85,6 +85,16 @@ describe("React derived formula wrappers", () => {
       derived(tracker);
       derived(local);
       function shadow(load) { return derived(load); }
+      function nestedSource() {
+        const localCount = atom(3);
+        const read = () => localCount * 2;
+        return derived(read);
+      }
+      function explicitNestedSource() {
+        const localCount = atom(3);
+        const read = () => localCount.value * 2;
+        return derived(read);
+      }
       function nested() {
         const read = async () => 2;
         const alias = read;
@@ -95,6 +105,7 @@ describe("React derived formula wrappers", () => {
     expect(errors(result).map(error => error.message)).toEqual([
       jasmine.stringMatching(/named derived\(\) formula must read count.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
+      jasmine.stringMatching(/named derived\(\) formula must read localCount.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
     ]);
   });
