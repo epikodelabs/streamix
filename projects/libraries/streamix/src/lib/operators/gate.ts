@@ -92,8 +92,8 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
       stopped = true;
       pending = [];
       finishControl('cancel');
-      void Promise.resolve(source.return?.()).catch(() => {});
-      void Promise.resolve(controlIt.return?.()).catch(() => {});
+      void Promise.resolve().then(() => source.return?.()).catch(() => {});
+      void Promise.resolve().then(() => controlIt.return?.()).catch(() => {});
     };
     const fail = (err: unknown) => { if (!stopped) { close(); output.fail(normalizeError(err)); } };
     const emit = (value: T) => { if (!stopped) output.push(value); };

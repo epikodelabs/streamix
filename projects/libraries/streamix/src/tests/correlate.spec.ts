@@ -2,6 +2,20 @@ import { correlate, createAsyncPushable, pipe } from '@epikodelabs/streamix';
 import { collect, sleep } from './helpers/operator';
 
 describe('correlate', () => {
+  it('settles a pending result and closes responses when request cleanup throws synchronously', async () => {
+    const responses = createAsyncPushable<number>();
+    const closeResponses = spyOn(responses as { return: NonNullable<AsyncIterator<unknown>['return']> }, 'return').and.callThrough();
+    const output = correlate(responses, {
+      requestKey: (value: number) => value,
+      responseKey: value => value,
+    }).apply({
+      next: async () => ({ done: true, value: undefined }),
+      return() { throw new Error('cleanup failed'); },
+    });
+    expect((await output.next()).done).toBeTrue();
+    expect(closeResponses).toHaveBeenCalledTimes(1);
+  });
+
   it('pairs a request and response by key', async () => {
     const requests = createAsyncPushable<{ id: number }>();
     const responses = createAsyncPushable<{ id: number; body: string }>();

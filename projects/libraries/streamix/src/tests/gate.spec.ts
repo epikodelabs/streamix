@@ -2,6 +2,18 @@ import { atom, createAsyncPushable, from, gate, pipe } from '@epikodelabs/stream
 import { collect, sleep } from './helpers/operator';
 
 describe('gate', () => {
+  it('preserves the source error when cleanup throws synchronously', async () => {
+    const failure = new Error('source failed');
+    const control = createAsyncPushable<boolean>();
+    const closeControl = spyOn(control as { return: NonNullable<AsyncIterator<unknown>['return']> }, 'return').and.callThrough();
+    const output = gate<number>(control).apply({
+      next() { throw failure; },
+      return() { throw new Error('cleanup failed'); },
+    });
+    await expectAsync(output.next()).toBeRejectedWith(failure);
+    expect(closeControl).toHaveBeenCalledTimes(1);
+  });
+
   it('fails the output and closes the source when the initial pull throws synchronously', async () => {
     const failure = new Error('initial pull failed');
     const close = jasmine.createSpy('return').and.resolveTo({ done: true, value: undefined });

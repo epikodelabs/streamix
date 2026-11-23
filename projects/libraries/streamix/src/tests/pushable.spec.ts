@@ -5,6 +5,27 @@ import {
 } from '@epikodelabs/streamix';
 
 describe('createAsyncPushable', () => {
+  it('delivers overlapping reads in order and settles every remaining read on disposal', async () => {
+    for (const conflate of [false, true]) {
+      const source = createAsyncPushable<number>({ conflate });
+      const reads = [source.next(), source.next(), source.next(), source.next()];
+      source.push(7);
+      source.push(8);
+      source.dispose();
+      expect(await Promise.all(reads)).toEqual([NEXT(7), NEXT(8), DONE, DONE]);
+    }
+  });
+
+  it('delivers a terminal error to the oldest read and completes the later reads', async () => {
+    const source = createAsyncPushable<number>();
+    const first = source.next();
+    const second = source.next();
+    const error = new Error('push failed');
+    source.fail(error);
+    await expectAsync(first).toBeRejectedWith(error);
+    expect(await second).toEqual(DONE);
+  });
+
   it('is an AsyncIterable (Symbol.asyncIterator returns self)', async () => {
     const pushable = createAsyncPushable<number>();
 
