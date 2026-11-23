@@ -111,7 +111,7 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
               }
 
               if (!matched) {
-                throw new Error(`No handler found for value: ${outerValue}`);
+                throw new Error(`No handler found for value: ${String(outerValue)}`);
               }
 
               const innerStream = from(matched.handler(outerValue));
