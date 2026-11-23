@@ -307,6 +307,42 @@ describe('fromPush()', () => {
     source.dispose();
   });
 
+  it('paces a sequential producer at the admission rate', async () => {
+    let sink!: PushSink<number>;
+    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
+    const iterator = source[Symbol.asyncIterator]();
+    const produced: number[] = [];
+    let completed = false;
+    const producer = (async () => {
+      for (let value = 1; value <= 3; value += 1) {
+        await sink.next(value);
+        produced.push(value);
+      }
+      completed = true;
+    })();
+
+    await tick();
+    // Capacity one: only the admitted value releases the producer; its second
+    // push is blocked, so the producer cannot run ahead without a read.
+    expect(produced).toEqual([1]);
+    expect(completed).toBeFalse();
+
+    expect(await iterator.next()).toEqual({ done: false, value: 1 });
+    await tick();
+    expect(produced).toEqual([1, 2]);
+    expect(completed).toBeFalse();
+
+    expect(await iterator.next()).toEqual({ done: false, value: 2 });
+    await producer;
+    expect(completed).toBeTrue();
+    expect(produced).toEqual([1, 2, 3]);
+
+    sink.complete();
+    expect(await iterator.next()).toEqual({ done: false, value: 3 });
+    expect(await iterator.next()).toEqual(DONE);
+    source.dispose();
+  });
+
   it('admits blocked producers as a pull-mode consumer drains', async () => {
     let sink!: PushSink<number>;
     const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });

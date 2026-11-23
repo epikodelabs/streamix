@@ -133,6 +133,28 @@ type Session<T> = {
  * admission buffer, so producer backpressure reflects the pull rate and no
  * second backlog exists.
  *
+ * ## Cooperative pacing
+ *
+ * A timer-backed producer must await admission before scheduling its next
+ * emission:
+ *
+ * ```ts
+ * fromPush<number>(sink => {
+ *   let timer: ReturnType<typeof setTimeout>;
+ *   const tick = async () => {
+ *     await sink.next(readSensor());
+ *     timer = setTimeout(tick, 16);
+ *   };
+ *   timer = setTimeout(tick, 16);
+ *   return () => clearTimeout(timer);
+ * });
+ * ```
+ *
+ * Calling `sink.next()` from `setInterval` as fire-and-forget does not apply
+ * backpressure: with `overflow: 'block'`, the ignored promises accumulate in
+ * the session's blocked queue without bound. Awaiting `next()` is the only
+ * blocking-backpressure boundary.
+ *
  * This implementation intentionally supports one active async iterator, matching
  * the existing Streamix shared-source contract. Callback subscribers multicast.
  */
