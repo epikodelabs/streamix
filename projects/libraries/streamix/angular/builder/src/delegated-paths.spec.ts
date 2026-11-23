@@ -67,7 +67,8 @@ describe('virtual application delegate paths', () => {
         `);
         await write('env.ts', 'export const label = "fixture-development";');
         await write('env.prod.ts', 'export const label = "fixture-production";');
-        await write('main.ts', 'import { label } from "./env"; console.log(label);');
+        await write('main.ts', 'console.log("wrong-browser-entry");');
+        await write('client.ts', 'import { label } from "./env"; console.log(label);');
         await write('index.html', '<!doctype html><html><head><title>Fixture</title></head><body><fixture-app></fixture-app></body></html>');
         await write('routes.txt', '/fixture');
         await write('main.server.ts', 'export { App as default } from "./app";');
@@ -89,6 +90,7 @@ describe('virtual application delegate paths', () => {
         });
         host.addBuilder('fixture:streamix', builder);
         host.addBuilder('@angular/build:application', createBuilder((options, context) => {
+          expect(options['browser']).toBe(virtualRoot + '/client.ts');
           expect(options['server']).toBe(virtualRoot + '/main.server.ts');
           expect(options['ssr']).toEqual({ entry: virtualRoot + '/server.ts' });
           expect(options['prerender']).toEqual({ routesFile: virtualRoot + '/routes.txt', discoverRoutes: false });
@@ -100,7 +102,7 @@ describe('virtual application delegate paths', () => {
           sourceRoot, delegateTarget: 'demo:application',
         });
         host.addTarget({ project: 'demo', target: 'application', configuration: 'production' }, '@angular/build:application', {
-          browser: virtualRoot + '/main.ts', tsConfig: '.angular/.streamix/demo/tsconfig.app.json',
+          browser: sourceRoot + '/client.ts', tsConfig: '.angular/.streamix/demo/tsconfig.app.json',
           outputPath: 'out', index: sourceRoot + '/index.html', optimization: false, progress: false,
           outputMode: 'server', server: sourceRoot + '/main.server.ts',
           ssr: { entry: sourceRoot + '/server.ts' },
