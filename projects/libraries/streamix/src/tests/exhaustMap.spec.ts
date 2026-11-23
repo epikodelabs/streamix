@@ -161,6 +161,25 @@ describe('exhaustMap', () => {
     expect(await iterator.next()).toEqual({ value: undefined, done: true });
   });
 
+  it('pulls plain generators on demand so unproduced values are not dropped', async () => {
+    async function* outer() {
+      for (let value = 1; value <= 3; value += 1) {
+        await wait(1);
+        yield value;
+      }
+    }
+
+    const results: number[] = [];
+    for await (const value of iterate(pipe(outer(), exhaustMap(async value => {
+      await wait(5);
+      return value;
+    })))) {
+      results.push(value);
+    }
+
+    expect(results).toEqual([1, 2, 3]);
+  });
+
   it('supports synchronous projected values and direct return/throw cleanup', async () => {
     const sourceReturn = jasmine.createSpy('sourceReturn').and.resolveTo({ value: undefined, done: true });
     let calls = 0;
