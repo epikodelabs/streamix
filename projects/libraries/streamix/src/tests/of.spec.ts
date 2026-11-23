@@ -14,6 +14,10 @@ describe('of', () => {
     expect(emittedValues).toEqual([value]);
   });
 
+  it('rejects extra arguments instead of silently dropping them', () => {
+    expect(() => (of as any)(1, 2, 3)).toThrowError(TypeError, /accepts exactly one value/);
+  });
+
   it('should emit the value and then have no further emissions', async () => {
     const value = 'test_value';
     const atom = of(value);

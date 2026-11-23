@@ -16,6 +16,12 @@ describe("range", () => {
     expect(emittedValues).toEqual(expectedValues);
   });
 
+  it("rejects a missing or non-integer count instead of emitting nothing", () => {
+    expect(() => (range as any)(5)).toThrowError(RangeError, /non-negative integer count/);
+    expect(() => range(0, 2.5)).toThrowError(RangeError, /non-negative integer count/);
+    expect(() => range(0, -1)).toThrowError(RangeError, /non-negative integer count/);
+  });
+
   it("should stop emitting after the specified count", async () => {
     const start = 0;
     const count = 3;
