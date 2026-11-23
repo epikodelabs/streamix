@@ -40,9 +40,11 @@ export function virtualApplicationPathOverrides(
         : entry;
     });
   }
-  const server = overrides['server'] ?? configured['server'];
-  const generatedServer = remap(server, true);
-  if (generatedServer !== server) result['server'] = generatedServer;
+  for (const key of ['browser', 'server']) {
+    const path = overrides[key] ?? configured[key];
+    const generated = remap(path, true);
+    if (generated !== path) result[key] = generated;
+  }
 
   for (const [key, field] of [['ssr', 'entry'], ['prerender', 'routesFile']]) {
     const override = overrides[key];

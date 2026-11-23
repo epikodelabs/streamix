@@ -235,7 +235,7 @@ const applicationBuilder = createBuilder(async function* (options, context) {
       configured, delegateOptions, sourceRoot, virtualRoot,
       path => existsSync(resolve(context.workspaceRoot, path)),
     ));
-    delegateOptions['browser'] = `${virtualRoot}/main.ts`;
+    delegateOptions['browser'] ??= configured['browser'] ?? `${virtualRoot}/main.ts`;
     delegateOptions['tsConfig'] = virtualTsConfig;
   }
 
