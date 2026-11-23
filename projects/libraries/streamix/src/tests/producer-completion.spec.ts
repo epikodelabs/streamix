@@ -1,4 +1,4 @@
-import { asReadable, atom, derived, disposeAsync, DONE, flow, from, fromIterator, hasAtomEmitted, iterate, NO_INITIAL_VALUE } from '@epikodelabs/streamix';
+import { asReadable, atom, createSubscription, derived, disposeAsync, DONE, flow, from, fromIterator, hasAtomEmitted, iterate, NEXT, NO_INITIAL_VALUE, pipe, using } from '@epikodelabs/streamix';
 import { getProducerCompletion } from '../lib/atoms/delivery';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -9,6 +9,77 @@ async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
 }
 
 describe('producer completion', () => {
+  for (const wrapped of [false, true]) {
+    it('delivers the final value before reporting natural cleanup failure, wrapped=' + wrapped, async () => {
+      const failure = new Error('producer cleanup failed');
+      const close = jasmine.createSpy('return').and.rejectWith(failure);
+      const dispose = jasmine.createSpy('owner dispose');
+      const input = {
+        [Symbol.asyncIterator]() {
+          let emitted = false;
+          return { next: async () => emitted ? DONE : (emitted = true, NEXT(7)), return: close };
+        },
+      };
+      const source = wrapped
+        ? using({ acquire: () => undefined, stream: () => pipe(input), dispose })
+        : fromIterator(input);
+      const iterator = source[Symbol.asyncIterator]();
+      expect(await iterator.next()).toEqual(NEXT(7));
+      await expectAsync(Promise.resolve(iterator.next())).toBeRejectedWith(failure);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(dispose).toHaveBeenCalledTimes(wrapped ? 1 : 0);
+    });
+  }
+
+  it('shares pending async teardown with a reentrant unsubscribe observer', async () => {
+    const gate = Promise.withResolvers<void>();
+    const failure = new Error('subscription teardown failed');
+    let inside: unknown;
+    const unsubscribe = createSubscription(async () => {
+      inside = unsubscribe();
+      await gate.promise;
+    });
+    const outside = unsubscribe();
+    expect(inside).toBe(outside);
+    let settled = false;
+    void Promise.resolve(inside).then(() => { settled = true; }, () => { settled = true; });
+    await tick();
+    expect(settled).toBeFalse();
+    gate.reject(failure);
+    await expectAsync(Promise.resolve(inside)).toBeRejectedWith(failure);
+    await expectAsync(Promise.resolve(outside)).toBeRejectedWith(failure);
+  });
+
+  it('does not wait on itself when teardown returns its reentrant completion', async () => {
+    const unsubscribe: ReturnType<typeof createSubscription> = createSubscription(() => unsubscribe());
+    await expectAsync(Promise.resolve(unsubscribe())).toBeResolved();
+    expect(unsubscribe.unsubscribed).toBeTrue();
+  });
+
+  it('waits for an iterator acquired during reentrant disposal and reports its close failure', async () => {
+    const cleanup = Promise.withResolvers<IteratorResult<number>>();
+    const failure = new Error('late iterator close failed');
+    const next = jasmine.createSpy('next').and.resolveTo(DONE);
+    const close = jasmine.createSpy('return').and.returnValue(cleanup.promise);
+    let disposal: ReturnType<typeof source.dispose> | undefined;
+    const source = fromIterator<number>({
+      [Symbol.asyncIterator]: () => {
+        disposal = source.dispose();
+        return { next, return: close };
+      },
+    });
+    expect(await iterate(source).next()).toEqual(DONE);
+    const rejected = expectAsync(Promise.resolve(disposal)).toBeRejectedWith(failure);
+    let settled = false;
+    void Promise.resolve(disposal).then(() => { settled = true; }, () => { settled = true; });
+    await tick();
+    expect(settled).toBeFalse();
+    expect(next).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    cleanup.reject(failure);
+    await rejected;
+  });
+
   it('stops deliveries immediately and returns the same promise until disposal completes', async () => {
     const cleanup = Promise.withResolvers<void>();
     const close = jasmine.createSpy('return').and.callFake(async () => {
