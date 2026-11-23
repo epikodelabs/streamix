@@ -297,6 +297,41 @@ idescribe('ɵinstallSxCompiledView', () => {
     await Promise.all([first.dispose(), bad.dispose(), good.dispose()]);
   });
 
+  it('recovers after the initial setup throws when the source becomes valid', async () => {
+    @Component({ standalone: true, template: '<span></span>' })
+    class HostComponent {
+      source = atom('bad');
+      readonly refs = ɵinstallSxSourceReferences(this, ['source']);
+
+      constructor() {
+        ɵinstallSxCompiledView(this, (host, context) => {
+          const table = createBindingTable(1);
+          table.bind(0, context.source, value => { host.querySelector('span')!.textContent = value; });
+          if (context.source.value === 'bad') throw new Error('initial setup failed');
+          return table;
+        }, { sourceReferences: this.refs });
+      }
+    }
+
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable().catch(() => {});
+    const host = fixture.componentInstance;
+    const bad = host.source;
+    const good = atom('good');
+
+    // The reference subscription survives the failed initial mount, so the
+    // next identity change retries setup instead of leaving the view empty.
+    host.source = good;
+    expect(fixture.nativeElement.querySelector('span').textContent).toBe('good');
+    expect(bad.subscriberCount).toBe(0);
+    expect(good.subscriberCount).toBe(1);
+
+    fixture.destroy();
+    expect(good.subscriberCount).toBe(0);
+    await Promise.all([bad.dispose(), good.dispose()]);
+  });
+
   it('skips setup when the component is destroyed before the first render', async () => {
     let setups = 0;
 
