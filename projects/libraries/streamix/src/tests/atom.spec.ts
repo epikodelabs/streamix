@@ -15,6 +15,23 @@ const delay = (ms = 10) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 describe('Atom System', () => {
   describe('atom()', () => {
+    it('keeps repeated subscriptions to the same callback independent', async () => {
+      const source = atom(0);
+      const seen: number[] = [];
+      const listener = (value: number) => { seen.push(value); };
+      const first = source.subscribe(listener);
+      const second = source.subscribe(listener);
+      expect(source.subscriberCount).toBe(2);
+      source.next(1);
+      await first();
+      expect(second.unsubscribed).toBeFalse();
+      expect(source.subscriberCount).toBe(1);
+      source.next(2);
+      expect(seen).toEqual([0, 0, 1, 1, 2]);
+      await second();
+      await source.dispose();
+    });
+
     it('delivers values written by a subscriber callback sequentially without re-entering it', () => {
       const a = atom(0);
       const order: number[] = [];
@@ -247,6 +264,50 @@ describe('Atom System', () => {
   });
 
   describe('derived()', () => {
+    it('invalidates cached chains on writable failure and same-value recovery', () => {
+      const source = atom(2);
+      const doubled = derived(() => source.value * 2);
+      const chained = derived(() => doubled.value + 1);
+      expect(chained.value).toBe(5);
+      source.fail(new Error('broken'));
+      expect(() => chained.value).toThrowError('broken');
+      source.clearError?.();
+      expect(chained.value).toBe(5);
+      transaction(() => {
+        source.fail(new Error('transient'));
+        source.recover?.();
+      });
+      expect(chained.value).toBe(5);
+      chained.dispose();
+      doubled.dispose();
+      source.dispose();
+    });
+
+    it('invalidates a cached derived value when a flow fails', async () => {
+      const release = Promise.withResolvers<void>();
+      const failed = Promise.withResolvers<unknown>();
+      const source = flow(async function* () {
+        yield 3;
+        await release.promise;
+        throw new Error('flow failed');
+      });
+      const doubled = derived(() => source.value * 2);
+      const first = Promise.withResolvers<number>();
+      const unsubscribe = source.subscribe(value => first.resolve(value));
+      source.onError(error => failed.resolve(error));
+      try {
+        expect(await first.promise).toBe(3);
+        expect(doubled.value).toBe(6);
+        release.resolve();
+        await failed.promise;
+        expect(() => doubled.value).toThrowError('flow failed');
+      } finally {
+        await unsubscribe();
+        await doubled.dispose();
+        await source.dispose();
+      }
+    });
+
     it('recovers a derived atom whose first evaluation threw once a dependency changes', () => {
       const source = atom(1);
       const d = derived(() => {

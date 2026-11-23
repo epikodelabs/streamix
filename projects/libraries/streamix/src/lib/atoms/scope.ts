@@ -1035,10 +1035,26 @@ function attachToScope(atomInstance: Readable<any>, targetContext: Scope): void 
   atomScopeRegistry.set(atomInstance, targetContext);
 
   updateScopeHierarchy(targetContext, { pending: 1, dirty: atomInstance.dirty ? 1 : 0 });
+  if (targetContext._disposed || atomInstance.disposed) return;
+
+  let trackingStopped = false;
+  const trackingCleanups: Array<() => void> = [];
+  const stopTracking = () => {
+    if (trackingStopped) return;
+    trackingStopped = true;
+    targetContext.cleanups.delete(stopTracking);
+    for (const stop of trackingCleanups.splice(0)) stop();
+  };
+  const addTrackingCleanup = (stop: () => void) => {
+    if (trackingStopped) stop();
+    else trackingCleanups.push(stop);
+  };
+  targetContext.cleanups.add(stopTracking);
 
   const disposers = (atomInstance as any)._onDispose;
   if (disposers instanceof Set) {
     const earlyDetachmentHook = () => {
+      stopTracking();
       targetContext._ownedAtoms.delete(atomInstance);
       const pending = settledAtomsRegistry.has(atomInstance) ? 0 : -1;
       settledAtomsRegistry.add(atomInstance);
@@ -1050,23 +1066,23 @@ function attachToScope(atomInstance: Readable<any>, targetContext: Scope): void 
       }
     };
     disposers.add(earlyDetachmentHook);
-    targetContext.cleanups.add(() => disposers.delete(earlyDetachmentHook));
+    addTrackingCleanup(() => disposers.delete(earlyDetachmentHook));
   }
 
   const stopEmitTracking = onAtomEmit(atomInstance, () => markAtomAsEmitted(atomInstance));
-  targetContext.cleanups.add(() => stopEmitTracking());
+  addTrackingCleanup(stopEmitTracking);
 
   const completion = getProducerCompletion(atomInstance);
   if (completion) {
     const stopCompletionTracking = completion.onComplete(() => settleAtomLoading(atomInstance));
-    targetContext.cleanups.add(stopCompletionTracking);
+    addTrackingCleanup(stopCompletionTracking);
   }
 
   const stopDirtyTracking = onAtomDirtyChange(atomInstance, (dirty) => {
     if (targetContext._disposed) return;
     updateDirtyHierarchy(targetContext, dirty ? 1 : -1);
   });
-  targetContext.cleanups.add(() => stopDirtyTracking());
+  addTrackingCleanup(stopDirtyTracking);
 }
 
 /**
