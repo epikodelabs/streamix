@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, hoistedVarDeclarations, objectValueMembers } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, hoistedVarDeclarations, objectValueMembers, resolveModuleFormula } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -2231,11 +2231,35 @@ export function transformReactJsx(
     // Validate authored calls independently of adoption, including standalone
     // calls, nested formulas, and classes that need no JSX adapter.
     if (isDerivedCall(node) && node.arguments[0]) {
-      const callback = unwrapCast(node.arguments[0]);
-      if ((ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) &&
-          ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
-        diagnostics.push(diagnostic(callback, "error",
-          "derived() formulas must return synchronously. Use flow() for async work."));
+      const argument = unwrapCast(node.arguments[0]);
+      const named = ts.isIdentifier(argument) && !isShadowedName(argument.text, argument, sourceFile);
+      const callback = named ? resolveModuleFormula(sourceFile, argument, unwrapCast) : argument;
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback))) {
+        if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
+          diagnostics.push(diagnostic(argument, "error",
+            "derived() formulas must return synchronously. Use flow() for async work."));
+        } else if (named && callback.body) {
+          const tracked = new Set(callback.parameters.flatMap(parameter =>
+            ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
+          const implicitRead = (child: ts.Node): ts.Identifier | undefined => {
+            if (ts.isTypeNode(child)) return undefined;
+            if (ts.isCallExpression(child)) {
+              const callee = child.expression;
+              const reader = ts.isPropertyAccessExpression(callee) && ["read", "use"].includes(callee.name.text)
+                ? callee.expression : callee;
+              if (ts.isIdentifier(reader) && tracked.has(reader.text) &&
+                  !isShadowedName(reader.text, reader, callback.body!)) return undefined;
+            }
+            if (isSourceApiMemberAccess(child, receiver =>
+              ts.isIdentifier(unwrapCast(receiver)) && moduleAtoms.has((unwrapCast(receiver) as ts.Identifier).text))) return undefined;
+            if (ts.isIdentifier(child) && moduleAtoms.has(child.text) && !isNamePosition(child) &&
+                !isShadowedName(child.text, child, sourceFile)) return child;
+            return ts.forEachChild(child, implicitRead);
+          };
+          const read = implicitRead(callback.body);
+          if (read) diagnostics.push(diagnostic(read, "error",
+            `A named derived() formula must read ${read.text}.value explicitly or use the formula tracker.`));
+        }
       }
     }
     // Nested components have their own hook lifetime. Transforming only the
