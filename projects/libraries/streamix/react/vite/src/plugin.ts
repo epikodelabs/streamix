@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Plugin } from "vite";
 import { basename, dirname } from "node:path";
 import ts from "typescript";
@@ -7,6 +8,7 @@ import {
 } from "@epikodelabs/streamix/react/compiler";
 import {
   streamixPathKey,
+  composeStreamixSourceMaps,
   createStreamixProgram,
   createTokenSourceMap,
   findStreamixProgramConfig,
@@ -84,27 +86,32 @@ export function sx(options: StreamixReactViteOptions = {}): Plugin {
         this.error(formatReactJsxDiagnostics(source, fileName, errors));
       }
       let code = result.code;
+      const map = result.sourceMap && {
+        ...result.sourceMap,
+        sources: [...result.sourceMap.sources],
+        sourcesContent: [...result.sourceMap.sourcesContent],
+        names: [...result.sourceMap.names],
+      };
+      const stageMaps: ReturnType<typeof createTokenSourceMap>[] = [];
+      const applyStage = (next: string): void => {
+        if (next === code) return;
+        stageMaps.unshift(createTokenSourceMap(code, next, fileName));
+        code = next;
+      };
       if (options.introspection) {
         // Registration after adoption (compiler ordering): wrap factory calls
         // in the transformed text, where the atom type is already resolved.
         const program = programFor(fileName, code);
         const sourceFile = program.getSourceFile(fileName);
         if (sourceFile) {
-          code = instrumentStreamixSource({ file: sourceFile, checker: program.getTypeChecker(),
-            sourcePath: fileName, enabled: true });
+          applyStage(instrumentStreamixSource({ file: sourceFile, checker: program.getTypeChecker(),
+            sourcePath: fileName, enabled: true }));
         }
-        if (isEntry) code = injectIntrospectionActivation(code, fileName);
+        if (isEntry) applyStage(injectIntrospectionActivation(code, fileName));
       }
-      const map = code === result.code ? result.sourceMap : createTokenSourceMap(source, code, fileName);
-      return {
-        code,
-        map: map && {
-          ...map,
-          sources: [...map.sources],
-          sourcesContent: [...map.sourcesContent],
-          names: [...map.names],
-        },
-      };
+      if (stageMaps.length === 0) return { code, map };
+      const original = map ?? createTokenSourceMap(source, result.code, fileName);
+      return { code, map: composeStreamixSourceMaps([...stageMaps, original]) };
     },
     watchChange(id, change) {
       const fileName = sourceFileName(id);
@@ -135,7 +142,11 @@ export function sx(options: StreamixReactViteOptions = {}): Plugin {
 
 /** A hash in a directory or file name is valid on disk, including on Windows. */
 function sourceFileName(id: string): string {
-  return id.replace(/(\.(?:[cm]?[jt]sx?|json))[?#].*$/i, "$1");
+  const path = id.split("?", 1)[0];
+  if (!path.includes("#") || existsSync(path)) return path;
+  const separator = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  const fragment = /\.(?:[cm]?[jt]sx?|json)#/i.exec(path.slice(separator + 1));
+  return fragment ? path.slice(0, separator + fragment.index + fragment[0].length) : path;
 }
 
 

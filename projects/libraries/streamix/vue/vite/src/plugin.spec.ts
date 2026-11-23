@@ -69,7 +69,7 @@ describe('Streamix Vue Vite plugin', () => {
         import { scope } from '@epikodelabs/streamix';
         const state = scope({ title: 'Ready' });
         </script>
-        <template><x-editor v-model="state.title" /></template>
+        <template><input type="checkbox" v-model="state.title" /></template>
       `,
       '/workspace/src/Editor.vue',
     )).toThrowError(/Editor\.vue:\d+:\d+/);
@@ -187,7 +187,7 @@ describe('Streamix Vue Vite plugin', () => {
   it('drops a cached SFC program when the authored SFC changes on disk', async () => {
     const root = await mkdtemp(join(tmpdir(), 'streamix-vue-vite-sfc-'));
     try {
-      const app = join(root, 'app');
+      const app = join(root, 'demo.ts#archive');
       await mkdir(app, { recursive: true });
       await writeFile(join(app, 'tsconfig.json'), JSON.stringify({
         compilerOptions: { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler' },
@@ -202,13 +202,13 @@ describe('Streamix Vue Vite plugin', () => {
         transformOf(plugin).call(context(), source, path) as { code: string };
       const watchChange = watchChangeOf(plugin);
 
-      const instrumented = transform(sfcSource, sfcPath) as { code: string };
+      const instrumented = transform(sfcSource, `${sfcPath}?direct`) as { code: string };
       expect(instrumented.code).toContain('__sxDebug(atom(0)');
 
       // The semantic program holds the virtual `Counter.vue.ts` overlay, never
       // the authored SFC file, so the SFC's own watch event must drop it —
       // the in-memory script text alone cannot prove staleness here.
-      watchChange(sfcPath, { event: 'update' });
+      watchChange(`${sfcPath}?direct`, { event: 'update' });
 
       const readFileSpy = spyOn(ts.sys, 'readFile').and.callThrough();
       transform(sfcSource, sfcPath);
