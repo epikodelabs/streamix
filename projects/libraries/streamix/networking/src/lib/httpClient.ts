@@ -159,6 +159,14 @@ export const useRequest = (...transforms: readonly RequestTransform[]): Middlewa
     transforms.reduce((current, transform) => transform(current), context),
   );
 
+/**
+ * Adds a bearer token and retries one time after a 401.
+ *
+ * Concurrent 401 responses within one middleware instance share a single
+ * in-flight refresh. The coordination slot clears when that refresh settles,
+ * so a later authentication cycle performs a fresh refresh; separate
+ * middleware instances never share tokens or refresh work.
+ */
 export const useOauth = ({
   getToken,
   refreshToken,
@@ -167,8 +175,18 @@ export const useOauth = ({
   getToken: () => Promise<string>;
   refreshToken: () => Promise<string>;
   shouldRetry?: (context: Context) => boolean;
-}): Middleware =>
-  (next) => async (context) => {
+}): Middleware => {
+  let refreshing: Promise<string> | undefined;
+  const refresh = (): Promise<string> => {
+    if (!refreshing) {
+      refreshing = Promise.resolve()
+        .then(() => refreshToken())
+        .finally(() => { refreshing = undefined; });
+    }
+    return refreshing;
+  };
+
+  return (next) => async (context) => {
     const authenticated = withHeader(
       context,
       'Authorization',
@@ -185,13 +203,18 @@ export const useOauth = ({
         throw normalizeError(error);
       }
 
+      const token = await refresh();
+      // A caller that aborted while the shared refresh was in flight must not
+      // trigger another network attempt.
+      retryContext.init.signal?.throwIfAborted();
       return next(withHeader(
         retryContext,
         'Authorization',
-        `Bearer ${await refreshToken()}`,
+        `Bearer ${token}`,
       ));
     }
   };
+};
 
 export const useRetry = (
   maxRetries = 3,
@@ -245,6 +268,15 @@ export const useLogger = (
     return result;
   };
 
+/**
+ * Fails a request when the response is not acquired within `ms`.
+ *
+ * The timer covers response acquisition only: it stops when the wrapped
+ * handler resolves, which for the built-in transport is when `fetch` returns a
+ * `Response`, before any parser reads the body. A stalled body is not timed
+ * out; combine the request signal with a total-deadline controller, or abort
+ * the stream, when body consumption must be bounded too.
+ */
 export const useTimeout = (ms: number): Middleware =>
   (next) => async (context) => {
     const controller = new AbortController();

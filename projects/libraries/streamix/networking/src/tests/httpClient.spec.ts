@@ -2,6 +2,7 @@ import {
   createHttpClient,
   readJson,
   readStatus,
+  readText,
   useFallback,
   useLogger,
   useOauth,
@@ -340,6 +341,54 @@ describe('execution middleware', () => {
     expect(authorizations).toEqual(['Bearer token-1', 'Bearer token-2']);
   });
 
+  it('coalesces concurrent OAuth refreshes within one middleware instance', async () => {
+    const refreshGate = Promise.withResolvers<string>();
+    let refreshCalls = 0;
+    const fetch = jasmine.createSpy('fetch').and.callFake(async (request: Request) =>
+      request.headers.get('Authorization') === 'Bearer token-2'
+        ? jsonResponse({ ok: true })
+        : new Response('unauthorized', { status: 401 }));
+    const client = createHttpClient().withDefaults(
+      useRequest((context) => ({ ...context, fetch: fetch as typeof globalThis.fetch })),
+      useOauth({
+        getToken: async () => 'token-1',
+        refreshToken: () => { refreshCalls += 1; return refreshGate.promise; },
+      }),
+    );
+
+    const requests = Array.from({ length: 5 }, () => collect(client.request('/secure', readJson)));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(refreshCalls).toBe(1);
+
+    refreshGate.resolve('token-2');
+    expect(await Promise.all(requests)).toEqual(Array.from({ length: 5 }, () => [{ ok: true }]));
+  });
+
+  it('shares a failed OAuth refresh and starts a new cycle after settlement', async () => {
+    const failure = new Error('refresh failed');
+    let refreshAllowed = false;
+    const refreshToken = jasmine.createSpy('refreshToken').and.callFake(async () => {
+      if (!refreshAllowed) throw failure;
+      return 'token-2';
+    });
+    const fetch = jasmine.createSpy('fetch').and.callFake(async (request: Request) =>
+      request.headers.get('Authorization') === 'Bearer token-2'
+        ? jsonResponse({ ok: true })
+        : new Response('unauthorized', { status: 401 }));
+    const client = createHttpClient().withDefaults(
+      useRequest((context) => ({ ...context, fetch: fetch as typeof globalThis.fetch })),
+      useOauth({ getToken: async () => 'token-1', refreshToken }),
+    );
+
+    const failed = Array.from({ length: 3 }, () => collect(client.request('/secure', readJson)));
+    await expectAsync(Promise.all(failed)).toBeRejectedWith(failure);
+    expect(refreshToken).toHaveBeenCalledTimes(1);
+
+    refreshAllowed = true;
+    expect(await collect(client.request('/secure', readJson))).toEqual([{ ok: true }]);
+    expect(refreshToken).toHaveBeenCalledTimes(2);
+  });
+
   it('times requests out', async () => {
     const fetch = jasmine.createSpy('fetch').and.callFake((request: Request) =>
       new Promise<Response>((_resolve, reject) => {
@@ -353,6 +402,24 @@ describe('execution middleware', () => {
     );
 
     await expectAsync(collect(client.request('/slow', readJson))).toBeRejectedWithError(/timed out/);
+  });
+
+  it('does not time out a response body after the headers were acquired', async () => {
+    const encoder = new TextEncoder();
+    const fetch = jasmine.createSpy('fetch').and.callFake(async () => new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('hel'));
+          setTimeout(() => {
+            controller.enqueue(encoder.encode('lo'));
+            controller.close();
+          }, 60);
+        },
+      }),
+    ));
+    const client = withFetch(fetch as typeof globalThis.fetch).withDefaults(useTimeout(10));
+
+    expect(await collect(client.request('/slow-body', readText))).toEqual(['hello']);
   });
 
   it('exposes native redirect behavior instead of custom redirect middleware', async () => {
