@@ -4,6 +4,20 @@ import {
 import { jsStringLiteral } from './codegen';
 
 describe('compiled structural template diagnostics', () => {
+  it('refuses URL-bearing styles on loop locals', () => {
+    expect(() => compileSxBlockTemplate('<div [style.background]="row.color"></div>', 'block.html', {
+      allowLocals: true, localNames: ['row'],
+    })).toThrowError(/sanitizer-sensitive compiled block binding/);
+  });
+
+  it('rejects loop-local event receivers with a diagnostic', () => {
+    for (const handler of ['row.select()', 'row()']) {
+      expect(() => compileSxBlockTemplate(`<button (click)="${handler}"></button>`, 'block.html', {
+        allowLocals: true, localNames: ['row'],
+      })).toThrowError(/Unsupported loop-local event handler/);
+    }
+  });
+
   it('supports nested property interpolation', () => {
     const result = compileSxBlockTemplate(
       '<span>{{ user.profile.name }}</span>',

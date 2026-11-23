@@ -640,6 +640,8 @@ export class SxKeyedBlock<T> {
           moveInstanceAfter(this.anchor, instance);
           return instance;
         }, this.disposals);
+      } else {
+        this.emptyInstance.refresh?.();
       }
 
       return;

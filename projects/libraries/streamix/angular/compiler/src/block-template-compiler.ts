@@ -412,11 +412,16 @@ function compileBlockEvent(
     );
   }
 
+  const method = parsed.method.replace(/^this\./, '');
+  if (!parsed.method.startsWith('this.') && state.localNames?.has(method.split('.')[0])) {
+    throw new Error(`Unsupported loop-local event handler ${JSON.stringify(method)}. Pass the local to a component method instead.`);
+  }
+
   return {
     kind: 'event',
     node: variable,
     name: parsed.type,
-    handler: `ctx.${parsed.method}(${rewriteEventArguments(parsed.argumentText, state)})`,
+    handler: `ctx.${method}(${rewriteEventArguments(parsed.argumentText, state)})`,
     modifiers: parsed.modifiers.length > 0 ? parsed.modifiers : undefined,
   };
 }
@@ -871,7 +876,7 @@ const SAFE_BLOCK_PROPERTIES = new Set([
   'textContent', 'title', 'type', 'value', 'width',
 ]);
 const SAFE_BLOCK_STYLES = new Set([
-  'background', 'background-color', 'border-radius', 'bottom', 'color',
+  'background-color', 'border-radius', 'bottom', 'color',
   'display', 'font-size', 'gap', 'height', 'left', 'line-height', 'margin',
   'max-height', 'max-width', 'min-height', 'min-width', 'opacity', 'padding',
   'right', 'top', 'transform', 'visibility', 'width', 'z-index',

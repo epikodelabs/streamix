@@ -4,6 +4,11 @@
       "implementation": "./application.mjs",
       "schema": "./schema.json",
       "description": "Build an Angular application through Streamix's virtual compiler layer."
+    },
+    "dev-server": {
+      "implementation": "./application.mjs",
+      "schema": "./schema-dev-server.json",
+      "description": "Serve an Angular application through Streamix’s virtual compiler layer."
     }
   }
 }

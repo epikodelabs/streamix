@@ -13,6 +13,8 @@
     "async operators"
   ],
   "dependencies": {
+    "@jridgewell/remapping": "^2.3.5",
+    "entities": "^4.5.0",
     "tslib": "^2.8.1"
   },
   "main": "fesm2022/epikodelabs-streamix.mjs",

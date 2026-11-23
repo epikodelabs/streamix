@@ -2,7 +2,8 @@
 
 Angular architect builder that compiles an application's components through
 the Streamix virtual layer before delegating to the regular Angular
-application build or dev server.
+application build or dev server. Use `angular/builder:application` for build
+targets and `angular/builder:dev-server` for serve targets.
 
 ## How it works
 
@@ -59,7 +60,7 @@ the runtime and the compiler:
   only marks the entry point, exactly like `angular/compiler/` does for the
   compiler.
 - ng-packagr emits `dist/streamix/fesm2022/epikodelabs-streamix-angular-builder.mjs`
-  plus types, and copies `builders.json`, `schema.json`, this README and
+  plus types, and copies `builders.json`, both target schemas, this README and
   `application.mjs` into `dist/streamix/angular/builder/`.
 - `application.mjs` is a one-line shim: architect requires the implementation
   file to live inside the subpackage (it rejects paths that escape it), so the

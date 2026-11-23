@@ -33,6 +33,8 @@ export interface SxGenerateProjectOptions {
   readonly sourceRoot: string;
   readonly workspaceRoot: string;
   readonly introspection?: boolean;
+  readonly lowering?: boolean;
+  readonly tsConfig?: string;
 }
 
 /**
@@ -46,14 +48,19 @@ export async function generateProject({
   sourceRoot,
   workspaceRoot,
   introspection = false,
+  lowering = true,
+  tsConfig,
 }: SxGenerateProjectOptions): Promise<void> {
   // Validate at the generator boundary too: direct callers (tests, tools)
   // bypass the builder-option layer where resolveSourceRoot normally runs.
+  introspection = introspection && lowering;
   const validatedRoot = resolveSourceRoot({ sourceRoot });
   const virtualRoot = virtualRootOf(validatedRoot);
   const sourceDirectory = resolve(workspaceRoot, validatedRoot);
   const outputDirectory = resolve(workspaceRoot, virtualRoot);
-  const tsconfigPath = resolve(sourceDirectory, '..', 'tsconfig.app.json');
+  const tsconfigPath = tsConfig
+    ? resolve(workspaceRoot, tsConfig)
+    : resolve(sourceDirectory, '..', 'tsconfig.app.json');
   const tsconfig = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
   if (tsconfig.error) {
     throw new Error(`Streamix Angular builder could not read ${tsconfigPath}: ` +
@@ -92,7 +99,7 @@ export async function generateProject({
   let committed = false;
   try {
     await compileStagedOutput({
-      workspaceRoot, sourceDirectory, outputDirectory: stagingDirectory, program, checker, introspection,
+      workspaceRoot, sourceDirectory, outputDirectory: stagingDirectory, program, checker, introspection, lowering,
     });
     try {
       await rename(outputDirectory, backupDirectory);
@@ -177,6 +184,7 @@ interface SxStagedCompileOptions {
   readonly program: ts.Program;
   readonly checker: ts.TypeChecker;
   readonly introspection: boolean;
+  readonly lowering: boolean;
 }
 
 /**
@@ -191,6 +199,7 @@ async function compileStagedOutput({
   program,
   checker,
   introspection,
+  lowering,
 }: SxStagedCompileOptions): Promise<void> {
   await cp(sourceDirectory, outputDirectory, { recursive: true });
 
@@ -205,7 +214,7 @@ async function compileStagedOutput({
     });
     // Always persist a derived-read rewrite, including stores/services and
     // components that do not happen to compile a template in this pass.
-    if (compiled.text !== authored) {
+    if (lowering && compiled.text !== authored) {
       await writeVirtualFile(outputPath, compiled.text, authored, relative(workspaceRoot, sourcePath));
     }
   }
@@ -728,6 +737,7 @@ async function compileVirtualSource({
       'in one file are not supported by this compiler. Split components into separate files.');
   }
   const ownedScopeFields = scopeFieldsFor(program, sourcePath);
+  if (!hasReactiveComponent && ownedScopeFields.length === 0) return { text: source };
   const match = findSxComponentTemplate(source);
   if (!match) {
     if (ownedScopeFields.length > 0) {
@@ -1006,6 +1016,20 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
   };
   collectAtoms(file);
 
+  const resolveFormula = (expression: ts.Expression, seen = new Set<ts.Symbol>()):
+    ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined => {
+    const value = unwrapReactiveInitializer(expression);
+    if (ts.isArrowFunction(value) || ts.isFunctionExpression(value)) return value;
+    if (!ts.isIdentifier(value)) return undefined;
+    const symbol = checker.getSymbolAtLocation(value);
+    if (!symbol || seen.has(symbol)) return undefined;
+    seen.add(symbol);
+    const declaration = symbol.valueDeclaration;
+    if (declaration && ts.isFunctionDeclaration(declaration)) return declaration;
+    if (declaration && ts.isVariableDeclaration(declaration) && declaration.initializer &&
+        (declaration.parent.flags & ts.NodeFlags.Const)) return resolveFormula(declaration.initializer, seen);
+    return undefined;
+  };
   const edits: Array<{ start: number; end: number; replacement: string }> = [];
   const visit = (node: ts.Node): void => {
     if (
@@ -1013,12 +1037,18 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
       factoryKind(node.expression) === 'derived' &&
       node.arguments.length > 0
     ) {
-      const callback = unwrapReactiveInitializer(node.arguments[0]);
-      if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
+      const named = ts.isIdentifier(unwrapReactiveInitializer(node.arguments[0]));
+      const callback = resolveFormula(node.arguments[0]);
+      if (callback?.body) {
         if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           const { line, character } = file.getLineAndCharacterOfPosition(callback.getStart(file));
           throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: derived() formulas must return synchronously. Use flow() for async work.`);
         }
+        const requireExplicitNamedRead = (read: ts.Expression): void => {
+          if (!named) return;
+          const { line, character } = file.getLineAndCharacterOfPosition(read.getStart(file));
+          throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: A named derived() formula must read ${read.getText(file)}.value explicitly or use the formula tracker.`);
+        };
         const trackers = new Set(callback.parameters.flatMap(parameter =>
           ts.isIdentifier(parameter.name) ? [checker.getSymbolAtLocation(parameter.name)] : []));
         const read = (child: ts.Node): void => {
@@ -1042,6 +1072,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
             if (isExplicitValueRead(child)) {
               return;
             }
+            requireExplicitNamedRead(child);
             edits.push({
               start: child.getStart(file),
               end: child.end,
@@ -1058,6 +1089,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
             const isDeclaration = (ts.isVariableDeclaration(parent) || ts.isParameter(parent) ||
               ts.isBindingElement(parent) || ts.isPropertyAssignment(parent)) && parent.name === child;
             if (!isPropertyName && !isExplicitValueRead(child) && !isDeclaration) {
+              requireExplicitNamedRead(child);
               edits.push({
                 start: child.getStart(file),
                 end: child.end,

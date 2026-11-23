@@ -248,8 +248,9 @@ Install `@angular/language-service` and configure the Streamix editor plugin:
 ```
 
 Restart the TypeScript server after changing plugin settings. The editor helps
-with inline atom reads; the build compiler remains authoritative for template
-ownership and write safety.
+with directly imported atom fields in backtick inline templates. Quoted or
+external templates and derived or flow fields need explicit `.value` reads.
+Follow build diagnostics for template ownership and write safety.
 
 ### Troubleshooting
 

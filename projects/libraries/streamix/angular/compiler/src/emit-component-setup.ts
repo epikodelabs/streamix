@@ -365,7 +365,7 @@ function emitStructuralBlocks(
         lines.push(indent(block.empty.createBody, 6));
         lines.push(...emitBodyContent(block.empty, 6));
         lines.push(
-          ...bodyInstanceLines(block.empty, 6, emptyRoots),
+          ...compiledBodyInstanceLines(block.empty, 6, emptyRoots, '{}'),
         );
         lines.push(`    },`);
       }
@@ -385,7 +385,7 @@ function emitStructuralBlocks(
  */
 function eventHandler(entry: SxBindingPlanEntry): string {
   const call = entry.handler ??
-    `ctx.${entry.source.replace(/\$event\b/g, 'event')}`;
+    `ctx.${entry.source.replace(/^this\./, '').replace(/\$event\b/g, 'event')}`;
 
   return eventHandlerBody(call, entry.modifiers);
 }
@@ -555,7 +555,7 @@ function emitNestedBlock(
   // context by name. Capture it under a per-block name before the block.
   const parentContext = context ? `${nested.variable}Parent` : undefined;
   if (parentContext) {
-    lines.push(`${pad}const ${parentContext} = ${context};`);
+    lines.push(`${pad}const ${parentContext} = () => ${context};`);
   }
 
   lines.push(`${pad}const ${nested.variable} = ɵcreateSxKeyedBlock(`);
@@ -568,7 +568,7 @@ function emitNestedBlock(
   lines.push(`${pad}  {`);
   lines.push(`${pad}    create(${nested.item}, index, count) {`);
   lines.push(
-    `${pad}      ${nestedContextDeclaration(nested, parentContext)}`,
+    `${pad}      ${nestedContextDeclaration(nested, parentContext && `${parentContext}()`)}`,
   );
   lines.push(indent(nested.body.createBody, innerPad));
   lines.push(...emitBodyContent(nested.body, innerPad, 'currentContext'));
@@ -594,7 +594,7 @@ function emitNestedBlock(
   lines.push(`${pad}    },`);
   lines.push(`${pad}    update(instance, ${nested.item}, index, count) {`);
   lines.push(
-    `${pad}      instance.update({ ${contextLocals(nested.item, nested.aliases)} });`,
+    `${pad}      instance.update({ ${parentContext ? `...${parentContext}(), ` : ''}${contextLocals(nested.item, nested.aliases)} });`,
   );
   lines.push(`${pad}    },`);
   lines.push(`${pad}  },`);
@@ -606,7 +606,7 @@ function emitNestedBlock(
     lines.push(indent(nested.empty.createBody, innerPad));
     lines.push(...emitBodyContent(nested.empty, innerPad, context));
     lines.push(
-      ...bodyInstanceLines(nested.empty, innerPad, emptyRoots),
+      ...compiledBodyInstanceLines(nested.empty, innerPad, emptyRoots, context ?? '{}'),
     );
     lines.push(`${pad}  },`);
   }

@@ -1,3 +1,4 @@
+import { schema } from '@angular-devkit/core';
 import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,45 @@ async function fixture(component: string): Promise<{
 }
 
 describe('Angular production compiler fail-closed boundaries', () => {
+  it('accepts delegated Angular CLI option shapes in the matching target schema', async () => {
+    const builder = 'projects/libraries/streamix/angular/builder';
+    const registry = new schema.CoreSchemaRegistry();
+    const compile = async (name: string) =>
+      registry.compile(JSON.parse(await readFile(join(builder, name), 'utf8')));
+    const build = await compile('schema.json');
+    const serve = await compile('schema-dev-server.json');
+    const options = { delegateTarget: 'demo:application', sourceRoot: 'projects/apps/demo/src' };
+    const buildOptions = {
+      outputPath: 'dist/demo', outputHashing: 'bundles', assets: ['public'], styles: ['global.css'],
+      index: 'index.html', tsConfig: 'tsconfig.app.json', localize: ['en'],
+      fileReplacements: [{ replace: 'env.ts', with: 'env.prod.ts' }],
+      budgets: [{ type: 'initial', maximumWarning: '300kb' }], subresourceIntegrity: true,
+    };
+    const serveOptions = { buildTarget: 'demo:application', allowedHosts: true, prebundle: { exclude: ['demo'] } };
+    expect((await build({ ...options, ...buildOptions })).success).toBeTrue();
+    expect((await serve({ ...options, ...serveOptions })).success).toBeTrue();
+    expect((await build({ ...options, ...serveOptions })).success).toBeFalse();
+    expect((await serve({ ...options, ...buildOptions })).success).toBeFalse();
+  });
+
+  it('validates with lowering disabled and preserves authored components and the debug entry', async () => {
+    const component = '@Component({template:`<p>{{ count.value }}</p>`}) export class App { count = atom(1); }';
+    const entry = 'import "./component";';
+    const f = await fixture(component);
+    try {
+      await writeFile(join(f.appRoot, 'src', 'main.ts'), entry);
+      const options = { workspaceRoot: f.root, sourceRoot: f.sourceRoot, lowering: false };
+      for (const introspection of [false, true]) {
+        await generateProject({ ...options, introspection });
+        const output = join(f.root, '.angular/.streamix/demo/src');
+        expect(await readFile(join(output, 'component.ts'), 'utf8')).toBe(component);
+        expect(await readFile(join(output, 'main.ts'), 'utf8')).toBe(entry);
+      }
+      await writeFile(join(f.appRoot, 'src', 'component.ts'), component.replace('template:`<p>{{ count.value }}</p>`', 'templateUrl:"../outside.html"'));
+      await expectAsync(generateProject(options)).toBeRejectedWithError(/must resolve to an HTML file within sourceRoot/);
+    } finally { await f.dispose(); }
+  });
+
   it('refuses templateUrl targets outside the source root rather than reading arbitrary files', async () => {
     const f = await fixture('@Component({templateUrl:"../shared/tpl.html"}) export class App { count = atom(1); }');
     try {
@@ -37,13 +77,12 @@ describe('Angular production compiler fail-closed boundaries', () => {
   it('permits ordinary Angular external templates even with an unrelated reactive service', async () => {
     const f = await fixture([
       'class Store { count = atom(1); }',
-      '@Component({templateUrl:"./external.html"}) export class App { count = 1; }',
+      '@Component({templateUrl:"../shared/external.html"}) export class App { count = 1; }',
     ].join('\n'));
     try {
-      await writeFile(join(f.appRoot, 'src', 'external.html'), '<p>plain</p>');
       await generateProject({ workspaceRoot: f.root, sourceRoot: f.sourceRoot });
       const copied = await readFile(join(f.root, '.angular/.streamix/demo/src/component.ts'), 'utf8');
-      expect(copied).toContain('templateUrl');
+      expect(copied).toContain('templateUrl:"../shared/external.html"');
     } finally { await f.dispose(); }
   });
 
