@@ -115,8 +115,13 @@ describe('Streamix Vue Vite plugin', () => {
     expect(enabledEntry.map.sourcesContent).toEqual([entry]);
 
     const off = transformOf(sxVue());
-    const offSfc = off.call(context(), sfc, '/workspace/src/Counter.vue') as { code: string };
+    const offSfc = off.call(context(), sfc, '/workspace/src/Counter.vue') as typeof enabledSfc;
     expect(offSfc.code).not.toContain('__sxDebug');
+    for (const { code, map } of [enabledSfc, offSfc]) {
+      const beforeTag = code.slice(0, code.indexOf('<button') + 1).split('\n');
+      const tagLocation = new SourceMap(map).findEntry(beforeTag.length - 1, beforeTag.at(-1)!.length);
+      expect(tagLocation).toEqual(jasmine.objectContaining({ originalLine: 0, originalColumn: sfc.indexOf('<button') + 1 }));
+    }
     expect(off.call(context(), entry, '/workspace/src/main.ts')).toBeNull();
   });
 
