@@ -270,6 +270,24 @@ A push-based producer can be paced, but only cooperatively:
   pending prefix when `capacity > 1`) and returns immediately; consumers never
   slow the producer.
 
+A cooperative timer producer awaits admission before scheduling its next tick:
+
+```ts
+const readings = fromPush<number>(sink => {
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = async () => {
+    await sink.next(readSensor());
+    timer = setTimeout(tick, 16);
+  };
+  timer = setTimeout(tick, 16);
+  return () => clearTimeout(timer);
+});
+```
+
+Calling `sink.next()` from `setInterval` as fire-and-forget defeats
+backpressure: with `overflow: "block"`, the ignored promises accumulate in the
+session without bound. Awaiting `next()` is the blocking boundary.
+
 DOM event sources cannot be paced by the browser: `addEventListener` ignores
 the listener’s returned promise. Awaiting `push` in discrete mode preserves
 events by queueing pending listener invocations, so memory grows with the
