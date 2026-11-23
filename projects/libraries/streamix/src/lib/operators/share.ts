@@ -81,7 +81,7 @@ export function share<T = any>() {
       // Each `for await` on the piped stream creates a fresh upstream iterator.
       // Once we're connected, we must close these unused iterators immediately,
       // otherwise they remain subscribed and can backpressure the shared source.
-      Promise.resolve(source.return()).catch(() => {});
+      try { void Promise.resolve(source.return()).catch(() => {}); } catch { /* best-effort teardown */ }
     }
 
     subscriberCount++;

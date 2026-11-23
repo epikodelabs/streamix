@@ -24,8 +24,7 @@ export class AsyncIteratorState<T> {
   readonly queue: QueueItem<T>[] = [];
   readonly backpressureQueue: Array<() => void> = [];
   
-  pullResolve: ((v: IteratorResult<T>) => void) | null = null;
-  pullReject: ((e: any) => void) | null = null;
+  readonly pulls: Array<{ resolve(result: IteratorResult<T>): void; reject(error: unknown): void }> = [];
   pendingError: PendingError | null = null;
   completed = false;
 
@@ -40,11 +39,7 @@ export class AsyncIteratorState<T> {
    * Clear all pending resolvers and backpressure
    */
   clear(): void {
-    if (this.pullResolve) {
-      this.pullResolve(DONE);
-      this.pullResolve = null;
-      this.pullReject = null;
-    }
+    for (const pull of this.pulls.splice(0)) pull.resolve(DONE);
     for (const resolve of this.backpressureQueue) {
       resolve();
     }
@@ -152,10 +147,7 @@ export async function asyncPull<T>(
   }
 
   // Async path: wait for push
-  return new Promise((res, rej) => {
-    state.pullResolve = res;
-    state.pullReject = rej;
-  });
+  return new Promise((resolve, reject) => state.pulls.push({ resolve, reject }));
 }
 
 /**
@@ -172,10 +164,9 @@ export function pushValue<T>(
   const result: IteratorResult<T> = { done: false, value };
 
   // If someone is waiting, resolve immediately
-  if (state.pullResolve) {
-    const r = state.pullResolve;
-    state.pullResolve = state.pullReject = null;
-    r(result);
+  const pull = state.pulls.shift();
+  if (pull) {
+    pull.resolve(result);
     onPush?.();
     return;
   }
@@ -205,10 +196,8 @@ export function pushComplete<T>(
   state.completed = true;
 
   // If someone is waiting, resolve immediately
-  if (state.pullResolve) {
-    const r = state.pullResolve;
-    state.pullResolve = state.pullReject = null;
-    r(DONE);
+  if (state.pulls.length) {
+    state.clear();
     onPush?.();
     return;
   }
@@ -233,10 +222,10 @@ export function pushError<T>(
   const error = normalizeError(err);
 
   // If someone is waiting, reject immediately
-  if (state.pullReject) {
-    const r = state.pullReject;
-    state.pullResolve = state.pullReject = null;
-    r(error);
+  const pull = state.pulls.shift();
+  if (pull) {
+    pull.reject(error);
+    state.clear();
     onPush?.();
     return;
   }
