@@ -134,12 +134,26 @@ export function ɵinstallSxSourceReferences<T extends object>(
   return cells;
 }
 
+/**
+ * Validates generated source-reference fields.
+ *
+ * Duplicate names are intentional: several template references can point at
+ * one component field, so they coalesce into a single observer cell. A name
+ * that is not a JavaScript identifier indicates a compiler or manual-call
+ * error and throws instead of being silently dropped.
+ */
 function uniqueFields(fields: readonly string[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
 
   for (const field of fields) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(field) || seen.has(field)) {
+    if (typeof field !== 'string' || !/^[A-Za-z_$][\w$]*$/.test(field)) {
+      throw new Error(
+        `Invalid sx source reference field ${JSON.stringify(field)}; expected a JavaScript identifier.`,
+      );
+    }
+
+    if (seen.has(field)) {
       continue;
     }
 

@@ -348,20 +348,25 @@ idescribe('ɵinstallSxSourceReferences', () => {
     ).toThrowError(/not configurable/);
   });
 
-  it('ignores duplicate and invalid field names', () => {
+  it('coalesces duplicate fields and rejects invalid identifiers', () => {
     TestBed.configureTestingModule({});
 
     const context: Record<string, unknown> = {
       source: atom('first'),
     };
 
+    for (const invalid of ['not-valid!', '3rd']) {
+      expect(() =>
+        TestBed.runInInjectionContext(() =>
+          ɵinstallSxSourceReferences(context, ['source', invalid]),
+        ),
+      ).toThrowError(
+        new RegExp(`Invalid sx source reference field "${invalid}"`),
+      );
+    }
+
     const refs = TestBed.runInInjectionContext(() =>
-      ɵinstallSxSourceReferences(context, [
-        'source',
-        'source',
-        'not-valid!',
-        '3rd',
-      ]),
+      ɵinstallSxSourceReferences(context, ['source', 'source']),
     );
 
     expect(Object.keys(refs)).toEqual(['source']);
