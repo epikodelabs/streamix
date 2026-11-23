@@ -32,6 +32,37 @@ describe('forkJoin', () => {
     expect(caught).toBeInstanceOf(Error);
   });
 
+  it('cancels the remaining inputs when one completes without a value', async () => {
+    const live = atom<number>();
+    const empty = atom<number>();
+    const pending = (async () => {
+      for await (const _ of iterate(forkJoin(live, empty))) void _;
+    })();
+
+    live.next(1);
+    empty.dispose();
+
+    await expectAsync(pending).toBeRejectedWithError(/completed without emitting any value/);
+    expect(live.subscriberCount).toBe(0);
+    await live.dispose();
+  });
+
+  it('cancels the remaining inputs when one fails', async () => {
+    const live = atom<number>();
+    const failing = atom<number>();
+    const pending = (async () => {
+      for await (const _ of iterate(forkJoin(live, failing))) void _;
+    })();
+
+    live.next(1);
+    failing.fail(new Error('source failed'));
+
+    await expectAsync(pending).toBeRejectedWithError('source failed');
+    expect(live.subscriberCount).toBe(0);
+    await live.dispose();
+    await failing.dispose();
+  });
+
   it('should accept array of streams', async () => {
     const a$ = atom<number>();
     const b$ = atom<string>();
