@@ -6,7 +6,7 @@ import {
   runInInjectionContext,
 } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { atom, flow } from '@epikodelabs/streamix';
+import { atom, derived, flow } from '@epikodelabs/streamix';
 import {
   createBindingTable,
   RendererScheduler,
@@ -68,29 +68,33 @@ idescribe('Angular error delivery', () => {
     setSxRenderErrorSink(undefined);
   });
 
-  it('delivers a direct-binding source failure through the error sink and recovers in place', () => {
-    const table = createBindingTable(1, frameScheduler());
-    const source = atom('ok');
-    const target = document.createElement('span');
-    table.bind(0, source, value => { target.textContent = String(value); });
-    expect(target.textContent).toBe('ok');
+  for (const withDerived of [false, true]) {
+    it(`reports and recovers from a failed ${withDerived ? 'derived read' : 'direct read'}`, () => {
+      const table = createBindingTable(1, frameScheduler());
+      const source = atom('ok');
+      const input = withDerived ? derived(() => source.value) : source;
+      const target = document.createElement('span');
+      table.bind(0, input, value => { target.textContent = String(value); });
+      expect(target.textContent).toBe('ok');
 
-    source.fail(new Error('boom'));
-    table.flushNow();
-    expect(captured.length).toBe(1);
-    expect((captured[0] as Error).message).toBe('boom');
-    // The stale successful value is no longer refreshed while failed.
-    expect(target.textContent).toBe('ok');
+      source.fail(new Error('boom'));
+      table.flushNow();
+      expect(captured.length).toBe(1);
+      expect((captured[0] as Error).message).toBe('boom');
+      // The stale successful value is no longer refreshed while failed.
+      expect(target.textContent).toBe('ok');
 
-    // A later successful emission clears the failure: the binding recovers
-    // in place on the next flush.
-    source.next('fixed');
-    table.flushNow();
-    expect(target.textContent).toBe('fixed');
-    expect(captured.length).toBe(1);
-    table.destroy();
-    source.dispose();
-  });
+      // A later successful emission clears the failure: the binding recovers
+      // in place on the next flush.
+      source.next('fixed');
+      table.flushNow();
+      expect(target.textContent).toBe('fixed');
+      expect(captured.length).toBe(1);
+      table.destroy();
+      if (withDerived) input.dispose();
+      source.dispose();
+    });
+  }
 
   it('routes failures from a mounted compiled view through its ErrorHandler', async () => {
     setSxRenderErrorSink(undefined);
