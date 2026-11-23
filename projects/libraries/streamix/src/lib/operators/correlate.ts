@@ -100,6 +100,7 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
     const pending = new Map<K, { request: Q; timer?: ReturnType<typeof setTimeout> }>();
     const early = new Map<K, A>();
     let stopped = false, requestsDone = false;
+    let responsesDone = false;
     const complete = () => { if (!stopped && requestsDone && pending.size === 0) { stop(); output.dispose(); } };
     const stop = () => {
       if (stopped) return;
@@ -136,6 +137,7 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
           responsesLifetime?.output();
           complete();
         }
+        responsesDone = !stopped;
         if (!stopped && pending.size) { responsesLifetime?.finish('error'); fail(new Error('Response source completed with outstanding requests')); }
         else responsesLifetime?.finish(stopped ? 'cancel' : 'complete');
       } catch (error) { responsesLifetime?.finish('error'); fail(error); }
@@ -147,15 +149,15 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
           if (stopped || item.done) break;
           const key = options.requestKey(item.value);
           if (pending.has(key)) throw new Error('Duplicate outstanding correlation key');
-          const entry: { request: Q; timer?: ReturnType<typeof setTimeout> } = { request: item.value };
-          pending.set(key, entry);
           if (early.has(key)) {
             const response = early.get(key) as A;
             early.delete(key);
-            pending.delete(key);
             output.push({ request: item.value, response });
             continue;
           }
+          if (responsesDone) throw new Error('Response source completed with outstanding requests');
+          const entry: { request: Q; timer?: ReturnType<typeof setTimeout> } = { request: item.value };
+          pending.set(key, entry);
           if (options.timeout !== undefined) entry.timer = setTimeout(() => fail(new Error('Correlation timed out')), options.timeout);
         }
         requestsDone = true;

@@ -54,7 +54,7 @@ export const exhaustMap = <T = any, R = any>(
     };
 
     return {
-      async next() {
+      next: () => inner.pull(async () => {
         try {
           while (true) {
             if (inner.stopped) return DONE;
@@ -94,7 +94,7 @@ export const exhaustMap = <T = any, R = any>(
             }
           }
         } catch (error) { lifetime?.finish('error'); throw error; }
-      },
+      }),
 
       async return(_value?: any) {
         lifetime?.finish('cancel');

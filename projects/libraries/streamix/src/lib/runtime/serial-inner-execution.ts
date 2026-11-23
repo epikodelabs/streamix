@@ -4,6 +4,7 @@ import { ɵDisposalQueue } from '../utils/disposal';
 export class SerialInnerExecution<T> {
   private iterator: AsyncIterator<T> | null = null;
   private closed = false;
+  private pulling = false;
   private closing: Promise<void> | undefined;
   private epoch = 0;
   readonly disposal = new ɵDisposalQueue();
@@ -11,6 +12,17 @@ export class SerialInnerExecution<T> {
   get active(): boolean { return this.iterator !== null; }
   get stopped(): boolean { return this.closed; }
   get generation(): number { return this.epoch; }
+
+  async pull(read: () => Promise<IteratorResult<T>>): Promise<IteratorResult<T>> {
+    if (this.closed) return { done: true, value: undefined };
+    if (this.pulling) throw new Error('Cannot start an overlapping pull');
+    this.pulling = true;
+    try {
+      return await read();
+    } finally {
+      this.pulling = false;
+    }
+  }
 
   attach(iterator: AsyncIterator<T>): boolean {
     if (this.closed) {
