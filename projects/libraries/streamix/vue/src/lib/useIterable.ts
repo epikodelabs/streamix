@@ -7,7 +7,7 @@ import type {
   DependencySource,
   Subscription,
 } from '@epikodelabs/streamix';
-import { NO_INITIAL_VALUE, ɵcreateDisposer } from '@epikodelabs/streamix';
+import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange } from '@epikodelabs/streamix';
 import {
   ɵrecordStreamixDevtoolsWrite,
   recordStreamixDevtoolsEvent,
@@ -126,10 +126,16 @@ function dependencyRef<T>(
   // clears the failure in place.
   let failed = false;
   let failure: unknown;
+  let storedFailure = false;
+  const sourceError = () => (source as { error?: unknown }).error;
+  const clearFailure = () => {
+    failed = false;
+    failure = undefined;
+    storedFailure = false;
+  };
   const bridge = readonlyBridgeRef(() => {
-    if (failed) {
-      throw failure;
-    }
+    if (failed && storedFailure && sourceError() === undefined) clearFailure();
+    if (failed) throw failure;
 
     if (isDisposed(source)) {
       return (lastKnown ? lastValue : initialValue) as T;
@@ -141,9 +147,7 @@ function dependencyRef<T>(
         : value === undefined && initialValue !== undefined ? initialValue : value;
     } catch (error) {
       // A failed read delivers instead of serving the stale prior value.
-      failure = (source as { error?: unknown }).error ?? error;
-      failed = true;
-      throw failure;
+      throw sourceError() ?? error;
     }
   });
 
@@ -168,8 +172,7 @@ function dependencyRef<T>(
       lastKnown = true;
       // A successful emission clears a stored failure: the view recovers in
       // place on the next render.
-      failed = false;
-      failure = undefined;
+      clearFailure();
     } catch {
       // The source disposed between the emission and this read; the mirror
       // keeps the previous emission readable.
@@ -188,6 +191,15 @@ function dependencyRef<T>(
       // only through onError.
       failed = true;
       failure = error;
+      storedFailure = error !== undefined && sourceError() === error;
+      bridge.invalidate();
+    })
+    : undefined;
+
+  const recoverySubscription = errorSubscription
+    ? ɵobserveAtomChange(source, () => {
+      if (!storedFailure || sourceError() !== undefined) return;
+      clearFailure();
       bridge.invalidate();
     })
     : undefined;
@@ -196,6 +208,7 @@ function dependencyRef<T>(
     recordStreamixDevtoolsEvent({ type: 'unsubscribe', source: sourceName });
     queue.run(subscription);
     if (errorSubscription) queue.run(errorSubscription);
+    if (recoverySubscription) queue.run(recoverySubscription);
     if (owned && isDisposable(source)) queue.run(() => source.dispose());
   });
 
