@@ -1,6 +1,6 @@
 import { act, createElement, Component, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { atom, createSubscription, flow, NO_INITIAL_VALUE, type Writable } from '@epikodelabs/streamix';
+import { atom, createSubscription, derived, flow, NO_INITIAL_VALUE, type Writable } from '@epikodelabs/streamix';
 import { hydrateAtomPayload, parseAtomSnapshot, read, serializeAtomSnapshot, useStreamixSource, useWritable } from '../lib/runtime';
 import { idescribe } from './env.spec';
 
@@ -39,24 +39,28 @@ idescribe('React error delivery', () => {
     host = undefined as unknown as HTMLElement;
   }
 
-  it('delivers a source failure through the nearest error boundary', () => {
-    const source = atom('ok');
-    function View() {
-      const value = useStreamixSource(source);
-      return createElement('output', { id: 'view' }, value);
-    }
-    render(createElement(Boundary, null, createElement(View)));
-    expect(host.textContent).toBe('ok');
+  for (const withDerived of [false, true]) {
+    it(`reaches the nearest error boundary after a failed ${withDerived ? 'derived read' : 'direct read'}`, () => {
+      const source = atom('ok');
+      const input = withDerived ? derived(() => source.value) : source;
+      function View() {
+        const value = useStreamixSource(input);
+        return createElement('output', { id: 'view' }, value);
+      }
+      render(createElement(Boundary, null, createElement(View)));
+      expect(host.textContent).toBe('ok');
 
-    const failure = new Error('boom');
-    act(() => { source.fail(failure); });
-    expect(caught).toEqual([failure]);
-    expect(host.querySelector('#fallback')?.textContent).toBe('failed: boom');
-    // The stale successful value is no longer displayed.
-    expect(host.querySelector('#view')).toBeNull();
-    teardown();
-    source.dispose();
-  });
+      const failure = new Error('boom');
+      act(() => { source.fail(failure); });
+      expect(caught).toEqual([failure]);
+      expect(host.querySelector('#fallback')?.textContent).toBe('failed: boom');
+      // The stale successful value is no longer displayed.
+      expect(host.querySelector('#view')).toBeNull();
+      teardown();
+      if (withDerived) input.dispose();
+      source.dispose();
+    });
+  }
 
   it('reports a rejected subscription teardown when the view unmounts', async () => {
     const failure = new Error('unsubscribe failed');

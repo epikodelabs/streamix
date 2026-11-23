@@ -1,4 +1,4 @@
-import { atom, flow, NO_INITIAL_VALUE } from '@epikodelabs/streamix';
+import { atom, derived, flow, NO_INITIAL_VALUE } from '@epikodelabs/streamix';
 import { createSSRApp, h, nextTick } from 'vue';
 import { useIterable } from '../lib/useIterable';
 import { read } from '../lib/atoms';
@@ -16,30 +16,34 @@ function createTrackedApp(setup: () => () => unknown) {
 }
 
 idescribe('Vue error delivery', () => {
-  it('delivers a source failure through app.config.errorHandler and recovers in place', async () => {
-    const source = atom('ok');
-    const { app, host, handled } = createTrackedApp(() => {
-      const value = useIterable(source);
-      return () => h('output', (value.value ?? 'pending') as never);
-    });
-    expect(host.textContent).toBe('ok');
+  for (const withDerived of [false, true]) {
+    it(`reports and recovers from a failed ${withDerived ? 'derived read' : 'direct read'}`, async () => {
+      const source = atom('ok');
+      const input = withDerived ? derived(() => source.value) : source;
+      const { app, host, handled } = createTrackedApp(() => {
+        const value = useIterable(input);
+        return () => h('output', (value.value ?? 'pending') as never);
+      });
+      expect(host.textContent).toBe('ok');
 
-    source.fail(new Error('boom'));
-    await nextTick();
-    // The failure reached the framework error handler instead of the stale
-    // value being served.
-    expect(handled.length).toBe(1);
-    expect((handled[0] as Error).message).toBe('boom');
-    // Vue keeps the component mounted: the next successful emission recovers
-    // the same view in place.
-    source.next('fixed');
-    await nextTick();
-    expect(host.textContent).toBe('fixed');
-    expect(handled.length).toBe(1);
-    app.unmount();
-    source.dispose();
-    host.remove();
-  });
+      source.fail(new Error('boom'));
+      await nextTick();
+      // The failure reached the framework error handler instead of the stale
+      // value being served.
+      expect(handled.length).toBe(1);
+      expect((handled[0] as Error).message).toBe('boom');
+      // Vue keeps the component mounted: the next successful emission recovers
+      // the same view in place.
+      source.next('fixed');
+      await nextTick();
+      expect(host.textContent).toBe('fixed');
+      expect(handled.length).toBe(1);
+      app.unmount();
+      if (withDerived) input.dispose();
+      source.dispose();
+      host.remove();
+    });
+  }
 
   it('keeps a completed flow readable without delivering a failure', async () => {
     let release!: () => void;
