@@ -67,6 +67,68 @@ idescribe('onResize', () => {
       }
     }, 0);
   });
+  it('emits the initial dimensions exactly once across observer notifications', (done) => {
+    const originalObserver = (globalThis as any).ResizeObserver;
+    let callback: ((entries: ResizeObserverEntry[]) => void) | null = null;
+    class FakeResizeObserver {
+      constructor(cb: (entries: ResizeObserverEntry[]) => void) { callback = cb; }
+      observe() {}
+      disconnect() {}
+    }
+    (globalThis as any).ResizeObserver = FakeResizeObserver;
+
+    const div = document.createElement('div');
+    document.body.appendChild(div);
+    const originalRect = div.getBoundingClientRect.bind(div);
+    (div as any).getBoundingClientRect = () => ({ width: 10, height: 20 } as any);
+
+    const values: Array<{ width: number; height: number }> = [];
+    const unsubscribe = on('resize', div).subscribe(value => values.push(value));
+
+    setTimeout(() => {
+      try {
+        expect(values).toEqual([{ width: 10, height: 20 }]);
+
+        callback?.([{ contentRect: { width: 10, height: 20 } } as any]);
+        setTimeout(() => {
+          try {
+            expect(values).toEqual([{ width: 10, height: 20 }]);
+
+            callback?.([{ contentRect: { width: 11, height: 20 } } as any]);
+            setTimeout(() => {
+              try {
+                expect(values).toEqual([
+                  { width: 10, height: 20 },
+                  { width: 11, height: 20 },
+                ]);
+                unsubscribe();
+                done();
+              } catch (err: any) {
+                unsubscribe();
+                done.fail(err);
+              } finally {
+                (div as any).getBoundingClientRect = originalRect;
+                document.body.removeChild(div);
+                if (originalObserver) (globalThis as any).ResizeObserver = originalObserver;
+                else delete (globalThis as any).ResizeObserver;
+              }
+            }, 0);
+          } catch (err: any) {
+            unsubscribe();
+            done.fail(err);
+          }
+        }, 0);
+      } catch (err: any) {
+        unsubscribe();
+        (div as any).getBoundingClientRect = originalRect;
+        document.body.removeChild(div);
+        if (originalObserver) (globalThis as any).ResizeObserver = originalObserver;
+        else delete (globalThis as any).ResizeObserver;
+        done.fail(err);
+      }
+    }, 0);
+  });
+
   it('should detect element resize changes', async () => {
     const div = document.createElement('div');
     div.style.width = '100px';
