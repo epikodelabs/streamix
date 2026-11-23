@@ -122,6 +122,28 @@ idescribe('direct bindings', () => {
   });
 
 
+  it('refuses unsanitized HTML and URL sinks without the unsafe opt-in', () => {
+    const value = atom('<b>trusted</b>');
+    const div = document.createElement('div');
+
+    expect(() => bindProperty(value, div, 'innerHTML'))
+      .toThrowError(/unsafe: true/);
+    expect(() => bindAttribute(value, div, 'href'))
+      .toThrowError(/unsafe: true/);
+    expect(() => bindAttribute(value, div, 'SRC'))
+      .toThrowError(/unsafe: true/);
+
+    const property = bindProperty(value, div, 'innerHTML', { unsafe: true });
+    expect(div.innerHTML).toBe('<b>trusted</b>');
+    property.destroy();
+
+    const anchor = document.createElement('a');
+    const attribute = bindAttribute(value, anchor, 'href', { unsafe: true });
+    expect(anchor.getAttribute('href')).toBe('<b>trusted</b>');
+    attribute.destroy();
+    value.dispose();
+  });
+
   it('diffs class maps directly', () => {
     const frame = new ManualFrameScheduler();
     const scheduler = new RendererScheduler(frame);

@@ -41,6 +41,48 @@ export interface DirectBindingOptions {
    * Initial rendering is always synchronous.
    */
   scheduler?: RendererScheduler;
+  /**
+   * Opts into writing HTML- or URL-bearing sinks without Angular
+   * sanitization. The imperative binding API does not sanitize values, so
+   * `innerHTML`, `outerHTML`, `srcdoc`, `href`, and `src`-style properties and
+   * attributes are refused unless this is `true`.
+   */
+  unsafe?: boolean;
+}
+
+const UNSAFE_PROPERTIES = new Set([
+  'innerHTML',
+  'outerHTML',
+  'srcdoc',
+  'href',
+  'src',
+]);
+const UNSAFE_ATTRIBUTES = new Set([
+  'href',
+  'src',
+  'srcset',
+  'xlink:href',
+  'formaction',
+  'action',
+  'srcdoc',
+]);
+
+function assertSafeSink(
+  kind: 'property' | 'attribute',
+  name: string,
+  options: DirectBindingOptions,
+): void {
+  if (options.unsafe) return;
+  const blocked = kind === 'property'
+    ? UNSAFE_PROPERTIES.has(name)
+    : UNSAFE_ATTRIBUTES.has(name.toLowerCase());
+  if (blocked) {
+    throw new Error(
+      `bind${kind === 'property' ? 'Property' : 'Attribute'}(..., ${JSON.stringify(name)}) ` +
+      'writes an HTML- or URL-bearing sink without sanitization. ' +
+      'Pass { unsafe: true } only when the value is trusted.',
+    );
+  }
 }
 
 interface BindingWriter<T> {
@@ -157,6 +199,7 @@ export function bindProperty<T>(
   property: string,
   options: DirectBindingOptions = {},
 ): DirectBinding {
+  assertSafeSink('property', property, options);
   return bindDirect(source, {
     read: current => current.value,
     write: writeProperty(target, property),
@@ -176,6 +219,7 @@ export function bindAttribute(
   attribute: string,
   options: DirectBindingOptions = {},
 ): DirectBinding {
+  assertSafeSink('attribute', attribute, options);
   return bindDirect(source, {
     read: current => current.value,
     write: writeAttribute(target, attribute),
