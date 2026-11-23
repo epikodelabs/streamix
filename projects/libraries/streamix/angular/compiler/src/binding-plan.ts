@@ -31,6 +31,8 @@ export interface SxBindingPlanEntry {
    */
   readonly source: string;
   readonly name?: string;
+  /** Position among rendered element and text children, excluding hydration comments. */
+  readonly textChildIndex?: number;
   /** DependencySource paths referenced by an expression/invalidation entry. */
   readonly dependencies?: readonly string[];
   /** Angular event modifiers (`stop`, `prevent`, `enter`, …) for event entries. */

@@ -11,6 +11,12 @@ describe('Angular interpolation combinations', () => {
     template, 'interpolation.html', { resolveReactiveSource },
   );
 
+  it('emits the rendered position of interpolation text among sibling elements', () => {
+    const result = compile('<p>{{ count }}<b>label</b>{{ other }}</p>');
+    expect(result.setup).toContain('ctx.count, 0, 0)');
+    expect(result.setup).toContain('ctx.other, 1, 2)');
+  });
+
   it('supports representative atom/scoped/plain expression forms', () => {
     for (const expression of [
       'count * model.rate * multiplier',
@@ -85,8 +91,8 @@ describe('Angular interpolation combinations', () => {
   it('preserves child elements between independent text bindings', () => {
     const result = compile('<p>{{ count }}<strong>fixed</strong>{{ label }} {{ other }}</p>');
     expect(result.bindingCount).toBe(2);
-    expect(result.setup).toContain('ctx.count, 0)');
-    expect(result.setup).toContain('.join(""), 1)');
+    expect(result.setup).toContain('ctx.count, 0, 0)');
+    expect(result.setup).toContain('.join(""), 1, 2)');
     expect(result.template).toContain('<strong>fixed</strong>');
   });
 
