@@ -97,6 +97,81 @@ describe('handoff', () => {
     expect(disposed).toEqual(['r1', 'r2']);
   });
 
+  it('keeps the active resource live while its replacement is prepared', async () => {
+    const source = atom<number>();
+    const signals = new Map<string, AbortSignal>();
+    const secondReady = deferred<void>();
+    const disposed: string[] = [];
+    const output = pipe(source, handoff<number, string>({
+      prepare: (value, signal) => { signals.set(`r${value}`, signal); return `r${value}`; },
+      ready: (resource, signal) => {
+        signals.set(`ready ${resource}`, signal);
+        return resource === 'r2' ? secondReady.promise : undefined;
+      },
+      dispose: resource => { disposed.push(resource); },
+    }));
+    const reader = collect(iterate(output));
+
+    source.set(1);
+    await wait(10);
+    source.set(2);
+    await wait(10);
+
+    // r1 is on screen while r2 is still being prepared: replacing the
+    // provisional signal must not abort the active resource's lifetime.
+    expect(signals.get('r1')!.aborted).toBeFalse();
+    expect(signals.get('ready r2')!.aborted).toBeFalse();
+    expect(disposed).toEqual([]);
+
+    secondReady.resolve();
+    await wait(10);
+    expect(signals.get('r1')!.aborted).toBeTrue();
+    expect(disposed).toEqual(['r1']);
+
+    source.dispose();
+    expect(await reader).toEqual(['r1', 'r2']);
+  });
+
+  it('coalesces unread resources instead of delivering a disposed one', async () => {
+    const { source, emit } = controlledSource<number>();
+    const disposed: string[] = [];
+    const output = handoff<number, string>({
+      prepare: value => `r${value}`,
+      ready: () => undefined,
+      dispose: resource => { disposed.push(resource); },
+    }).apply(source);
+
+    emit(1);
+    await wait(10);
+    emit(2);
+    await wait(10);
+    emit(3);
+    await wait(10);
+    expect(disposed).toEqual(['r1', 'r2']);
+
+    expect(await output.next()).toEqual({ done: false, value: 'r3' });
+    expect(disposed).toEqual(['r1', 'r2']);
+
+    await output.return?.();
+    expect(disposed).toEqual(['r1', 'r2', 'r3']);
+  });
+
+  it('keeps an unread final resource alive until it is delivered after completion', async () => {
+    const disposed: string[] = [];
+    const output = handoff<number, string>({
+      prepare: value => `r${value}`,
+      ready: () => undefined,
+      dispose: resource => { disposed.push(resource); },
+    }).apply(from([1])[Symbol.asyncIterator]());
+
+    await wait(10);
+    expect(disposed).toEqual([]);
+    expect(await output.next()).toEqual({ done: false, value: 'r1' });
+    expect(disposed).toEqual([]);
+    expect(await output.next()).toEqual({ done: true, value: undefined });
+    expect(disposed).toEqual(['r1']);
+  });
+
   it('fails the output when the latest preparation fails', async () => {
     const source = atom<number>();
     const output = pipe(source, handoff<number, string>({
