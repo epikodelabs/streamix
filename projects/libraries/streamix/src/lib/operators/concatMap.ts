@@ -36,7 +36,7 @@ export const concatMap = <T = any, R = any>(
     const inner = new SerialInnerExecution<R>();
 
     const iterator: AsyncIterator<R> = {
-      next: async () => {
+      next: () => inner.pull(async () => {
         try {
           while (true) {
             if (inner.stopped) return DONE;
@@ -71,7 +71,7 @@ export const concatMap = <T = any, R = any>(
             return NEXT(innerResult.value);
           }
         } catch (error) { lifetime?.finish('error'); throw error; }
-      },
+      }),
 
       async return(_value?: any) {
         lifetime?.finish('cancel');
