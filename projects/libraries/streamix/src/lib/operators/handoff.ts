@@ -117,10 +117,18 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
   return createOperator<T, R>('handoff', function (this, source) {
     const operator = this;
     const output = createAsyncPushable<R>();
-    let stopped = false, sourceDone = false, generation = 0, active: R | undefined;
-    let hasActive = false;
+    let stopped = false, sourceDone = false, generation = 0;
+    // A delivered resource stays active until its replacement is ready. A
+    // ready resource can also wait unread in the output; it is coalesced with
+    // newer replacements instead of being delivered after disposal.
+    let active: R | undefined, unread: R | undefined;
+    let hasActive = false, hasUnread = false;
+    let activeController: AbortController | undefined;
+    let unreadController: AbortController | undefined;
+    let pendingController: AbortController | undefined;
+    let waiting = false;
+    let outputClosePending = false;
     let latestPending = false;
-    let controller: AbortController | undefined;
     let closing: Promise<void> | undefined;
     const preparations = new Set<Promise<void>>();
     const disposals = new ɵDisposalQueue();
@@ -130,15 +138,35 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
       void task.then(() => preparations.delete(task));
     };
     const dispose = (value: R) => disposals.track(Promise.resolve().then(() => options.dispose(value)));
-    const stop = (closeSource = true) => {
+    const releaseActive = () => {
+      if (!hasActive) return;
+      const previous = active as R;
+      active = undefined;
+      hasActive = false;
+      activeController?.abort();
+      activeController = undefined;
+      dispose(previous);
+    };
+    const releaseUnread = () => {
+      if (!hasUnread) return;
+      const previous = unread as R;
+      unread = undefined;
+      hasUnread = false;
+      unreadController?.abort();
+      unreadController = undefined;
+      dispose(previous);
+    };
+    const stop = (closeSource = true, keepUnread = false) => {
       if (closing) return closing;
       stopped = true;
       generation++;
+      // Only provisional work is cancelled here. The active resource keeps
+      // its lifetime signal until it is actually replaced or released.
+      pendingController?.abort();
+      pendingController = undefined;
       closing = Promise.resolve().then(async () => {
-        controller?.abort();
-        if (hasActive) dispose(active as R);
-        active = undefined;
-        hasActive = false;
+        releaseActive();
+        if (!keepUnread) releaseUnread();
         if (closeSource) disposals.run(() => source.return?.());
         if (closeSource || options.awaitSupersededOnCompletion) await Promise.all(preparations);
         await disposals.wait();
@@ -152,15 +180,25 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
     };
     const finish = () => {
       if (stopped || !sourceDone || latestPending) return;
-      void stop(false).then(() => output.dispose(), error => output.fail(normalizeError(error)));
+      // A delivered resource can be released at completion as documented. An
+      // undelivered one stays alive until the consumer reads it or tears the
+      // output down, so it is never observed after disposal.
+      if (hasUnread) outputClosePending = true;
+      void stop(false, true).then(() => {
+        if (!hasUnread) output.dispose();
+      }, error => output.fail(normalizeError(error)));
     };
     void (async () => {
       try {
         while (!stopped) {
           const item = await source.next();
           if (stopped || item.done) break;
-          controller?.abort();
-          const signal = (controller = new AbortController()).signal;
+          // Supersede only the provisional work. The active resource remains
+          // live until its replacement passes readiness.
+          pendingController?.abort();
+          const prepared = new AbortController();
+          pendingController = prepared;
+          const signal = prepared.signal;
           const version = ++generation;
           latestPending = true;
           const lifetime = __streamixBeginLifetime(operator);
@@ -174,12 +212,28 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
             try { await options.ready(resource, signal); }
             catch (error) { lifetime?.finish('error'); dispose(resource); if (!signal.aborted && version === generation) fail(error); return; }
             if (signal.aborted || stopped || version !== generation) { lifetime?.finish('cancel'); dispose(resource); return; }
-            const old = active, hadOld = hasActive;
-            active = resource; hasActive = true;
-            output.push(resource);
+            if (pendingController === prepared) pendingController = undefined;
+
+            // A newer resource supersedes any unread buffered one. Disposing
+            // it here is safe: it was never handed to the consumer.
+            releaseUnread();
+            releaseActive();
+
+            if (waiting) {
+              waiting = false;
+              active = resource;
+              hasActive = true;
+              activeController = prepared;
+              output.push(resource);
+            } else {
+              // Hold the resource locally; pushing it into the output buffer
+              // would make it undeliverable-after-disposal once superseded.
+              unread = resource;
+              hasUnread = true;
+              unreadController = prepared;
+            }
             lifetime?.output();
             lifetime?.finish('complete');
-            if (hadOld) dispose(old as R);
           }).finally(() => {
             if (version === generation) {
               latestPending = false;
@@ -192,11 +246,48 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
       } catch (error) { fail(error); }
     })();
     return {
-      next: () => output.next(),
-      async return() { const teardown = stop(); output.dispose(); await teardown; return DONE; },
+      next: () => {
+        if (hasUnread) {
+          // A buffered resource is delivered even after the source completed.
+          const resource = unread as R;
+          active = resource;
+          hasActive = true;
+          activeController = unreadController;
+          unread = undefined;
+          hasUnread = false;
+          unreadController = undefined;
+          if (outputClosePending) {
+            outputClosePending = false;
+            output.dispose();
+          }
+          return Promise.resolve({ done: false, value: resource });
+        }
+        if (!stopped) waiting = true;
+        return output.next().then(result => {
+          waiting = false;
+          if (result.done) {
+            releaseActive();
+            releaseUnread();
+          }
+          return result;
+        }, error => {
+          waiting = false;
+          throw error;
+        });
+      },
+      async return() {
+        const teardown = stop();
+        releaseActive();
+        releaseUnread();
+        output.dispose();
+        await teardown;
+        return DONE;
+      },
       async throw(error: unknown) {
         const failure = normalizeError(error);
         fail(failure);
+        releaseActive();
+        releaseUnread();
         try { await stop(); }
         catch (cleanupError) {
           throw new AggregateError([failure, cleanupError], 'Handoff and cleanup failed', { cause: failure });
