@@ -62,15 +62,28 @@ export function ɵcreateSxCompiledBlock<C extends object>(
  */
 export function ɵcreateSxFragmentRange(
   nodes: readonly Node[],
+  ownerDocument?: Document,
 ): {
   readonly fragment: DocumentFragment;
   readonly first: Node;
   readonly last: Node;
 } {
-  const fragment = document.createDocumentFragment();
+  // Server renderers can construct nodes from an injected document without
+  // installing a global one. Derive the owner from the supplied nodes, then
+  // fall back to the global document for the empty case on the browser path.
+  const doc = ownerDocument
+    ?? nodes[0]?.ownerDocument
+    ?? (typeof document === 'undefined' ? undefined : document);
+  if (!doc) {
+    throw new Error(
+      'ɵcreateSxFragmentRange requires a Document when no node supplies an ownerDocument.',
+    );
+  }
+
+  const fragment = doc.createDocumentFragment();
 
   if (nodes.length === 0) {
-    const empty = document.createComment('sx:empty');
+    const empty = doc.createComment('sx:empty');
     fragment.appendChild(empty);
 
     return {
