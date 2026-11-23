@@ -123,6 +123,49 @@ idescribe('Angular error delivery', () => {
     fixture.componentInstance.source.dispose();
   });
 
+  it('routes a throwing binding write through ErrorHandler and recovers', async () => {
+    setSxRenderErrorSink(undefined);
+    const handled: unknown[] = [];
+    class CapturingErrorHandler implements ErrorHandler {
+      handleError(error: unknown): void { handled.push(error); }
+    }
+    TestBed.configureTestingModule({ providers: [{ provide: ErrorHandler, useClass: CapturingErrorHandler }] });
+    const source = atom('ok');
+    const failure = new Error('write failed');
+    const scheduler = frameScheduler();
+    @Component({ template: '<span></span>' })
+    class Host {
+      constructor() {
+        ɵinstallSxCompiledView(this, (host, _context) => {
+          const table = createBindingTable(1, scheduler);
+          table.bind(0, source, value => {
+            if (value === 'boom') throw failure;
+            host.querySelector('span')!.textContent = value;
+          });
+          return table;
+        });
+      }
+    }
+
+    const fixture = TestBed.createComponent(Host);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const span = fixture.nativeElement.querySelector('span');
+
+    source.next('boom');
+    scheduler.flushNow();
+    expect(handled).toEqual([failure]);
+    expect(span.textContent).toBe('ok');
+
+    source.next('fixed');
+    scheduler.flushNow();
+    expect(span.textContent).toBe('fixed');
+    expect(handled.length).toBe(1);
+
+    fixture.destroy();
+    await source.dispose();
+  });
+
   it('keeps a completed flow readable without delivering a failure', async () => {
     let release!: () => void;
     const finished = new Promise<void>(resolve => release = resolve);

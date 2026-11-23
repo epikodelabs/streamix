@@ -260,7 +260,7 @@ export class SxBindingTable {
 
   private ensureScheduled(): void {
     if (!this.scheduled) {
-      this.scheduled = this.scheduler.register(() => this.flush());
+      this.scheduled = this.scheduler.register(() => this.flush(), this.errorSink);
     }
 
     this.scheduled.markDirty();
