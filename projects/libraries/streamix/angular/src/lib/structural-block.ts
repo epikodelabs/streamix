@@ -160,7 +160,7 @@ export class SxValueBlock<T> {
         const value = this.pending;
         this.pending = UNSET;
         this.render(value);
-      });
+      }, this.errorSink);
     }
 
     this.scheduled.markDirty();
@@ -394,7 +394,7 @@ export class SxConditionalBlock {
         }
 
         this.render();
-      });
+      }, this.errorSink);
     }
 
     this.scheduled.markDirty();
@@ -618,7 +618,7 @@ export class SxKeyedBlock<T> {
         }
 
         this.render(toArray(readSxValue(pending)));
-      });
+      }, this.errorSink);
     }
 
     this.scheduled.markDirty();
