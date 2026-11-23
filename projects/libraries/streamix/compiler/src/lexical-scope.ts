@@ -23,7 +23,8 @@ export function hoistedVarDeclarations(scope: ts.Node): readonly ts.VariableDecl
 
 const lexicalCheckers = new WeakMap<ts.SourceFile, ts.TypeChecker>();
 
-function lexicalChecker(file: ts.SourceFile): ts.TypeChecker {
+/** @internal Bind a source file without resolving its imports. */
+export function getLexicalChecker(file: ts.SourceFile): ts.TypeChecker {
   const cached = lexicalCheckers.get(file);
   if (cached) return cached;
   const options = { noLib: true, noResolve: true, types: [] };
@@ -38,7 +39,7 @@ function lexicalChecker(file: ts.SourceFile): ts.TypeChecker {
 export function resolveNamedFormula(
   reference: ts.Identifier,
   unwrap: (expression: ts.Expression) => ts.Expression,
-  checker = lexicalChecker(reference.getSourceFile()),
+  checker = getLexicalChecker(reference.getSourceFile()),
 ): ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration | undefined {
   const seen = new Set<ts.Symbol>();
   let value: ts.Expression = reference;
