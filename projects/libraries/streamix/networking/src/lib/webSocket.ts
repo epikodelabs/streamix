@@ -15,6 +15,25 @@ export type WebSocketFactory = (url: string) => MaybePromise<WebSocket>;
 export type WebSocketOptions<T> = {
   codec: WebSocketCodec<T>;
   factory?: WebSocketFactory;
+  /**
+   * Maximum buffered incoming messages per consumer. Exceeding it fails the
+   * stream with a descriptive error instead of retaining frames without
+   * bound. Omit for unbounded retention.
+   */
+  maxIncoming?: number;
+  /**
+   * Maximum messages queued while the socket is still connecting. An
+   * additional send is dropped, `send()` returns `false`, and the first drop
+   * logs a warning. Omit for unbounded queueing.
+   */
+  maxOutgoing?: number;
+  /**
+   * Decode-error policy. The default `fail` terminates the stream; `skip`
+   * drops the undecodable frame and keeps delivering later frames.
+   */
+  codecError?: 'fail' | 'skip';
+  /** Receives errors for frames skipped under `codecError: 'skip'`. */
+  onCodecError?: (error: unknown, data: unknown) => void;
 };
 
 export type WebSocketStream<T = unknown> = Stream<T> & {
@@ -23,9 +42,9 @@ export type WebSocketStream<T = unknown> = Stream<T> & {
    *
    * Returns `true` when the message was handed to the socket or queued while
    * it was still connecting. Returns `false` without sending when the stream
-   * is closed, the socket is closing or closed, or encoding fails. Dropped
-   * sends are deliberate no-ops; callers that need to react can check the
-   * result.
+   * is closed, the socket is closing or closed, encoding fails, or the
+   * pre-open queue reached `maxOutgoing`. Dropped sends are deliberate
+   * no-ops; callers that need to react can check the result.
    */
   send(message: T): boolean;
   close(): void;
@@ -75,6 +94,14 @@ export function webSocket<T>(
   options: WebSocketOptions<T>,
 ): WebSocketStream<T> {
   const { codec } = options;
+  for (const name of ['maxIncoming', 'maxOutgoing'] as const) {
+    const value = options[name];
+    if (value !== undefined && (!Number.isInteger(value) || value < 0)) {
+      throw new RangeError(`webSocket() ${name} must be a non-negative integer`);
+    }
+  }
+  const incomingLimit = options.maxIncoming;
+  const outgoingLimit = options.maxOutgoing;
   const factory = options.factory ?? ((target: string) => new WebSocket(target));
   const consumers = new Set<AsyncQueue<T>>();
   // Messages that arrived before any consumer attached are held for the next
@@ -86,6 +113,10 @@ export function webSocket<T>(
   let cleanup: (() => void) | undefined;
   let closed = false;
   let failure: Error | undefined;
+  let outgoingOverflowWarned = false;
+
+  const incomingLimitError = () =>
+    new Error(`WebSocket incoming queue limit exceeded (${incomingLimit})`);
 
   const closeSocket = () => {
     if (socket && (socket.readyState === CONNECTING || socket.readyState === OPEN)) {
@@ -154,9 +185,27 @@ export function webSocket<T>(
       if (closed) return;
       try {
         const value = codec.decode(event.data);
-        if (consumers.size === 0) pending.push(value);
-        else for (const incoming of consumers) incoming.push(value);
+        if (consumers.size === 0) {
+          if (incomingLimit !== undefined && pending.length >= incomingLimit) {
+            fail(incomingLimitError());
+            return;
+          }
+          pending.push(value);
+          return;
+        }
+        for (const incoming of consumers) {
+          if (incomingLimit !== undefined && incoming.size >= incomingLimit && !incoming.waiting) {
+            fail(incomingLimitError());
+            return;
+          }
+          incoming.push(value);
+        }
       } catch (error) {
+        if (options.codecError === 'skip') {
+          if (options.onCodecError) options.onCodecError(error, event.data);
+          else console.warn('Skipping undecodable WebSocket frame:', error);
+          return;
+        }
         fail(error);
       }
     };
@@ -241,6 +290,13 @@ export function webSocket<T>(
     }
 
     if (!socket || socket.readyState === CONNECTING) {
+      if (outgoingLimit !== undefined && outgoing.length >= outgoingLimit) {
+        if (!outgoingOverflowWarned) {
+          outgoingOverflowWarned = true;
+          console.warn(`WebSocket outgoing queue limit exceeded (${outgoingLimit}); dropping messages.`);
+        }
+        return false;
+      }
       outgoing.push(data);
       return true;
     }
