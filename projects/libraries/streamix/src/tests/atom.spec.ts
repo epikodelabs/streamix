@@ -748,6 +748,31 @@ describe('Atom System', () => {
       right.dispose();
     });
 
+    it('does not activate a lazy flow through a derived subscription', async () => {
+      let starts = 0;
+      const source = flow(async function* () {
+        starts += 1;
+        yield 1;
+      });
+      const doubled = derived(() => (source.value as number) * 2);
+      const values: number[] = [];
+      const stopDerived = doubled.subscribe(value => values.push(value));
+
+      await delay();
+      expect(starts).toBe(0);
+      expect(values).toEqual([]);
+
+      const stopFlow = source.subscribe(() => {});
+      await delay();
+      expect(starts).toBe(1);
+      expect(doubled.value).toBe(2);
+
+      stopFlow();
+      stopDerived();
+      doubled.dispose();
+      source.dispose();
+    });
+
     it('should allow a flow-backed atom to depend on a derived atom', async () => {
       const source = atom(2);
       const doubled = derived(() => source.value * 2);
