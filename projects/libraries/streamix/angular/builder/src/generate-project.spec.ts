@@ -50,6 +50,13 @@ const total = derived(((async () => 2) as () => Promise<number>)!);`;
       .toThrowError(/named derived\(\) formula must read count.value/);
     expect(() => rewriteDerivedAtomReads(source + 'derived(load);'))
       .toThrowError(/formulas must return synchronously/);
+    expect(() => rewriteDerivedAtomReads(source + `
+      function nested() {
+        const read = async () => 2;
+        const alias = read;
+        return derived(alias);
+      }
+    `)).toThrowError(/formulas must return synchronously/);
   });
 
   it('preserves explicit safeValue reads in derived formulas', () => {
