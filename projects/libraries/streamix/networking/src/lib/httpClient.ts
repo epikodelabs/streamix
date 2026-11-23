@@ -83,10 +83,21 @@ const withHeader = (
 
 const methodOf = (context: Context): string => context.init.method ?? 'GET';
 
-// Aborted requests (caller cancellation / consumer teardown) must surface
-// immediately instead of burning through the retry backoff schedule.
-const isRetryableError = (error: unknown): boolean =>
-  (error as Error | undefined)?.name !== 'AbortError';
+const RETRYABLE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PUT', 'DELETE', 'TRACE']);
+const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+/**
+ * Default retry policy: idempotent methods only, and only for transport
+ * failures or retryable statuses (404 and other client errors are not
+ * retried). Aborted requests surface immediately instead of burning through
+ * the retry backoff schedule.
+ */
+const isRetryableError = (error: unknown, context: Context): boolean => {
+  if ((error as Error | undefined)?.name === 'AbortError') return false;
+  if (!RETRYABLE_METHODS.has(methodOf(context).toUpperCase())) return false;
+  const status = (error as HttpContextError | undefined)?.status;
+  return status === undefined || RETRYABLE_STATUS.has(status);
+};
 
 // `Array.isArray` alone cannot narrow `readonly Middleware[]` out of a union
 // (readonly arrays are not assignable to `any[]`), so a custom guard is needed.
@@ -216,6 +227,14 @@ export const useOauth = ({
   };
 };
 
+/**
+ * Retries failed requests with exponential backoff.
+ *
+ * The default policy retries only idempotent methods (`GET`, `HEAD`,
+ * `OPTIONS`, `PUT`, `DELETE`, `TRACE`) and only for transport failures or
+ * statuses `408`, `425`, `429`, `500`, `502`, `503`, `504`. Aborts are never
+ * retried. Pass `shouldRetry` to override the method/status decision.
+ */
 export const useRetry = (
   maxRetries = 3,
   backoffBase = 1000,
