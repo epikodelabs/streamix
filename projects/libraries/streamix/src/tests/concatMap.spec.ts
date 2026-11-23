@@ -1,4 +1,35 @@
-import { concatMap, flow, from, iterate, atom as makeAtom, pipe, type Readable, type Writable } from '@epikodelabs/streamix';
+import { concatMap, exhaustMap, DONE, NEXT, flow, from, iterate, atom as makeAtom, pipe, type Readable, type Writable } from '@epikodelabs/streamix';
+
+describe('sequential flattening pull ownership', () => {
+  for (const [name, factory] of [['concatMap', concatMap], ['exhaustMap', exhaustMap]] as const) {
+    it(name + ' rejects overlapping pulls before acquiring a projected iterator', async () => {
+      const pending = Promise.withResolvers<IteratorResult<number>>();
+      const nextOuter = jasmine.createSpy('next outer').and.returnValue(pending.promise);
+      const closeOuter = jasmine.createSpy('close outer').and.resolveTo(DONE);
+      const child = makeAtom(1);
+      const closeChild = jasmine.createSpy('close child').and.resolveTo(DONE);
+      let acquisitions = 0;
+      Object.defineProperty(child, Symbol.asyncIterator, { value: () => {
+        acquisitions++;
+        return { next: async () => NEXT(7), return: closeChild };
+      } });
+      const project = jasmine.createSpy('project').and.returnValue(child);
+      const iterator = factory<number, number>(project).apply({ next: nextOuter, return: closeOuter });
+      const first = iterator.next();
+      await expectAsync(iterator.next()).toBeRejectedWithError(/overlapping pull/);
+      expect(nextOuter).toHaveBeenCalledTimes(1);
+      pending.resolve(NEXT(1));
+      expect(await first).toEqual(NEXT(7));
+      await iterator.return?.();
+      expect(project).toHaveBeenCalledTimes(1);
+      expect(acquisitions).toBe(1);
+      expect(closeChild).toHaveBeenCalledTimes(1);
+      expect(closeOuter).toHaveBeenCalledTimes(1);
+      await child.dispose();
+    });
+
+  }
+});
 
 describe('concatMap', () => {
   it('does not project or pull again when cancelled during an outer pull', async () => {

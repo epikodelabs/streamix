@@ -53,6 +53,33 @@ describe('correlate', () => {
     ]);
   });
 
+  it('matches a retained response after the response producer completes', async () => {
+    const requests = createAsyncPushable<number>();
+    const values = collect(pipe(requests, correlate([1], {
+      requestKey: value => value,
+      responseKey: value => value,
+    })));
+    await sleep(0);
+    requests.push(1);
+    requests.dispose();
+    expect(await values).toEqual([{ request: 1, response: 1 }]);
+  });
+
+  for (const timeout of [undefined, 60_000]) {
+    it('fails an unmatched request after response completion with timeout ' + timeout, async () => {
+      const requests = createAsyncPushable<number>();
+      const values = collect(pipe(requests, correlate([1], {
+        requestKey: value => value,
+        responseKey: value => value,
+        timeout,
+      })));
+      await sleep(0);
+      requests.push(2);
+      await expectAsync(values).toBeRejectedWithError('Response source completed with outstanding requests');
+      requests.dispose();
+    }, 1000);
+  }
+
   it('keeps the latest response that arrived before its request', async () => {
     const requests = createAsyncPushable<{ id: number }>();
     const responses = createAsyncPushable<{ id: number; body: string }>();
