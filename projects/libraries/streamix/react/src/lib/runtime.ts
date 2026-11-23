@@ -777,6 +777,7 @@ type EncodedSnapshotAtom = { readonly t: "json"; readonly v: unknown } | { reado
 function assertSnapshotValue(value: unknown, path: string, ancestors: Set<object>): void {
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number") {
+    if (Object.is(value, -0)) throw new Error(`Readable snapshot is not serializable: ${path} is negative zero`);
     if (!Number.isFinite(value)) throw new Error(`Readable snapshot is not serializable: ${path} is ${String(value)}`);
     return;
   }

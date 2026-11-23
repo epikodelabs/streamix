@@ -4,6 +4,23 @@ import * as vue from '../lib/ssr-snapshot';
 
 describe('React and Vue SSR snapshot parity', () => {
   for (const [framework, adapter] of Object.entries({ react, vue })) {
+    it(`rejects lossy signed zero but preserves positive zero and legacy payloads in ${framework}`, async () => {
+      const signed = atom(-0);
+      const nested = atom({ values: [-0] });
+      const zero = atom(0);
+      try {
+        expect(() => adapter.serializeAtomSnapshot({ signed })).toThrowError(/signed.*negative zero/);
+        expect(() => adapter.serializeAtomSnapshot({ nested })).toThrowError(/nested.*negative zero/);
+        const parsed = adapter.parseAtomSnapshot(adapter.serializeAtomSnapshot({ zero }));
+        expect(Object.is(parsed.atoms['zero'], 0)).toBeTrue();
+        expect(adapter.parseAtomSnapshot('{"version":1,"atoms":{"zero":0}}')).toEqual({
+          version: 1, atoms: { zero: 0 },
+        });
+      } finally {
+        await Promise.all([signed.dispose(), nested.dispose(), zero.dispose()]);
+      }
+    });
+
     it(`round-trips final emissions of completed and disposed flows in ${framework}`, async () => {
       const status = flow(async function* () { yield 'loading'; yield 'done'; });
       const explicit = flow<undefined>(async function* () { yield undefined; });
