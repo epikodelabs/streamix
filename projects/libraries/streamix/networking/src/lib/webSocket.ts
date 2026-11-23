@@ -105,6 +105,10 @@ export function webSocket<T>(
 
   const attachSocket = (ws: WebSocket) => {
     socket = ws;
+    if (closed) {
+      closeSocket();
+      return;
+    }
 
     const onOpen = () => {
       if (closed) {
@@ -141,9 +145,7 @@ export function webSocket<T>(
       ws.removeEventListener('error', onError);
     };
 
-    if (closed) {
-      closeSocket();
-    }
+    if (ws.readyState === OPEN) onOpen();
   };
 
   let init: Promise<void>;

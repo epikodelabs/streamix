@@ -98,6 +98,31 @@ idescribe('webSocket', () => {
     ]);
   });
 
+  it('flushes queued messages before later sends when an async factory returns an open socket', async () => {
+    const connection = Promise.withResolvers<WebSocket>();
+    const socket = new MockWebSocket('ws://test');
+    socket.readyState = 1;
+    const stream = webSocket('ws://test', { factory: () => connection.promise, codec: textWebSocketCodec });
+    try {
+      stream.send('queued first');
+      stream.send('queued second');
+      connection.resolve(socket as unknown as WebSocket);
+      await connection.promise;
+      stream.send('later');
+      expect(socket.sent).toEqual(['queued first', 'queued second', 'later']);
+    } finally { stream.close(); }
+  });
+
+  it('sends immediately when a synchronous factory returns an open socket', () => {
+    const socket = new MockWebSocket('ws://test');
+    socket.readyState = 1;
+    const stream = webSocket('ws://test', { factory: () => socket as unknown as WebSocket, codec: textWebSocketCodec });
+    try {
+      stream.send('ready');
+      expect(socket.sent).toEqual(['ready']);
+    } finally { stream.close(); }
+  });
+
   it('supports the text codec', async () => {
     const stream = webSocket('ws://test', {
       factory,
