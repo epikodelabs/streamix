@@ -263,6 +263,40 @@ idescribe('ɵinstallSxCompiledView', () => {
     expect(second.subscriberCount).toBe(0);
   });
 
+  it('recovers from a failed source rebind on the next identity change', async () => {
+    @Component({ standalone: true, template: '<span></span>' })
+    class HostComponent {
+      source = atom('first');
+      readonly refs = ɵinstallSxSourceReferences(this, ['source']);
+
+      constructor() {
+        ɵinstallSxCompiledView(this, (host, context) => {
+          const table = createBindingTable(1);
+          table.bind(0, context.source, value => { host.querySelector('span')!.textContent = value; });
+          if (context.source.value === 'bad') throw new Error('setup failed');
+          return table;
+        }, { sourceReferences: this.refs });
+      }
+    }
+
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const host = fixture.componentInstance;
+    const first = host.source;
+    const bad = atom('bad');
+    const good = atom('good');
+    expect(() => { host.source = bad; }).toThrowError('setup failed');
+    expect(first.subscriberCount).toBe(0);
+    expect(bad.subscriberCount).toBe(0);
+    host.source = good;
+    expect(fixture.nativeElement.querySelector('span').textContent).toBe('good');
+    expect(good.subscriberCount).toBe(1);
+    fixture.destroy();
+    expect(good.subscriberCount).toBe(0);
+    await Promise.all([first.dispose(), bad.dispose(), good.dispose()]);
+  });
+
   it('skips setup when the component is destroyed before the first render', async () => {
     let setups = 0;
 

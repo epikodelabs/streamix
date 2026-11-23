@@ -106,22 +106,33 @@ export function ɵinstallSxCompiledView<T extends object>(
   let teardown: SxTeardown | undefined;
   let referenceSubscriptions: Subscription[] = [];
   let mounted = false;
+  let mounting = false;
+  let observingReferences = false;
   let destroyed = false;
   const disposals = new ɵDisposalQueue();
 
   const mount = (): void => {
-    if (destroyed || !setup) {
+    if (destroyed || mounting || !setup) {
       return;
     }
 
-    teardown = runInInjectionContext(injector, () => constructSxBlock(
-      () => setup(host, context, server), disposals,
-    ));
-    mounted = true;
+    mounting = true;
+    try {
+      const installed = runInInjectionContext(injector, () => constructSxBlock(
+        () => setup(host, context, server), disposals,
+      ));
+      if (destroyed) disposals.run(() => installed.destroy());
+      else {
+        teardown = installed;
+        mounted = true;
+      }
+    } finally {
+      mounting = false;
+    }
   };
 
   const rebind = (): void => {
-    if (destroyed || !mounted) {
+    if (destroyed || mounting || !observingReferences) {
       return;
     }
 
@@ -142,13 +153,21 @@ export function ɵinstallSxCompiledView<T extends object>(
     // server hook and the first client render can both reach this path when
     // the platform does not set `ngServerMode` (a plain server TestBed, for
     // example).
-    if (!setup || destroyed || mounted) {
+    if (!setup || destroyed || mounted || mounting) {
       return;
     }
 
-    referenceSubscriptions = Object.values(
-      options.sourceReferences ?? {},
-    ).map(reference => reference.subscribe(rebind));
+    if (!observingReferences) {
+      try {
+        for (const reference of Object.values(options.sourceReferences ?? {})) {
+          referenceSubscriptions.push(reference.subscribe(rebind));
+        }
+        observingReferences = true;
+      } catch (error) {
+        for (const unsubscribe of referenceSubscriptions.splice(0)) disposals.run(unsubscribe);
+        throw error;
+      }
+    }
 
     mount();
   };

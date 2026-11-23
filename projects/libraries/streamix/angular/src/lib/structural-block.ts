@@ -627,7 +627,7 @@ export class SxKeyedBlock<T> {
   private render(items: readonly T[]): void {
     if (this.destroyed) return;
 
-    assertUniqueKeys(items, this.trackBy);
+    const keys = collectUniqueKeys(items, this.trackBy);
 
     if (items.length === 0 && this.emptyFactory) {
       this.removeRecords();
@@ -666,7 +666,7 @@ export class SxKeyedBlock<T> {
     try {
       for (let index = 0; index < items.length; index += 1) {
         const item = items[index];
-        const key = this.trackBy(index, item);
+        const key = keys[index];
         let record = available.get(key);
 
         if (record) {
@@ -830,23 +830,26 @@ export function ɵcreateSxKeyedBlock<T>(
   return block;
 }
 
-function assertUniqueKeys<T>(
+function collectUniqueKeys<T>(
   items: readonly T[],
   trackBy: SxTrackBy<T>,
-): void {
-  const keys = new Set<unknown>();
+): unknown[] {
+  const keys: unknown[] = [];
+  const seen = new Set<unknown>();
 
   for (let index = 0; index < items.length; index += 1) {
     const key = trackBy(index, items[index]);
 
-    if (keys.has(key)) {
+    if (seen.has(key)) {
       throw new Error(
         `Duplicate sx collection key at index ${index}: ${String(key)}.`,
       );
     }
 
-    keys.add(key);
+    seen.add(key);
+    keys.push(key);
   }
+  return keys;
 }
 
 function toArray<T>(
