@@ -11,6 +11,8 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * the value using a provided `keySelector` function. This makes it ideal for de-duplicating
  * streams of primitive values or complex objects.
  * Duplicate values are dropped quietly, so the operator may emit fewer values than the source.
+ * It retains one key per distinct value or selected key until the subscription ends.
+ * Memory can grow without bound on an infinite stream with unbounded key cardinality.
  *
  * @template T The type of the values in the source stream.
  * @template K The type of the key used for comparison.
