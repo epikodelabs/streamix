@@ -113,20 +113,30 @@ describe('virtual application delegate paths', () => {
       }
     }, 30_000);
 
-    it(`closes source watchers and reports initial generation errors for ${framework}`, async () => {
+    it(`continues watcher teardown after close errors and preserves the generation error for ${framework}`, async () => {
       const dist = join(process.cwd(), 'dist');
       await mkdir(dist, { recursive: true });
       const workspace = await mkdtemp(join(dist, 'streamix-failed-startup-'));
       const authored = join(workspace, sourceRoot);
+      const library = join(workspace, 'shared');
+      const roots = [authored, library];
       const originalWatch = fs.watch;
       const originalCopy = fsPromises.cp;
-      const close = jasmine.createSpy('close source watcher');
+      const close = jasmine.createSpy('close watcher');
       spyOn(fs, 'watch').and.callFake((...args: unknown[]) => {
-        const [filename] = args;
+        const [filename, options] = args;
+        const root = roots.find(path => filename === path);
+        if (root && typeof options === 'object' && options !== null && 'recursive' in options && options.recursive) {
+          throw new Error('Recursive watching unavailable in this fixture');
+        }
         const watcher: fs.FSWatcher = Reflect.apply(originalWatch, fs, args);
-        if (filename === authored) {
+        if (root || roots.some(path => filename === join(path, 'nested'))) {
           const closeWatcher = watcher.close.bind(watcher);
-          watcher.close = () => { close(); closeWatcher(); };
+          watcher.close = () => {
+            close(filename);
+            closeWatcher();
+            if (root) throw new Error('watcher close fixture failed');
+          };
         }
         return watcher;
       });
@@ -136,12 +146,12 @@ describe('virtual application delegate paths', () => {
       });
       syncBuiltinESMExports();
       try {
-        await mkdir(authored, { recursive: true });
+        for (const root of roots) await mkdir(join(root, 'nested'), { recursive: true });
         await writeFile(join(authored, 'main.ts'), 'export {};');
-        if (framework === 'angular') {
-          await writeFile(join(authored, '../tsconfig.app.json'),
-            JSON.stringify({ compilerOptions: { types: [] }, include: ['src/**/*.ts'] }));
-        }
+        await writeFile(join(authored, '../tsconfig.app.json'), JSON.stringify({
+          compilerOptions: { types: [], paths: { '@fixture/*': ['../../../shared/*'] } },
+          include: ['src/**/*.ts'],
+        }));
 
         const host = new TestingArchitectHost(workspace, workspace);
         host.addBuilder('fixture:streamix', builder);
@@ -154,7 +164,11 @@ describe('virtual application delegate paths', () => {
         const run = await new Architect(host).scheduleTarget({ project: 'demo', target: 'build' });
         try {
           await expectAsync(run.result).toBeRejectedWithError('initial generation fixture failed');
-          expect(close).toHaveBeenCalledTimes(1);
+          expect(close).toHaveBeenCalledTimes(4);
+          for (const root of roots) {
+            expect(close).toHaveBeenCalledWith(root);
+            expect(close).toHaveBeenCalledWith(join(root, 'nested'));
+          }
           expect(delegate).not.toHaveBeenCalled();
         } finally {
           await run.stop();

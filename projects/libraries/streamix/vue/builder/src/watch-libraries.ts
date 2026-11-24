@@ -83,7 +83,13 @@ export function watchLibraries(
   return () => {
     stopped = true;
     clearTimeout(timer);
-    for (const watcher of watchers) watcher.close();
+    for (const watcher of watchers.splice(0)) {
+      try {
+        watcher.close();
+      } catch (error) {
+        warn(`Streamix library watcher close failed: ${String(error)}`);
+      }
+    }
   };
 }
 
