@@ -133,7 +133,13 @@ function startSourceWatcher(
       stopped = true;
       clearTimeout(timer);
 
-      for (const watcher of watchers) watcher.close();
+      for (const watcher of watchers.splice(0)) {
+        try {
+          watcher.close();
+        } catch (error) {
+          context.logger.warn(`Streamix source watcher close failed for ${sourceRoot}: ${String(error)}`);
+        }
+      }
     },
   };
 }
@@ -185,15 +191,22 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   const stops: Array<() => void> = [];
   const stop = () => {
     lifetime.abort();
-    for (const stopWatcher of stops.splice(0).reverse()) stopWatcher();
+    for (const stopWatcher of stops.splice(0).reverse()) {
+      try {
+        stopWatcher();
+      } catch (error) {
+        context.logger.warn(`Streamix watcher teardown failed: ${String(error)}`);
+      }
+    }
   };
   context.addTeardown(stop);
   try {
     // Queue rebuilds behind generation, including events received during watcher setup.
+    // Register watchers synchronously below before this microtask reads their readiness.
     let watcherReady = Promise.resolve();
     const initialGeneration = Promise.resolve().then(() => watcherReady)
       .then(() => lifetime.signal.aborted ? undefined : generate());
-    let rebuildQueue = initialGeneration.then(() => undefined, stop);
+    let rebuildQueue: Promise<void> = initialGeneration.then(() => undefined, () => undefined);
     if (shouldWatch) {
       stops.push(watchLibraries(context.workspaceRoot, sourceRoot, () => {
         rebuildQueue = rebuildQueue.then(async () => {
