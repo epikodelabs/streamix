@@ -70,7 +70,7 @@ async function applyMutationWorkload(
 
 /**
  * Lets the initial synchronous heuristic settle and any queued observer work
- * drain. No rendering-frame waits: headless --dump-dom does not tick rAF.
+ * drain without waiting for a rendering frame.
  */
 async function settleIntersectionSources(): Promise<void> {
   await macrotask();
