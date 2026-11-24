@@ -92,9 +92,10 @@ export function cyclicBuffer<T>(
   function tryPush(value: T): boolean {
     if (state !== "open") return false;
     if (size === capacity) {
-      // The legacy analog mode replaces the oldest slot without moving it.
+      // Analog delivery is conflation: keep the newest value rather than
+      // overwriting the oldest retained slot with it.
       if (mode === "analog") {
-        values[readIndex] = value;
+        values[(writeIndex === 0 ? capacity : writeIndex) - 1] = value;
         return true;
       }
       switch (overflow) {

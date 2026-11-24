@@ -175,8 +175,8 @@ describe('cyclicBuffer', () => {
     expect(buffer.length).toBe(2);
 
     const it = buffer[Symbol.asyncIterator]();
+    expect((await it.next()).value).toBe(1);
     expect((await it.next()).value).toBe(3);
-    expect((await it.next()).value).toBe(2);
   });
 
   it('async push waits for capacity in discrete mode', async () => {

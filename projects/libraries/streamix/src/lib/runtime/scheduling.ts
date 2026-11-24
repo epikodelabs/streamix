@@ -111,7 +111,9 @@ export class DefaultScheduler implements Scheduler {
   }
 
   flushImmediately(node: SchedulableNode): void {
-    if (this.isFlushing) {
+    // Preserve transactional atomicity: a targeted flush inside a transaction
+    // must wait for commit like every other queued node.
+    if (this.isFlushing || this.transactionActive()) {
       this.queueFlush(node);
       return;
     }
@@ -125,6 +127,10 @@ export class DefaultScheduler implements Scheduler {
     this.isFlushing = true;
     try {
       node.flush();
+    } catch (error) {
+      // Match flush(): a failing node must not leave the scheduler stuck in
+      // its flushing state.
+      console.error("streamix scheduler flush failed.", error);
     } finally {
       this.isFlushing = false;
     }
