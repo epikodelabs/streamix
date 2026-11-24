@@ -1,9 +1,12 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { Architect, createBuilder } from '@angular-devkit/architect';
 import { TestingArchitectHost } from '@angular-devkit/architect/testing/index.js';
 import { buildApplication, type ApplicationBuilderOptions } from '@angular/build';
 import { logging } from '@angular-devkit/core';
+import { concat, defer, NEVER } from 'rxjs';
 import { virtualApplicationPathOverrides } from '@epikodelabs/streamix/compiler';
 import { applicationBuilder as angular } from './application';
 import { applicationBuilder as react } from '../../../react/builder/src/application';
@@ -35,6 +38,81 @@ describe('virtual application delegate paths', () => {
       ssr: { entry: virtualRoot + '/server.ts', experimentalPlatform: 'neutral' },
     });
   });
+
+  for (const [framework, builder] of Object.entries({ angular, react, vue })) {
+    it(`replays source edits after the initial copy for ${framework}`, async () => {
+      const dist = join(process.cwd(), 'dist');
+      await mkdir(dist, { recursive: true });
+      const workspace = await mkdtemp(join(dist, 'streamix-startup-watch-'));
+      const authored = join(workspace, sourceRoot, 'fixture.txt');
+      const generated = join(workspace, virtualRoot, 'fixture.txt');
+      const originalCopy = fsPromises.cp;
+      let edited = false;
+      const delegateStopped = Promise.withResolvers<void>();
+      spyOn(fsPromises, 'cp').and.callFake(async (source, destination, options) => {
+        await originalCopy(source, destination, options);
+        if (!edited && source === join(workspace, sourceRoot)) {
+          edited = true;
+          await writeFile(authored, 'edited during generation');
+        }
+      });
+      syncBuiltinESMExports();
+      try {
+        await mkdir(join(workspace, sourceRoot), { recursive: true });
+        await writeFile(authored, 'initial');
+        await writeFile(join(workspace, sourceRoot, 'main.ts'), 'export {};');
+        if (framework === 'angular') {
+          await writeFile(join(workspace, sourceRoot, '../tsconfig.app.json'),
+            JSON.stringify({ compilerOptions: { types: [] }, include: ['src/**/*.ts'] }));
+        }
+
+        const host = new TestingArchitectHost(workspace, workspace);
+        host.addBuilder('fixture:streamix', builder);
+        host.addBuilder('fixture:delegate', createBuilder((_options, context) => {
+          context.addTeardown(delegateStopped.resolve);
+          const checkGeneratedFile = defer(async () => {
+            for (let attempt = 0; attempt < 100; attempt++) {
+              if (await readFile(generated, 'utf8') === 'edited during generation') return { success: true };
+              await delay(25);
+            }
+            return { success: false };
+          });
+          return concat(checkGeneratedFile, NEVER);
+        }));
+        host.addTarget({ project: 'demo', target: 'build' }, 'fixture:streamix', {
+          sourceRoot, delegateTarget: 'demo:delegate', watch: true,
+        });
+        host.addTarget({ project: 'demo', target: 'delegate' }, 'fixture:delegate', {});
+        const run = await new Architect(host).scheduleTarget({ project: 'demo', target: 'build' });
+        try {
+          expect((await run.result).success).toBeTrue();
+          expect(edited).toBeTrue();
+        } finally {
+          await run.stop();
+        }
+        await delegateStopped.promise;
+      } finally {
+        fsPromises.cp = originalCopy;
+        syncBuiltinESMExports();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    }, 30_000);
+
+    for (const delegateTarget of ['demo:application:extra', 'demo:', ':application']) {
+      it(`rejects malformed delegate target ${delegateTarget} for ${framework}`, async () => {
+        const workspace = process.cwd();
+        const host = new TestingArchitectHost(workspace, workspace);
+        host.addBuilder('fixture:streamix', builder);
+        host.addTarget({ project: 'demo', target: 'build' }, 'fixture:streamix', { sourceRoot, delegateTarget });
+        const run = await new Architect(host).scheduleTarget({ project: 'demo', target: 'build' });
+        try {
+          await expectAsync(run.result).toBeRejectedWithError(/delegateTarget/);
+        } finally {
+          await run.stop();
+        }
+      });
+    }
+  }
 
   for (const [framework, builder] of Object.entries({ angular, react })) {
     it(`builds production replacements and generated server code for ${framework}`, async () => {

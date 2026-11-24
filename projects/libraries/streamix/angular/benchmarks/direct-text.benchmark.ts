@@ -29,7 +29,7 @@ export function benchmarkDirectText(iterations = 100_000): number {
 
   binding.destroy();
 
-  if (text.textContent !== String(iterations - 1)) {
+  if (iterations > 0 && text.textContent !== String(iterations - 1)) {
     throw new Error('Benchmark produced an invalid final value.');
   }
 

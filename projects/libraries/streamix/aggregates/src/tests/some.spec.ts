@@ -57,7 +57,9 @@ describe('some', () => {
         let error: any = null;
         void (async () => {
             try {
-                for await (const _ of someResult) { }
+                for await (const _ of someResult) {
+                    void _;
+                }
             }
             catch (err) {
                 error = err;
@@ -70,31 +72,35 @@ describe('some', () => {
     it('should complete after emitting true when predicate is matched', async () => {
         const predicate = (value: number) => value > 2;
         const someResult = pipe(source, some(predicate));
-        let completed = false;
-        void (async () => {
-            for await (const _ of someResult) {
-                completed = true;
-            }
+        const results: boolean[] = [];
+        const completion = (async () => {
+            for await (const value of someResult) results.push(value);
         })();
         subject.next(1);
         subject.next(2);
         subject.next(3); // Satisfies predicate, should emit true and complete
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(completed).toBe(true);
+        try {
+            await completion;
+            expect(results).toEqual([true]);
+        } finally {
+            subject.dispose();
+        }
     });
     it('should complete after emitting false if no value matches the predicate', async () => {
         const predicate = (value: number) => value > 5;
         const someResult = pipe(source, some(predicate));
-        let completed = false;
-        void (async () => {
-            for await (const _ of someResult) {
-                completed = true;
-            }
+        const results: boolean[] = [];
+        const completion = (async () => {
+            for await (const value of someResult) results.push(value);
         })();
         subject.next(1);
         subject.next(2); // No value satisfies predicate, should emit false and complete
         subject.dispose();
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(completed).toBe(true);
+        try {
+            await completion;
+            expect(results).toEqual([false]);
+        } finally {
+            subject.dispose();
+        }
     });
 });

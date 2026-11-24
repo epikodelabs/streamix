@@ -1,4 +1,5 @@
 import { atom } from '@epikodelabs/streamix';
+import { benchmarkDirectText } from '../../benchmarks/direct-text.benchmark';
 
 import { createBindingTable, ɵsxStyle, ɵsxStyleMap } from '../lib/binding-table';
 import {
@@ -36,7 +37,13 @@ class ManualFrameScheduler implements RenderScheduler {
   }
 }
 
-idescribe('direct bindings', () => {
+idescribe('direct text benchmark', () => {
+  it('accepts zero iterations', () => {
+    expect(benchmarkDirectText(0)).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('direct bindings', () => {
   it('coalesces many bindings through one renderer scheduler', () => {
     const frame = new ManualFrameScheduler();
     const scheduler = new RendererScheduler(frame);

@@ -9,7 +9,8 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * are supported because they are awaited internally.
  * The operator emits once with the maximum value (if any values were provided) and then completes.
  * For empty sources it returns `DONE` without emitting. With the default
- * comparator, a `NaN` input keeps the result `NaN` regardless of its position.
+ * comparator, a `NaN` input keeps the result `NaN` regardless of its position. A custom comparator controls NaN ordering.
+ * If it returns NaN (for example, from subtraction), the current result is retained.
  *
  * @template T The type of the values in the source stream.
  * @param comparator Optional comparison function: positive if `a > b`, negative if `a < b`.

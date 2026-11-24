@@ -29,6 +29,16 @@ export function runBenchmark(
   const samples = options.samples ?? 9;
   const warmup = options.warmup ?? 3;
 
+  if (!Number.isInteger(samples) || samples < 1) {
+    throw new RangeError('samples must be a positive integer.');
+  }
+  if (!Number.isInteger(warmup) || warmup < 0) {
+    throw new RangeError('warmup must be a non-negative integer.');
+  }
+  if (!Number.isInteger(options.iterations) || options.iterations < 0) {
+    throw new RangeError('iterations must be a non-negative integer.');
+  }
+
   for (let index = 0; index < warmup; index += 1) {
     const instance = benchmark.setup();
 
@@ -48,9 +58,8 @@ export function runBenchmark(
 
     try {
       instance.run(options.iterations);
+      timings.push(performance.now() - start);
     } finally {
-      const end = performance.now();
-      timings.push(end - start);
       instance.destroy();
     }
   }
@@ -67,9 +76,6 @@ export function runBenchmark(
     iterations: options.iterations,
     samples: timings,
     medianMs,
-    opsPerSecond:
-      medianMs === 0
-        ? Number.POSITIVE_INFINITY
-        : (options.iterations / medianMs) * 1000,
+    opsPerSecond: options.iterations === 0 ? 0 : (options.iterations / medianMs) * 1000,
   };
 }
