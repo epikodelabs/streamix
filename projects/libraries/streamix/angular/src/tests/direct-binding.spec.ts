@@ -1,5 +1,6 @@
 import { atom } from '@epikodelabs/streamix';
 import { benchmarkDirectText } from '../../benchmarks/direct-text.benchmark';
+import { keyedReorderCase } from '../../benchmarks/keyed-reorder.benchmark';
 
 import { createBindingTable, ɵsxStyle, ɵsxStyleMap } from '../lib/binding-table';
 import {
@@ -37,9 +38,25 @@ class ManualFrameScheduler implements RenderScheduler {
   }
 }
 
-idescribe('direct text benchmark', () => {
+idescribe('Angular renderer benchmarks', () => {
   it('accepts zero iterations', () => {
     expect(benchmarkDirectText(0)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('moves existing rows in a fragment during keyed reorders', () => {
+    const insertBefore = spyOn(DocumentFragment.prototype, 'insertBefore').and.callThrough();
+    const benchmark = keyedReorderCase(4).setup();
+    try {
+      insertBefore.calls.reset();
+      benchmark.run(1);
+      expect(insertBefore).toHaveBeenCalledTimes(1);
+      const fragment = insertBefore.calls.mostRecent().object;
+      if (!(fragment instanceof DocumentFragment)) throw new Error('Expected a keyed move in a document fragment.');
+      expect(Array.from(fragment.children, row => row.textContent))
+        .toEqual(['row-3', 'row-0', 'row-1', 'row-2']);
+    } finally {
+      benchmark.destroy();
+    }
   });
 });
 

@@ -181,7 +181,42 @@ describe('virtual application delegate paths', () => {
       }
     });
 
-    for (const delegateTarget of ['demo:application:extra', 'demo', 'demo:', ':application', 'demo: ']) {
+    it(`resolves delegate targets with whitespace around either segment for ${framework}`, async () => {
+      const dist = join(process.cwd(), 'dist');
+      await mkdir(dist, { recursive: true });
+      const workspace = await mkdtemp(join(dist, 'streamix-delegate-target-'));
+      try {
+        const authored = join(workspace, sourceRoot);
+        await mkdir(authored, { recursive: true });
+        await writeFile(join(authored, 'main.ts'), 'export {};');
+        if (framework === 'angular') {
+          await writeFile(join(authored, '../tsconfig.app.json'),
+            JSON.stringify({ compilerOptions: { types: [] }, include: ['src/**/*.ts'] }));
+        }
+
+        const host = new TestingArchitectHost(workspace, workspace);
+        host.addBuilder('fixture:streamix', builder);
+        host.addBuilder('fixture:delegate', createBuilder((_options, context) => {
+          expect(context.target).toEqual({ project: 'demo', target: 'application' });
+          return { success: true };
+        }));
+        host.addTarget({ project: 'demo', target: 'application' }, 'fixture:delegate', {});
+        host.addTarget({ project: 'demo', target: 'build' }, 'fixture:streamix', { sourceRoot });
+        const architect = new Architect(host);
+        for (const delegateTarget of ['demo: application', ' demo:application']) {
+          const run = await architect.scheduleTarget({ project: 'demo', target: 'build' }, { delegateTarget });
+          try {
+            expect((await run.result).success).withContext(delegateTarget).toBeTrue();
+          } finally {
+            await run.stop();
+          }
+        }
+      } finally {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    }, 30_000);
+
+    for (const delegateTarget of ['demo:application:extra', 'demo', 'demo:', ':application', 'demo: ', '  :application']) {
       it(`rejects malformed delegate target ${delegateTarget} for ${framework}`, async () => {
         const workspace = process.cwd();
         const host = new TestingArchitectHost(workspace, workspace);
