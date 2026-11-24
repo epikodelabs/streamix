@@ -59,6 +59,16 @@ describe('Streamix Vue Vite plugin', () => {
     expect(transformed.code).toContain("useWritable(count, 'count')");
   });
 
+  it('recognizes script setup when an earlier attribute value contains >', () => {
+    const transformed = transformOf(sxVue()).call(
+      context(),
+      `<script setup lang="ts" generic="T extends Array<string>">import { atom } from '@epikodelabs/streamix'; const count = atom(0);</script><template>{{ count }}</template>`,
+      '/workspace/src/Generic.vue',
+    ) as { code: string };
+
+    expect(transformed.code).toContain("useWritable(count, 'count')");
+  });
+
   it('turns compiler errors into Vite errors with source locations', () => {
     const plugin = sxVue();
 
