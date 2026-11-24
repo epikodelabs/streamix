@@ -77,7 +77,7 @@ describe('security-sensitive binding refusals', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[attr.aria-label]="($any(label.hasValue)) ? ((label.disposed ? label.safeValue : label.value)) : undefined"');
+    expect(result.template).toContain('[attr.aria-label]="__sxViewSource.ready([label]) ? (__sxViewSource.read(label)) : undefined"');
     expect(result.setup).toContain('ɵsxAttribute');
     expect(result.setup).toContain('ɵsxProperty');
     expect(result.setup).toContain('ɵsxStyle');

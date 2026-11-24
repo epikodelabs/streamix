@@ -59,7 +59,7 @@ describe('sx mixed loop-local/reactive block expressions', () => {
     expect(emitted).toContain('ɵsxAttributeExpression(blockTable, 1');
     expect(emitted).toContain('blockTable.refreshExpression(0);');
     expect(emitted).toContain('blockTable.refreshExpression(1);');
-    expect(emitted).toContain('ctx.model.get("suffix").value');
+    expect(emitted).toContain('ɵsxViewSource.read(ctx.model.get("suffix"))');
   });
 
   it('keeps nested conditional sources reactive and contextual', () => {

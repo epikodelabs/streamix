@@ -4,7 +4,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { provideServerRendering, renderApplication } from '@angular/platform-server';
 import { atom, scope, waitForDisposal } from '@epikodelabs/streamix';
 import { transformAngularComponentTemplate } from '../../../compiler/src/build-transform';
-import { createBindingTable, ɵinstallSxCompiledView, ɵsxFindTarget, ɵsxProperty } from '../../lib';
+import { createBindingTable, ɵinstallSxCompiledView, ɵsxFindTarget, ɵsxProperty, ɵsxViewSource } from '../../lib';
 
 describe('stable Streamix targets during server rendering', () => {
   it('can await owned cleanup after Angular tears down the server application', async () => {
@@ -55,6 +55,7 @@ describe('stable Streamix targets during server rendering', () => {
       javascript + '\nreturn ɵsetupSxBindings;')(createBindingTable, ɵsxFindTarget, ɵsxProperty);
     let mounts = 0;
     class StableTarget implements AfterViewInit {
+      readonly __sxViewSource = ɵsxViewSource;
       readonly show = true;
       readonly items = ['first', 'second'];
       readonly message = atom('hello');

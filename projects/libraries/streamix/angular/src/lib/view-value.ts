@@ -1,6 +1,6 @@
-import { NO_INITIAL_VALUE, ɵcreateDisposer, type DependencySource, type Subscription } from '@epikodelabs/streamix';
+import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange, type DependencySource, type Subscription } from '@epikodelabs/streamix';
 
-/** @internal Sentinel identity used by compiler-generated SSR guards. */
+/** @internal Sentinel identity retained for previously compiled components. */
 export const ɵsxNoInitialValue = NO_INITIAL_VALUE;
 
 /** Pending framework values are undefined; the core sentinel is never view data. */
@@ -13,7 +13,7 @@ export function viewValue<T>(value: T): T {
  * disposal; `safeValue` keeps the final emission (including an explicit
  * undefined). Foreign sources without `safeValue` have no retained value.
  */
-export function lastSourceValue(source: DependencySource<unknown>): unknown {
+function lastSourceValue(source: DependencySource<unknown>): unknown {
   if (!("safeValue" in source)) return undefined;
   if ((source as { readonly hasValue?: unknown }).hasValue === false) return undefined;
   try {
@@ -31,10 +31,24 @@ export function lastSourceValue(source: DependencySource<unknown>): unknown {
 export function subscribeSourceError(
   source: DependencySource<unknown>,
   handler: (error: unknown) => void,
+  recover: () => void,
 ): Subscription | undefined {
-  if (typeof (source as { onError?: unknown }).onError !== "function") return undefined;
-  const onError = (source as unknown as { onError(handler: (error: unknown) => void): Subscription }).onError;
-  return onError.call(source, handler);
+  const errorSource = source as DependencySource<unknown> & {
+    readonly error?: unknown;
+    onError?(handler: (error: unknown) => void): Subscription;
+  };
+  if (typeof errorSource.onError !== 'function') return undefined;
+  let storedFailure = false;
+  const failures = errorSource.onError(error => {
+    storedFailure = error !== undefined && errorSource.error === error;
+    handler(error);
+  });
+  const recovery = ɵobserveAtomChange(source, () => {
+    if (!storedFailure || errorSource.error !== undefined) return;
+    storedFailure = false;
+    recover();
+  });
+  return combineSubscriptions(failures, recovery);
 }
 
 /** Combines value and error subscriptions into one teardown. */
@@ -82,16 +96,29 @@ export function readSourceState(source: DependencySource<unknown>): SxSourceStat
   }
 }
 
-/**
- * Evaluates a compiled expression only when every dependency can produce a
- * value. Pending dependencies yield undefined; a failed dependency delivers
- * its stored error so the framework's error handling sees it.
- */
-export function readViewExpression<T>(sources: readonly DependencySource<unknown>[], read: () => T): T {
+function sourcesReady(sources: readonly DependencySource<unknown>[]): boolean {
+  let ready = true;
   for (const source of sources) {
     const state = readSourceState(source);
-    if (state.status === "pending") return undefined as T;
     if (state.status === "failed") throw state.error;
+    if (state.status === "pending" || (state.status === "completed" &&
+        (source as { hasValue?: unknown }).hasValue === false)) ready = false;
   }
-  return viewValue(read());
+  return ready;
 }
+
+/** Evaluates a compiled expression once all dependencies have a value. */
+export function readViewExpression<T>(sources: readonly DependencySource<unknown>[], read: () => T): T {
+  return sourcesReady(sources) ? viewValue(read()) : undefined as T;
+}
+
+/** @internal Reads used by generated Angular setup and template fallbacks. */
+export const ɵsxViewSource = {
+  ready: sourcesReady,
+  read<T>(source: DependencySource<T>): T {
+    const state = readSourceState(source);
+    if (state.status === "failed") throw state.error;
+    if (state.status === "completed") return lastSourceValue(source) as T;
+    return (state.status === "value" ? state.value : undefined) as T;
+  },
+};

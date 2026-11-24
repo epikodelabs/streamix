@@ -5,7 +5,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { provideServerRendering, renderApplication } from '@angular/platform-server';
 import { atom, flow } from '@epikodelabs/streamix';
 import { ɵcreateSxFragmentRange } from '../../lib/compiled-block';
-import { ɵsxNoInitialValue } from '../../lib/view-value';
+import { ɵsxViewSource } from '../../lib/view-value';
 import { transformAngularComponentTemplate } from '../../../compiler/src/build-transform';
 
 describe('Angular pending SSR markup', () => {
@@ -46,7 +46,7 @@ describe('Angular pending SSR markup', () => {
     );
     class PendingFixture {
       readonly count = atom<string>();
-      readonly __sxNoInitialValue = ɵsxNoInitialValue;
+      readonly __sxViewSource = ɵsxViewSource;
     }
     Component({ selector: 'sx-pending', standalone: true, template: compiled.template })(PendingFixture);
     const html = await renderApplication(context => bootstrapApplication(PendingFixture, {
@@ -68,6 +68,7 @@ describe('Angular pending SSR markup', () => {
       { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
     );
     class ReadyFixture {
+      readonly __sxViewSource = ɵsxViewSource;
       readonly count = atom('ready');
     }
     Component({ selector: 'sx-ready', standalone: true, template: compiled.template })(ReadyFixture);
@@ -94,7 +95,8 @@ describe('Angular pending SSR markup', () => {
       handleError(error: unknown): void { handled.push(error); }
     }
     class FailedFixture {
-      readonly count = atom<string>('stale');
+      readonly __sxViewSource = ɵsxViewSource;
+      readonly count = atom<string>('stale', { terminateOnError: true });
       constructor() {
         this.count.fail(new Error('source failed'));
       }
@@ -124,7 +126,10 @@ describe('Angular pending SSR markup', () => {
       const compiled = transformAngularComponentTemplate('<output>{{ count.value }}</output>', 'completed.html', {
         resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
       });
-      class CompletedFixture { readonly count = completed; }
+      class CompletedFixture {
+        readonly __sxViewSource = ɵsxViewSource;
+        readonly count = completed;
+      }
       Component({ selector: 'sx-completed', standalone: true, template: compiled.template })(CompletedFixture);
       const html = await renderApplication(context => bootstrapApplication(CompletedFixture, {
         providers: [provideServerRendering()],

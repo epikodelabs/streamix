@@ -18,6 +18,7 @@ import type {
   SxLoweredValue,
 } from './structural-lowering';
 import {
+  rewriteDependencyReads,
   rewriteLocalReads,
   rewriteSxTextExpression,
 } from './text-expression';
@@ -28,6 +29,14 @@ function source(entrySource: string): string {
 
 function sources(dependencies: readonly string[] | undefined): string {
   return `[${(dependencies ?? []).map(source).join(', ')}]`;
+}
+
+function viewReads(expression: string, dependencies: readonly string[] = []): string {
+  return rewriteDependencyReads(expression, dependencies.map(source), read => `ɵsxViewSource.read(${read})`);
+}
+
+function bindingReader(entry: SxBindingPlanEntry): string {
+  return viewReads(rewriteSxTextExpression(entry.source, 'ctx', true), entry.dependencies);
 }
 
 /**
@@ -57,9 +66,10 @@ function loweredValue(
     return `{ sources: [], read: () => ${readExpression} }`;
   }
 
+  const expression = 'contextual' in value && value.contextual ? value.expression : rewriteSxTextExpression(value.expression);
   return (
     `{ sources: ${sources(value.dependencies)}, ` +
-    `read: () => ${'contextual' in value && value.contextual ? value.expression : rewriteSxTextExpression(value.expression)} }`
+    `read: () => ${viewReads(expression, value.dependencies)} }`
   );
 }
 
@@ -150,12 +160,12 @@ export function emitComponentSetup(
         break;
       case 'text-expression':
         lines.push(
-          `  ɵsxTextExpression(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)});`,
+          `  ɵsxTextExpression(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)});`,
         );
         break;
       case 'text-expression-node':
         lines.push(
-          `  ɵsxTextExpressionNode(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)}${entry.name === undefined ? '' : ', ' + entry.name}${entry.textChildIndex === undefined ? '' : ', ' + entry.textChildIndex});`,
+          `  ɵsxTextExpressionNode(table, ${entry.slot}, ${entry.node}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)}${entry.name === undefined ? '' : ', ' + entry.name}${entry.textChildIndex === undefined ? '' : ', ' + entry.textChildIndex});`,
         );
         break;
       case 'property':
@@ -165,7 +175,7 @@ export function emitComponentSetup(
         break;
       case 'property-expression':
         lines.push(
-          `  ɵsxPropertyExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)});`,
+          `  ɵsxPropertyExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)});`,
         );
         break;
       case 'attribute':
@@ -175,7 +185,7 @@ export function emitComponentSetup(
         break;
       case 'attribute-expression':
         lines.push(
-          `  ɵsxAttributeExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)});`,
+          `  ɵsxAttributeExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)});`,
         );
         break;
       case 'class':
@@ -185,7 +195,7 @@ export function emitComponentSetup(
         break;
       case 'class-expression':
         lines.push(
-          `  ɵsxClassExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)});`,
+          `  ɵsxClassExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)});`,
         );
         break;
       case 'class-map':
@@ -200,7 +210,7 @@ export function emitComponentSetup(
         break;
       case 'style-expression':
         lines.push(
-          `  ɵsxStyleExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${rewriteSxTextExpression(entry.source, 'ctx', true)});`,
+          `  ɵsxStyleExpression(table, ${entry.slot}, ${entry.node}, ${jsStringLiteral(entry.name)}, ${sources(entry.dependencies)}, () => ${bindingReader(entry)});`,
         );
         break;
       case 'style-map':
@@ -462,7 +472,8 @@ function blockBindingLines(
         );
       }
 
-      const reader = binding.contextual ? binding.source : rewriteSxTextExpression(binding.source);
+      const expression = binding.contextual ? binding.source : rewriteSxTextExpression(binding.source);
+      const reader = viewReads(expression, binding.dependencies);
       if (binding.kind !== 'text') {
         const helper = {
           property: 'ɵsxProperty', attribute: 'ɵsxAttribute',
