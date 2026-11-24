@@ -3,10 +3,34 @@ import * as vue from 'vue';
 import { compileScript, parse } from '@vue/compiler-sfc';
 import { atom } from '@epikodelabs/streamix';
 import { useWritable } from '../../../vue/src/lib/useWritable';
+import { transformReactJsx } from '../../../react/compiler/src/compiler';
 import { transformVueSfc } from '../../../vue/compiler/src/compiler';
 import { transformAngularComponentTemplate } from './build-transform';
 
 describe('framework handler write parity', () => {
+  it('accepts reactive comparisons in handlers across Angular, React, and Vue', () => {
+    for (const comparison of ['==', '===']) {
+      const expression = `count ${comparison} 2`;
+      const angularTemplate = `<button (click)="${expression}">Compare</button>`;
+      expect(transformAngularComponentTemplate(angularTemplate, 'handler.html', {
+        resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
+      }).template).toBe(angularTemplate);
+
+      const react = transformReactJsx(`
+        import { atom } from '@epikodelabs/streamix';
+        const count = atom(1);
+        export function View() { return <button onClick={() => ${expression}}>{count}</button>; }
+      `);
+      expect(react.diagnostics).toEqual([]);
+
+      const vue = transformVueSfc(`<script setup>
+        import { atom } from '@epikodelabs/streamix';
+        const count = atom(1);
+      </script><template><button @click="${expression}">{{ count }}</button></template>`);
+      expect(vue.diagnostics).toEqual([]);
+    }
+  });
+
   it('Vue writable bridge assignments notify the original atom', () => {
     const source = atom(1);
     const emissions: number[] = [];

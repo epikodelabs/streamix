@@ -503,6 +503,19 @@ describe('standard Angular atom templates', () => {
     );
   });
 
+  it('uses parsed input names and values for unquoted and indexed bindings', () => {
+    const result = transformAngularComponentTemplate(
+      '<span [class.active]=count [style.width]="widths[0]" [style.height.px]="nativeHeight" [title]="count &amp;&amp; widths[0]"></span>',
+      'inline.html',
+      { resolveReactiveSource: path => ['count', 'widths'].includes(path) ? path : undefined },
+    );
+
+    expect(result.setup).toContain('ɵsxClass(table, 0, node0, "active", ctx.count');
+    expect(result.setup).toContain('ctx.widths.value[0]');
+    expect(result.template).toContain('[style.height.px]="nativeHeight"');
+    expect(result.template).toContain('count.value &amp;&amp; widths.value[0]');
+  });
+
   it('compiles a compound native attribute binding', () => {
     const result = transformAngularComponentTemplate(
       '<span [attr.aria-label]="count + total"></span>',
