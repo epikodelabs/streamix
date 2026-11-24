@@ -351,8 +351,8 @@ const status = atom("idle", {
   notifies `atom.onError()` observers (writable atoms and flows also call the
   constructor `onError` option). The atom stays undisposed unless
   `terminateOnError: true`; a flow atom’s producer stops.
-- `.safeValue` never throws; it returns the last retained value (or the
-  `NO_INITIAL_VALUE` sentinel before the first emission).
+- `.safeValue` returns the last retained value on failure and `undefined`
+  while pending. `.hasValue` distinguishes a cached `undefined` from a pending read.
 - Subscriber callback failures are isolated: other subscribers keep receiving
   values and the atom’s `.error` stays empty. `atom.onError()` observers see
   them; the constructor `onError` option does not.

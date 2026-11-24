@@ -15,9 +15,12 @@ Every value produced by `atom`, `derived`, `flow`, or `pipe` is a `Readable<T>`:
 ```ts
 interface Readable<T> {
   readonly type: "atom";
-  readonly value: T;         // Current value (throws in an error state or after disposal)
-  readonly safeValue: T;     // Current value, or the last retained value while errored
-  readonly previous: T;      // Previously emitted value
+  readonly value: T;
+  readonly safeValue: T | undefined;
+  readonly previous: T | undefined;
+  readonly hasValue: boolean;
+  peek(): T | undefined;
+  valueOr<F>(fallback: F): T | F;
   readonly disposed: boolean;
   readonly dirty: boolean;   // True when reactive work is queued but not flushed yet
   readonly error?: any;      // Last error captured by this atom, if any
@@ -28,7 +31,15 @@ interface Readable<T> {
 }
 ```
 
-`value` throws while the atom is in an error state. `safeValue` remains available. Call the returned `Subscription` to unsubscribe. Calling `dispose()` stops delivery immediately. Await it to wait for resource cleanup and observe cleanup failures reported by the producer. Repeated calls on a Streamix atom share the same teardown.
+| Read | Behavior |
+| --- | --- |
+| `.value` | Reads the current value and tracks the source in formulas. Throws `PendingAtomError` while waiting for a value outside formulas. Inside a formula, the pending read pauses evaluation until the source is ready. A failure or disposal also makes `.value` throw. |
+| `.valueOr(fallback)` | Reads and tracks `.value`, including while the source is pending. Returns the fallback if the read would throw. An explicit `undefined` is returned as a real value. |
+| `.hasValue` | Checks whether a value is cached, including an explicit `undefined` or a retained value after failure or disposal. |
+| `.peek()` | Reads the cache without evaluating a lazy derived or tracking a dependency. `.hasValue` is also a cache probe. |
+| `.safeValue` | Reads the value or returns the last retained value after failure or disposal. A pending source returns `undefined`. |
+
+Call the returned `Subscription` to unsubscribe. Calling `dispose()` stops delivery immediately. Await it to wait for resource cleanup and observe cleanup failures reported by the producer. Repeated calls on a Streamix atom share the same teardown.
 
 A producer's iterator can ignore cancellation or leave its `return()` pending. Use `await disposeAsync(source, { signal })` to limit how long the caller waits. Aborting that signal rejects with its reason while the atom stays disposed and cleanup can continue in the background.
 
@@ -55,9 +66,17 @@ pending.subscribe(value => console.log(value)); // nothing yet
 pending.next(4);                                // 4
 ```
 
-Until its first emission, an atom created without an initial value reads as
-`NO_INITIAL_VALUE`. Flows use the same sentinel, so derived formulas wait for
-all required inputs instead of treating an absent value as `undefined`.
+To render a fallback before the first emission and react to future updates,
+read through `valueOr()` in a derived formula. Use the resulting derived value
+in an Angular, React, or Vue view.
+
+```ts
+const score = atom<number>();
+const label = derived(() => `Score: ${score.valueOr('waiting')}`);
+// label.value is 'Score: waiting'
+score.set(12);
+// label.value is 'Score: 12'
+```
 
 Errors surface through `onError` handlers rather than one-off `try/catch` around reads. Creation options tune the error and leak behavior:
 
@@ -86,7 +105,7 @@ count.next(42);
 console.log(count.value); // 42
 ```
 
-`atom()` without an argument starts at `NO_INITIAL_VALUE`; pass a value for an immediate initial state, including `atom(undefined)` when `undefined` is intentional. Atoms propagate every write immediately. Use `transaction()` when several writes must become one reactive state transition (see [Explicit Transactions](#6-explicit-transactions)).
+`atom<T>()` starts pending. Pass a value for an immediate initial state, including `atom(undefined)` when `undefined` is intentional. Atoms propagate every write immediately. Use `transaction()` when several writes must become one reactive state transition (see [Explicit Transactions](#6-explicit-transactions)).
 
 #### B. Derived Atoms (`derived`)
 
