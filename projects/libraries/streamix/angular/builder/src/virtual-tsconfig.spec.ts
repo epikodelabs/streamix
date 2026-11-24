@@ -86,7 +86,7 @@ describe('Angular virtual tsconfig ownership', () => {
     }
   }, 60_000);
 
-  it('refuses block markers in the projected content of an imported attribute component', async () => {
+  it('refuses projected block markers for attribute components in standalone and NgModule scopes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'sx-angular-projection-'));
     const src = join(root, sourceRoot);
     const write = (path: string, content: string) => writeFile(join(src, path), content);
@@ -125,6 +125,17 @@ describe('Angular virtual tsconfig ownership', () => {
       await write('app.ts', parent('unrelated'));
       await generateProject({ workspaceRoot: root, sourceRoot });
       expect(await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8')).toContain('data-sx-block');
+
+      await write('app.ts', `
+        import { atom } from '@epikodelabs/streamix';
+        import { Cards } from './cards';
+        @Component({ selector: 'fixture-app', standalone: false, template: '<div card>@if (ready) { <p>yes</p> }</div>' })
+        export class App { readonly ready = atom(true); }
+        @NgModule({ declarations: [forwardRef(() => App)], imports: [Cards] })
+        export class AppModule {}
+      `);
+      await expectAsync(generateProject({ workspaceRoot: root, sourceRoot }))
+        .toBeRejectedWithError(/static element topology.*projection/i);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
