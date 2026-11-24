@@ -17,6 +17,25 @@ const builders = {
 
 describe('watch batch publication parity', () => {
   for (const [name, builder] of Object.entries(builders)) {
+    it(`mirrors nested asset creation and deletion during ${name} regeneration`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'sx-asset-refresh-'));
+      const sourceRoot = 'projects/apps/demo/src';
+      const path = 'assets/icons/icon.bin';
+      const source = join(root, sourceRoot, path);
+      const output = join(root, '.angular/.streamix/demo/src', path);
+      const asset = Buffer.from([0, 128, 255]);
+      try {
+        await mkdir(join(root, sourceRoot, 'assets/icons'), { recursive: true });
+        await writeFile(source, asset);
+        await builder.batch(root, sourceRoot, [path]);
+        expect(await readFile(output)).toEqual(asset);
+
+        await rm(source);
+        await builder.batch(root, sourceRoot, [path]);
+        await expectAsync(readFile(output)).toBeRejectedWith(jasmine.objectContaining({ code: 'ENOENT' }));
+      } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it(`preserves all published files when a later ${name} file fails compilation`, async () => {
       const root = await mkdtemp(join(tmpdir(), 'sx-failed-refresh-'));
       const sourceRoot = 'projects/apps/demo/src';
