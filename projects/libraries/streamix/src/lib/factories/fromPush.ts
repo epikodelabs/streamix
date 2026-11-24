@@ -471,10 +471,22 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
 
   instance[Symbol.asyncIterator] = () => {
     if (closed || completed || consumer) {
+      let failure = failed;
       return {
-        next: async () => DONE,
-        return: async () => DONE,
-        throw: async (reason?: unknown) => Promise.reject(normalizeError(reason)),
+        next: async () => {
+          const error = failure;
+          failure = undefined;
+          if (error) throw error;
+          return DONE;
+        },
+        return: async () => {
+          failure = undefined;
+          return DONE;
+        },
+        throw: async (reason?: unknown) => {
+          failure = undefined;
+          throw normalizeError(reason);
+        },
       };
     }
     const it: ConsumerIterator<T> = {

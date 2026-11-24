@@ -4,6 +4,22 @@ import { atom, forkJoin, from, iterate } from '@epikodelabs/streamix';
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
 
 describe('forkJoin', () => {
+  it('does not emit partial results when disposed before all sources complete', async () => {
+    const started = Promise.withResolvers<void>();
+    const upstream: AsyncIterable<number> = {
+      [Symbol.asyncIterator]: () => ({
+        next() {
+          started.resolve();
+          return new Promise(() => {});
+        },
+      }),
+    };
+    const joined = forkJoin(from([1]), upstream);
+    const result = collect(joined);
+    await started.promise;
+    await joined.dispose();
+    expect(await result).toEqual([]);
+  });
   it('forkJoin with no sources completes without emitting', async () => {
     expect(await collect(iterate(forkJoin()))).toEqual([]);
     expect(await collect(iterate(forkJoin([])))).toEqual([]);
