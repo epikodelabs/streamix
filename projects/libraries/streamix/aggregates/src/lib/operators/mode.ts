@@ -50,7 +50,8 @@ export const mode = <T = any, K = any>(
             return NEXT(modes);
           }
 
-          const keyResult = keySelector ? keySelector(result.value, index++) : result.value;
+          const currentIndex = index++;
+          const keyResult = keySelector ? keySelector(result.value, currentIndex) : result.value;
           const key = isPromiseLike(keyResult) ? await keyResult : keyResult;
 
           const existing = frequencies.get(key);

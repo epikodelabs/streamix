@@ -1,9 +1,11 @@
 import { refreshApplication, watchLibraries } from './watch-libraries';
 import { createBuilder, type Target } from '@angular-devkit/architect';
-import { existsSync, readdirSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { virtualApplicationPathOverrides } from '@epikodelabs/streamix/compiler';
 import { join, relative, resolve } from 'node:path';
 
+import { delegateOutputs } from './delegate-outputs';
 import { generateProject, regenerateAngularFiles } from './generate-project';
 import {
   buildDelegateOptions,
@@ -14,73 +16,6 @@ import {
 } from './options';
 
 const SOURCE_WATCH_DEBOUNCE_MS = 50;
-
-interface ObservableLike<T> {
-  subscribe(observer: {
-    next(value: T): void;
-    error(error: unknown): void;
-    complete(): void;
-  }): { unsubscribe(): void };
-}
-
-interface BuilderRunLike<T> {
-  readonly output: ObservableLike<T>;
-  stop(): Promise<void>;
-}
-
-/**
- * Streams the delegate's output while it runs, releasing the scheduled target
- * once it completes or fails.
- */
-async function* delegateOutputs<T>(
-  run: BuilderRunLike<T>,
-  signal: AbortSignal,
-): AsyncGenerator<T> {
-  const pending: T[] = [];
-  let failure: unknown;
-  let finished = false;
-  let notify: (() => void) | undefined;
-
-  const wake = () => notify?.();
-  signal.addEventListener('abort', wake, { once: true });
-  let subscription: { unsubscribe(): void } | undefined;
-  try {
-    if (signal.aborted) return;
-    subscription = run.output.subscribe({
-      next: (output) => {
-        pending.push(output);
-        notify?.();
-      },
-      error: (error) => {
-        failure = error;
-        notify?.();
-      },
-      complete: () => {
-        finished = true;
-        notify?.();
-      },
-    });
-
-    while (!signal.aborted && (!finished || pending.length > 0)) {
-      if (pending.length > 0) {
-        yield pending.shift() as T;
-      } else if (failure) {
-        throw failure;
-      } else {
-        await new Promise<void>((resolve) => {
-          notify = resolve;
-        });
-      }
-    }
-  } finally {
-    signal.removeEventListener('abort', wake);
-    try {
-      subscription?.unsubscribe();
-    } finally {
-      await run.stop();
-    }
-  }
-}
 
 interface RegeneratorContext {
   readonly workspaceRoot: string;
@@ -101,7 +36,7 @@ function startSourceWatcher(
   context: RegeneratorContext,
   sourceRoot: string,
   onEvent: (paths: string[] | null) => void,
-): () => void {
+): { ready: Promise<void>; stop(): void } {
   const watchers: FSWatcher[] = [];
   const rootDirectory = join(context.workspaceRoot, sourceRoot);
   const pending = new Set<string>();
@@ -150,15 +85,15 @@ function startSourceWatcher(
     watchers.push(watcher);
   };
 
-  const watchEachDirectory = (rootDirectory: string): void => {
+  const watchEachDirectory = async (rootDirectory: string): Promise<void> => {
     const directories = [rootDirectory];
 
-    while (directories.length > 0) {
+    while (!stopped && directories.length > 0) {
       const directory = directories.pop() as string;
       let entries;
 
       try {
-        entries = readdirSync(directory, { withFileTypes: true });
+        entries = await readdir(directory, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -179,6 +114,7 @@ function startSourceWatcher(
     }
   };
 
+  let ready = Promise.resolve();
   try {
     track(watch(rootDirectory, { recursive: true }, (_event, filename) => handleEvent(rootDirectory, filename)));
   } catch {
@@ -188,16 +124,17 @@ function startSourceWatcher(
     context.logger.warn(
       `Streamix rebuild hook fell back to per-directory watching for ${sourceRoot}.`,
     );
-    watchEachDirectory(rootDirectory);
+    ready = watchEachDirectory(rootDirectory);
   }
 
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
+  return {
+    ready,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
 
-    for (const watcher of watchers) {
-      watcher.close();
-    }
+      for (const watcher of watchers) watcher.close();
+    },
   };
 }
 
@@ -252,8 +189,10 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   };
   context.addTeardown(stop);
   try {
-    // Register the watchers before the queued initial generation starts.
-    const initialGeneration = Promise.resolve().then(generate);
+    // Queue rebuilds behind generation, including events received during watcher setup.
+    let watcherReady = Promise.resolve();
+    const initialGeneration = Promise.resolve().then(() => watcherReady)
+      .then(() => lifetime.signal.aborted ? undefined : generate());
     let rebuildQueue = initialGeneration.then(() => undefined, stop);
     if (shouldWatch) {
       stops.push(watchLibraries(context.workspaceRoot, sourceRoot, () => {
@@ -262,7 +201,7 @@ const applicationBuilder = createBuilder(async function* (options, context) {
             (workspace, root, files) => incremental ? regenerateAngularFiles(workspace, root, files, introspection) : generate());
         }).catch(error => context.logger.warn(`Streamix library update failed: ${String(error)}`));
       }, message => context.logger.warn(message)));
-      stops.push(startSourceWatcher(context, sourceRoot, paths => {
+      const sourceWatcher = startSourceWatcher(context, sourceRoot, paths => {
         rebuildQueue = rebuildQueue.then(async () => {
           if (lifetime.signal.aborted) return;
           if (incremental && paths && !paths.some(path => path.endsWith('.html'))) {
@@ -271,7 +210,9 @@ const applicationBuilder = createBuilder(async function* (options, context) {
             await generate();
           }
         }).catch(error => context.logger.warn(`Streamix Angular source update failed: ${String(error)}`));
-      }));
+      });
+      stops.push(sourceWatcher.stop);
+      watcherReady = sourceWatcher.ready;
     }
 
     await initialGeneration;

@@ -79,12 +79,8 @@ describe('every', () => {
         subject.next(1);
         subject.next(2);
         subject.dispose(); // All values > 0, should emit true and complete
-        try {
-            await completion;
-            expect(results).toEqual([true]);
-        } finally {
-            subject.dispose();
-        }
+        await completion;
+        expect(results).toEqual([true]);
     });
     it('should complete after emitting false if any value does not satisfy the predicate', async () => {
         const predicate = (value: number) => value > 0;

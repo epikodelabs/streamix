@@ -35,7 +35,8 @@ export const unique = <T = any, K = any>(
             return DONE;
           }
 
-          const selectedKey = keySelector ? keySelector(result.value, index++) : result.value;
+          const currentIndex = index++;
+          const selectedKey = keySelector ? keySelector(result.value, currentIndex) : result.value;
           const key = isPromiseLike(selectedKey) ? await selectedKey : selectedKey;
 
           if (!seen.has(key)) {
