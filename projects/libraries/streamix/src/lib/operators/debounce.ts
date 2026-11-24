@@ -17,9 +17,10 @@ export function debounce<T = any>(duration: number) {
     let latestResult: IteratorResult<T> | undefined;
     let resolvedDuration: number | undefined;
     let completed = false;
+    let aborted = false;
 
     const flush = () => {
-      if (!latestResult) return;
+      if (aborted || !latestResult) return;
 
       output.push(latestResult.value!);
 
@@ -54,12 +55,16 @@ export function debounce<T = any>(duration: number) {
       } finally {
         completed = true;
         if (timeoutId) { clearTimeout(timeoutId); timeoutId = undefined; }
-        if (latestResult) flush();
+        // Cancellation is not completion: never emit a stale pending value
+        // into a stream the consumer already abandoned.
+        if (!aborted && latestResult) flush();
         if (!output.disposed) output.dispose();
       }
     })();
 
     return () => {
+      aborted = true;
+      latestResult = undefined;
       if (timeoutId) clearTimeout(timeoutId);
       timeoutId = undefined;
     };

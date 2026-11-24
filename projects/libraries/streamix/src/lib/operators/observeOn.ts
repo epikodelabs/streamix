@@ -153,6 +153,10 @@ export const observeOn = <T = any>(context: "microtask" | "macrotask" | "idle") 
         await waitForPending();
         output.fail(normalizeError(err));
       } finally {
+        // Stop queued callbacks from emitting into a failed/completed stream.
+        stopped = true;
+        for (const cancel of pendingCancels) cancel();
+        pendingCancels.clear();
         if (!output.disposed) output.dispose();
       }
     })();
