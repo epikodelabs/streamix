@@ -38,28 +38,27 @@ export function projectedIterator<T>(
   if (!isPromiseLike(projected)) return open(projected);
 
   const ready = Promise.resolve(projected);
-  const iterator = open(ready);
-  // The projection can reject before the first pull starts.
-  void ready.catch(() => {});
+  let resolved = false;
+  // Observe early settlement without exposing a rejection to an idle consumer.
+  void ready.then(() => { resolved = true; }, () => {});
   const cancelled = Promise.withResolvers<void>();
-  let started = false;
+  let iterator: AsyncIterator<T> | undefined;
   let closing: Promise<unknown> | undefined;
 
   return {
     async next() {
-      if (!started && !closing) await Promise.race([ready, cancelled.promise]);
+      if (!iterator && !closing) await Promise.race([ready, cancelled.promise]);
       if (closing) return DONE;
-      started = true;
-      return iterator.next();
+      return (iterator ??= open(ready)).next();
     },
     async return(value?: unknown) {
       if (!closing) {
         cancelled.resolve();
-        if (started) {
-          closing = Promise.resolve().then(() => iterator.return?.());
+        if (iterator) {
+          closing = Promise.resolve().then(() => iterator?.return?.());
         } else {
-          closing = Promise.resolve();
-          void closeUnpublishedProjection(ready);
+          const discarded = closeUnpublishedProjection(ready);
+          closing = resolved ? discarded : Promise.resolve();
         }
       }
       await closing;
