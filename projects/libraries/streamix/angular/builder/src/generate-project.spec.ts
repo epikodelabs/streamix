@@ -952,7 +952,7 @@ describe('Angular builder watch recovery and work', () => {
       `);
       await generateProject({ workspaceRoot: root, sourceRoot });
       const emitted = await readFile(join(root, '.angular/.streamix/demo/src/counter.ts'), 'utf8');
-      expect(emitted).toContain('form.value.error');
+      expect(emitted).toContain('ɵsxViewSource.read(ctx.form).error');
       expect(emitted).toContain('ɵinstallSxCompiledView');
     } finally {
       await rm(root, { recursive: true, force: true });
