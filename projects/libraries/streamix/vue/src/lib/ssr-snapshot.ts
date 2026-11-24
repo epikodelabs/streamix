@@ -64,11 +64,13 @@ export function hydrateAtomSnapshot(
   targets: Record<string, Writable<unknown>>,
   snapshot: AtomSnapshot,
 ): void {
-  for (const [name, value] of Object.entries(snapshot)) {
+  const entries = Object.entries(snapshot);
+  for (const [name] of entries) {
     if (!Object.hasOwn(targets, name)) {
       throw new Error(`Unknown atom snapshot key: ${name}`);
     }
-
+  }
+  for (const [name, value] of entries) {
     targets[name].next(value);
   }
 }
@@ -93,6 +95,9 @@ function assertSnapshotValue(value: unknown, path: string, ancestors: Set<object
   const prototype = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
     throw new Error(`Atom snapshot is not serializable: ${path} is not a plain object or array`);
+  }
+  if (Object.getOwnPropertySymbols(value).some(key => Object.prototype.propertyIsEnumerable.call(value, key))) {
+    throw new Error(`Atom snapshot is not serializable: ${path} contains an enumerable symbol key`);
   }
   ancestors.add(value);
   if (Array.isArray(value)) {

@@ -132,6 +132,8 @@ export function createAsyncIterator<T>(opts: {
         return state.queue.some(item => !item.result.done) || state.pendingError != null;
       },
 
+      snapshotBufferedValues: () => new WeakSet(state.queue.flatMap(({ result }) => result.done ? [] : [result])),
+
       isTerminal(): boolean {
         return state.completed;
       },

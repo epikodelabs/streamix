@@ -3,6 +3,20 @@ import { createSemaphore } from '@epikodelabs/streamix';
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('createSemaphore', () => {
+  it('ignores repeated releases from both kinds of acquire handles', async () => {
+    for (const acquire of ['acquire', 'tryAcquire'] as const) {
+      const semaphore = createSemaphore(1);
+      const first = (await semaphore[acquire]())!;
+      const next = semaphore.acquire();
+      first();
+      const second = await next;
+      first();
+      expect(semaphore.tryAcquire()).toBeNull();
+      second();
+      expect(semaphore.tryAcquire()).not.toBeNull();
+    }
+  });
+
   it('releases queued acquires on a later microtask', async () => {
     const semaphore = createSemaphore(0);
     let resolved = false;

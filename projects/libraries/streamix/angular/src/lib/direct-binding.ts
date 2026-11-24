@@ -139,24 +139,31 @@ function bindDirect<T>(
     writer.write(rendered);
   }, errorSink);
 
-  let subscribing = true;
-  subscription = source.subscribe((value) => {
-    if (subscribing) return;
-    // A successful emission clears a stored failure: the binding recovers in
-    // place on the next flush.
-    failure = undefined;
-    pending = viewValue(value);
-    scheduled?.markDirty();
-  });
-  subscribing = false;
-  // fail() never notifies value subscribers; failures reach the binding only
-  // through onError.
-  const errorSubscription = subscribeSourceError(source, error => {
-    if (destroyed) return;
-    failure = { error };
-    scheduled?.markDirty();
-  });
-  subscription = combineSubscriptions(subscription, errorSubscription);
+  try {
+    let subscribing = true;
+    subscription = source.subscribe((value) => {
+      if (subscribing) return;
+      // A successful emission clears a stored failure: the binding recovers in
+      // place on the next flush.
+      failure = undefined;
+      pending = viewValue(value);
+      scheduled?.markDirty();
+    });
+    subscribing = false;
+    // fail() never notifies value subscribers; failures reach the binding only
+    // through onError.
+    const errorSubscription = subscribeSourceError(source, error => {
+      if (destroyed) return;
+      failure = { error };
+      scheduled?.markDirty();
+    });
+    subscription = combineSubscriptions(subscription, errorSubscription);
+  } catch (error) {
+    destroyed = true;
+    scheduled.destroy();
+    try { subscription?.(); } catch { /* Preserve the setup failure. */ }
+    throw error;
+  }
 
   return {
     destroy(): void {

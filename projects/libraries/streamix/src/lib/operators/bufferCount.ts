@@ -6,15 +6,13 @@ import { DONE, NEXT, type Operator, createOperator } from "../atoms";
  *
  * @template T The type of values emitted by the source and output.
  * @param bufferSize The maximum number of values per buffer (default: Infinity).
- * A non-positive or NaN size is rejected: with one, the collection loop never
- * runs and every pull would return an empty array without consuming the
- * source, turning even an empty source into an unending sequence.
+ * The size must be a positive integer or Infinity.
  * @returns An Operator instance for use in a stream's `pipe` method.
  */
 export const bufferCount = <T>(bufferSize: number = Infinity) => {
-  if (Number.isNaN(bufferSize) || bufferSize <= 0) {
+  if (bufferSize !== Infinity && (!Number.isInteger(bufferSize) || bufferSize <= 0)) {
     throw new RangeError(
-      `bufferCount requires a positive buffer size, received ${String(bufferSize)}.`,
+      `bufferCount requires a positive buffer size (integer or Infinity), received ${String(bufferSize)}.`,
     );
   }
 

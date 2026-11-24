@@ -3,6 +3,35 @@ import { __streamixPipeline, __streamixBeginLifetime, __streamixDebug, __streami
 import { internalRuntime } from '../lib/runtime/runtime';
 import { idescribe } from './env.spec';
 
+idescribe('inspector mount ownership', () => {
+  for (const defaultFirst of [true, false]) {
+    it(`keeps the explicit host when the default mounts ${defaultFirst ? 'first' : 'last'}`, async () => {
+      enableStreamixIntrospection();
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      let removeDefault: (() => void) | undefined;
+      let removeCustom: (() => void) | undefined;
+      const selector = '[data-streamix-inspector]';
+      const inspector = { mountStreamixInspector };
+      try {
+        if (defaultFirst) removeDefault = mountStreamixInspector();
+        // Deferred qualified calls are a form the entry transform can miss.
+        await Promise.resolve();
+        removeCustom = inspector.mountStreamixInspector(host);
+        if (!defaultFirst) removeDefault = mountStreamixInspector();
+        expect(host.querySelectorAll(selector).length).toBe(1);
+        expect(document.querySelectorAll(selector).length).toBe(1);
+        removeDefault?.();
+        expect(host.querySelectorAll(selector).length).toBe(1);
+      } finally {
+        removeDefault?.();
+        removeCustom?.();
+        host.remove();
+      }
+    });
+  }
+});
+
 idescribe('inspector trace history', () => {
   let host: HTMLDivElement;
   let unmount: () => void;

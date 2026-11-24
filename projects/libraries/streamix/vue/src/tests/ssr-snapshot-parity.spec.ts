@@ -4,6 +4,28 @@ import * as vue from '../lib/ssr-snapshot';
 
 describe('React and Vue SSR snapshot parity', () => {
   for (const [framework, adapter] of Object.entries({ react, vue })) {
+    it(`rejects enumerable symbol keys in ${framework}`, async () => {
+      const key = Symbol('hidden by JSON');
+      const source = atom({ nested: { [key]: 1 } });
+      try {
+        expect(() => adapter.serializeAtomSnapshot({ source }))
+          .toThrowError(/source\.nested.*symbol key/);
+      } finally {
+        await source.dispose();
+      }
+    });
+
+    it(`validates snapshot keys before writing in ${framework}`, async () => {
+      const known = atom(0);
+      try {
+        expect(() => adapter.hydrateAtomSnapshot({ known }, { known: 1, unknown: 2 }))
+          .toThrowError('Unknown atom snapshot key: unknown');
+        expect(known.value).toBe(0);
+      } finally {
+        await known.dispose();
+      }
+    });
+
     it(`rejects lossy signed zero but preserves positive zero and legacy payloads in ${framework}`, async () => {
       const signed = atom(-0);
       const nested = atom({ values: [-0] });

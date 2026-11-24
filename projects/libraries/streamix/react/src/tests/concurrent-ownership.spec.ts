@@ -66,6 +66,31 @@ idescribe('React concurrent ownership', () => {
     root = createRoot(host);
   });
 
+  for (const explicitLifetime of [false, true]) {
+    it(`owns a replacement after external disposal (lifetime ${explicitLifetime})`, async () => {
+      const lifetime = createStreamixLifetime();
+      const created: Writable<number>[] = [];
+      function View({ version }: { version: number }) {
+        useStreamixLocal(() => { const value = atom(version); created.push(value); return value; });
+        return null;
+      }
+      function render(version: number) {
+        const view = createElement(View, { version });
+        return explicitLifetime ? createElement(StreamixLifetimeProvider, { lifetime }, view) : view;
+      }
+      await act(async () => root.render(render(0)));
+      await act(async () => created[0].dispose());
+      await act(async () => root.render(render(1)));
+      expect(created.length).toBe(2);
+      expect(created[1].disposed).toBeFalse();
+      await act(async () => root.render(null));
+      await nextTask();
+      expect(created[1].disposed).toBe(explicitLifetime ? false : true);
+      await lifetime.dispose();
+      expect(created[1].disposed).toBeTrue();
+    });
+  }
+
   it('retries a suspended mount with fresh live instances after provisional cleanup', async () => {
     let resume!: () => void;
     let ready = false;

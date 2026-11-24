@@ -4,7 +4,7 @@ import type { PipeInput } from "../atoms/pipe";
 import { from } from '../factories';
 import { createAsyncCoordinator, createAsyncPushable, type RunnerEvent } from '../utils';
 import { ConcurrentInnerExecution } from '../runtime/concurrent-inner-execution';
-import { prepareProjection } from '../runtime/projected-inner';
+import { prepareProjection, projectedIterator } from '../runtime/projected-inner';
 import { ɵDisposalQueue } from '../utils/disposal';
 
 /**
@@ -75,7 +75,7 @@ export function mergeMap<T = any, R = any>(
               span?.finish('cancel');
               return false;
             }
-            const inner = from<R>(projected)[Symbol.asyncIterator]();
+            const inner = projectedIterator(projected, value => from<R>(value)[Symbol.asyncIterator]());
             if (stopped) {
               projections.run(() => inner.return?.());
               span?.finish('cancel');

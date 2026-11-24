@@ -33,7 +33,10 @@ export const createLock = (): SimpleLock => {
       const acquire = () => {
         if (!locked) {
           locked = true;
+          let released = false;
           resolve(() => {
+            if (released) return;
+            released = true;
             locked = false;
             if (queue.length > 0) {
               const next = queue.shift()!;

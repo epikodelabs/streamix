@@ -29,11 +29,13 @@ export type RunnerEvent<T> =
 /**
  * Options for {@link createAsyncCoordinator}.
  */
-export interface AsyncCoordinatorOptions {
+export interface AsyncCoordinatorOptions<T = any> {
   /**
    * If true, drain initial sources synchronously instead of deferring to a microtask.
    */
   syncDrain?: boolean;
+  /** Observe a value's arrival before it is delivered to a waiting pull. */
+  onValueQueued?(event: Extract<RunnerEvent<T>, { type: "value" }>, result: IteratorYieldResult<T>): void;
 }
 
 
@@ -135,7 +137,7 @@ export interface AsyncCoordinator<T> extends StreamixSource<RunnerEvent<T>> {
  */
 export function createAsyncCoordinator<T = any>(
   sources: AsyncIterator<T>[] = [],
-  options?: AsyncCoordinatorOptions
+  options?: AsyncCoordinatorOptions<T>
 ): AsyncCoordinator<T> {
   // Source transport uses no bus: the execution delivers each event straight
   // into its own buffer. The shared runtime bus is the diagnostics channel,
@@ -177,8 +179,9 @@ export function createAsyncCoordinator<T = any>(
    * @param event The event to push.
    * @param sourceIndex The index of the source that generated the event.
    */
-  function pushEvent(event: RunnerEvent<T>, sourceIndex: number) {
+  function pushEvent(event: RunnerEvent<T>, sourceIndex: number, result?: IteratorYieldResult<T>) {
     if (event.type === "complete") completionTokens.set(event, slotTokens[sourceIndex]);
+    if (event.type === "value" && result) options?.onValueQueued?.(event, result);
     execution.publish(sourceIndex, event);
   }
 
@@ -277,7 +280,7 @@ export function createAsyncCoordinator<T = any>(
         markSourceComplete(i);
         pushEvent({ type: "complete", sourceIndex: i }, i);
       } else {
-        pushEvent({ type: "value", value: result.value, sourceIndex: i }, i);
+        pushEvent({ type: "value", value: result.value, sourceIndex: i }, i, result);
       }
       notify();
       if (!result.done && sourceList[i] === src && pendingPulls[i]) {
@@ -320,7 +323,7 @@ export function createAsyncCoordinator<T = any>(
             markSourceComplete(i);
             pushEvent({ type: "complete", sourceIndex: i }, i);
           } else {
-            pushEvent({ type: "value", value: result.value, sourceIndex: i }, i);
+            pushEvent({ type: "value", value: result.value, sourceIndex: i }, i, result);
           }
           return;
         }

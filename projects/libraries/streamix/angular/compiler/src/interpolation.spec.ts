@@ -1,3 +1,4 @@
+import { ASTWithSource, parseTemplate, TmplAstElement } from '@angular/compiler';
 import { transformAngularComponentTemplate } from './build-transform';
 import { parseSxTemplate } from './angular-template-parser';
 import { rewriteSxTextExpression } from './text-expression';
@@ -86,6 +87,18 @@ describe('Angular interpolation combinations', () => {
       expect(result.setup).toContain('ctx.label');
       expect(result.setup).toContain("[ctx.count, ctx.model.get('rate')]");
     }
+  });
+
+  it('round-trips a multi-part attribute fallback through the Angular parser', () => {
+    const result = compile('<p title="Items &amp; totals: {{ count }} / {{ other }}"></p>');
+    const parsed = parseTemplate(result.template, 'interpolation.html');
+    expect(parsed.errors).toBeNull();
+    const node = parsed.nodes[0] as TmplAstElement;
+    expect(node.inputs.map(input => input.name)).toEqual(['title']);
+    const expression = (node.inputs[0].value as ASTWithSource).source;
+    expect(expression).toContain('Items & totals: ');
+    expect(expression).toContain('count.value');
+    expect(expression).toContain('other.value');
   });
 
   it('preserves child elements between independent text bindings', () => {
