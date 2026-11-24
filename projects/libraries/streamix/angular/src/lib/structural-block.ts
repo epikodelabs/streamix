@@ -13,7 +13,7 @@ import {
   constructSxBlock,
   registerSxConstruction,
 } from './block-construction';
-import { combineSubscriptions, readSourceState, readViewExpression, subscribeSourceError, viewValue } from './view-value';
+import { combineSubscriptions, lastSourceValue, readSourceState, readViewExpression, subscribeSourceError, viewValue } from './view-value';
 
 /**
  * Content-scope attributes captured from a block's marker element, keyed by
@@ -260,7 +260,8 @@ function readSxValue<T>(value: SxValueOrExpression<T>): T {
   const state = readSourceState(value);
   if (state.status === "failed") throw state.error;
   if (state.status === "pending") return undefined as T;
-  if (state.status === "completed") return viewValue(value.value);
+  // A completed source keeps its final emission; `.value` would throw.
+  if (state.status === "completed") return viewValue(lastSourceValue(value) as T);
   return viewValue(state.value) as T;
 }
 
@@ -321,18 +322,23 @@ export class SxConditionalBlock {
       const generation = ++this.generation;
       let subscribing = true;
 
+      const subscribed = new Set<DependencySource<unknown>>();
       for (const branch of this.branches) {
         if (!branch.source) {
           continue;
         }
 
         for (const source of sourcesOf(branch.source)) {
+          // Branches commonly share a source; one listener per source is
+          // enough and avoids duplicate delivery of the same failure.
+          if (subscribed.has(source)) continue;
+          subscribed.add(source);
           this.unsubscribes.push(source.subscribe(() => {
             if (generation !== this.generation || subscribing) return;
 
-            // A successful emission clears a stored failure: the selection
-            // re-evaluates in place on the next frame.
-            this.failure = undefined;
+            // Clear only this source's failure. A sibling that is still
+            // failed keeps its stored error and is delivered on the frame.
+            if (readSourceState(source).status !== "failed") this.failure = undefined;
             this.ensureScheduled(generation);
           }));
           // fail() never notifies value subscribers; failures reach the block
@@ -527,9 +533,9 @@ export class SxKeyedBlock<T> {
         this.unsubscribes.push(dependency.subscribe(() => {
           if (generation !== this.generation || subscribing) return;
 
-          // A successful emission clears a stored failure: the collection
-          // re-renders in place on the next frame.
-          this.failure = undefined;
+          // Clear only this dependency's failure. A sibling that is still
+          // failed keeps its stored error and is delivered on the frame.
+          if (readSourceState(dependency).status !== "failed") this.failure = undefined;
           this.pending = source;
           this.ensureScheduled(generation);
         }));
