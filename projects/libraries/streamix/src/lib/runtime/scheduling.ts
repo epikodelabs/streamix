@@ -19,7 +19,7 @@ export interface Scheduler {
   readonly isPaused?: boolean;
 }
 
-interface QueueEntry { readonly node: SchedulableNode; readonly depth: number; readonly sequence: number; }
+interface QueueEntry { node: SchedulableNode | undefined; readonly depth: number; readonly sequence: number; }
 
 export class DefaultScheduler implements Scheduler {
   constructor(private readonly transactionActive: () => boolean = isTransactionActive) {}
@@ -89,7 +89,7 @@ export class DefaultScheduler implements Scheduler {
       let entry = this.heapPop();
       while (entry !== undefined) {
         const node = entry.node;
-        if (this.queuedEntries.get(node) === entry && node.queued && !node.flushing) {
+        if (node && this.queuedEntries.get(node) === entry && node.queued && !node.flushing) {
           this.queuedEntries.delete(node);
           node.queued = false;
           this.queuedCount--;
@@ -117,6 +117,8 @@ export class DefaultScheduler implements Scheduler {
     }
 
     if (!node.queued || node.flushing) return;
+    const entry = this.queuedEntries.get(node);
+    if (entry) entry.node = undefined;
     this.queuedEntries.delete(node);
     node.queued = false;
     this.queuedCount--;
@@ -138,6 +140,8 @@ export class DefaultScheduler implements Scheduler {
 
   remove(node: SchedulableNode): void {
     if (!node.queued) return;
+    const entry = this.queuedEntries.get(node);
+    if (entry) entry.node = undefined;
     this.queuedEntries.delete(node);
     node.queued = false;
     this.queuedCount = Math.max(0, this.queuedCount - 1);

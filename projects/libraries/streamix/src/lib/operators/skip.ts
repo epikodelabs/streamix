@@ -7,9 +7,6 @@ import { createOperator, DONE, NEXT, type Operator } from "../atoms";
  * from the source stream without emitting them to the output. Once the count is reached,
  * it begins to pass all subsequent values through unchanged.
  *
- * Skipped values are yielded with `dropped: true` so that backpressure is released and
- * downstream operators can observe the suppressed emissions.
- *
  * @template T The type of the values in the source and output streams.
  * @param count The number of values to skip from the beginning of the stream.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.

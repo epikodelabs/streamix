@@ -1,23 +1,16 @@
-import { __streamixBeginLifetime, type StreamixLifetimeSpan } from '../runtime/introspection-hooks';
-import { prepareProjection, projectedIterator } from '../runtime/projected-inner';
-import { raceNext } from '../utils/coordinator';
-import { SerialInnerExecution } from '../runtime/serial-inner-execution';
-import { createOperator, DONE, isPromiseLike, NEXT, type MaybePromise, type Operator } from "../atoms";
+import { createOperator, DONE, isPromiseLike, NEXT, normalizeError, type MaybePromise, type Operator } from "../atoms";
 import type { Readable } from "../atoms/atom";
 import { from } from '../factories';
-import { normalizeError } from "../atoms";
+import { __streamixBeginLifetime, type StreamixLifetimeSpan } from '../runtime/introspection-hooks';
+import { prepareProjection, projectedIterator } from '../runtime/projected-inner';
+import { SerialInnerExecution } from '../runtime/serial-inner-execution';
+import { raceNext } from '../utils/coordinator';
 
 /**
  * Result type accepted from a fork handler. Includes stream/atom/iterable/promise
- * and scalar values, but excludes iterables/atoms from the scalar branch so that
- * TypeScript infers the emitted element type rather than the wrapper type.
+ * and scalar values. A promised result can resolve to any of those shapes.
  */
-type ForkHandlerResult<R> =
-  | Readable<R>
-  | AsyncIterable<R>
-  | Iterable<R>
-  | MaybePromise<R>
-  | Promise<Readable<R> | AsyncIterable<R> | Iterable<R>>;
+type ForkHandlerResult<R> = MaybePromise<Readable<R> | AsyncIterable<R> | Iterable<R> | R>;
 
 /**
  * Represents a conditional branch for the `fork` operator.
@@ -123,7 +116,7 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
               }
 
               const { handler } = matched;
-              prepareProjection(inner.disposal, () => handler.call(matched, outerValue), projected => {
+              prepareProjection<R>(inner.disposal, () => handler.call(matched, outerValue), projected => {
                 if (inner.stopped) return false;
                 inner.attach(projectedIterator(projected, value => from<R>(value)[Symbol.asyncIterator]()));
                 return true;

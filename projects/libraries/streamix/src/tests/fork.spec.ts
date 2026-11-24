@@ -1,6 +1,26 @@
-import { createAsyncPushable, fork, from, iterate, of, pipe } from '@epikodelabs/streamix';
+import { createAsyncPushable, fork, from, iterate, of, pipe, type ForkOption, type Readable } from '@epikodelabs/streamix';
 
 describe('fork', () => {
+  it('infers emitted values from async handler results', async () => {
+    const mixed: ForkOption<number, number> = {
+      on: () => true,
+      handler: async value => value === 1 ? [value] : value,
+    };
+    const operators = [
+      fork(mixed),
+      fork({ on: (value: number) => value > 0, handler: async value => of(value) }),
+      fork({ on: (value: number) => value > 0, handler: async value => [value] }),
+      fork({ on: (value: number) => value > 0, handler: async value => value === 1 ? [value] : value }),
+    ];
+
+    for (const operator of operators) {
+      const output: Readable<number> = pipe(from([1, 2]), operator);
+      const values: number[] = [];
+      for await (const value of iterate(output)) values.push(value);
+      expect(values).toEqual([1, 2]);
+    }
+  });
+
   it('should handle multiple emissions and match the correct stream', async () => {
     const atom = pipe(
       from([1, 5, 10, 20]),

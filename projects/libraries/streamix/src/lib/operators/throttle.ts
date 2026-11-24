@@ -5,10 +5,6 @@ import { createPushOperator, normalizeError } from "../atoms";
  * values for the specified duration. If new values arrive during the cooldown, the
  * last one is emitted after the cooldown expires (trailing emit).
  *
- * Values suppressed during the cooldown window are forwarded with `dropped: true` so
- * that backpressure is released without surfacing them as real emissions. Only the
- * trailing value (if any) is emitted normally after the cooldown.
- *
  * @template T The type of values emitted by the source and output.
  * @param duration The throttle duration in milliseconds.
  * @returns An Operator instance that applies throttling to the source stream.

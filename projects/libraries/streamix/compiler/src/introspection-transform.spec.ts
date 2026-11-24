@@ -167,6 +167,18 @@ bootstrap();`;
     expect(injectIntrospectionActivation(code)).toBe(code);
   });
 
+  for (const [name, entry] of [
+    ['React', 'import { mountStreamixInspector as mount } from "@epikodelabs/streamix/introspection";\nexport const unmount = mount();'],
+    ['Vue', 'import * as inspector from "@epikodelabs/streamix/introspection";\nconst unmount = inspector.mountStreamixInspector();'],
+    ['Angular', 'import { mountStreamixInspector as mount } from "@epikodelabs/streamix/introspection";\n(mount());'],
+  ] as const) {
+    it(`preserves the authored inspector mount in the ${name} entry`, () => {
+      const code = injectIntrospectionActivation(entry);
+      expect(code).toBe("import '@epikodelabs/streamix/introspection/activate';\n" + entry);
+      expect(injectIntrospectionActivation(code)).toBe(code);
+    });
+  }
+
   it('ignores activation import text in comments', () => {
     const code = injectIntrospectionActivation("// import '@epikodelabs/streamix/introspection/activate';\nbootstrap();");
     const file = ts.createSourceFile('entry.ts', code, ts.ScriptTarget.Latest);
