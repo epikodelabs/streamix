@@ -72,7 +72,7 @@ describe('withLatestFrom', () => {
     ]);
   });
 
-  it('should emit nothing when called with no auxiliary streams', async () => {
+  it('wraps each primary value in a tuple when there are no auxiliaries', async () => {
     const atom = pipe(from([1, 2, 3]), withLatestFrom());
 
     const results: any[] = [];
@@ -80,7 +80,7 @@ describe('withLatestFrom', () => {
       results.push(value);
     }
 
-    expect(results).toEqual([]);
+    expect(results).toEqual([[1], [2], [3]]);
   });
 
   it('should support promise-wrapped auxiliary streams', async () => {
