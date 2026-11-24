@@ -46,6 +46,29 @@ describe('http client', () => {
     expect(await collect(client.request('/relative', readJson))).toEqual([{ ok: true }]);
   });
 
+  it('allows re-iteration after an earlier consumer aborts', async () => {
+    const requests: Request[] = [];
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const fetch = jasmine.createSpy('fetch').and.callFake(async (request: Request) => {
+      requests.push(request);
+      if (requests.length === 1) await hold;
+      return jsonResponse({ request: requests.length });
+    });
+    const client = withFetch(fetch as typeof globalThis.fetch);
+    const stream = client.request('/retry', readJson);
+
+    const first = stream[Symbol.asyncIterator]();
+    void first.next();
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    release();
+    await first.return?.();
+
+    // The aborted first consumer must not poison the stream-level signal.
+    expect(await collect(stream)).toEqual([{ request: 2 }]);
+    expect(requests[1].signal.aborted).toBeFalse();
+  });
+
   it('binds the default fetch to globalThis', async () => {
     const originalFetch = globalThis.fetch;
     const boundFetch = jasmine.createSpy('fetch').and.callFake(function (this: typeof globalThis) {
