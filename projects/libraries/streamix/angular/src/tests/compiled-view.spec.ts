@@ -1,5 +1,6 @@
 import {
   Component,
+  ErrorHandler,
 } from '@angular/core';
 import {
   TestBed,
@@ -298,6 +299,13 @@ idescribe('ɵinstallSxCompiledView', () => {
   });
 
   it('recovers after the initial setup throws when the source becomes valid', async () => {
+    const setupError = new Error('initial setup failed');
+    const handleError = jasmine.createSpy('handleError');
+    TestBed.configureTestingModule({
+      providers: [{ provide: ErrorHandler, useValue: { handleError } }],
+      rethrowApplicationErrors: false,
+    });
+
     @Component({ standalone: true, template: '<span></span>' })
     class HostComponent {
       source = atom('bad');
@@ -307,7 +315,7 @@ idescribe('ɵinstallSxCompiledView', () => {
         ɵinstallSxCompiledView(this, (host, context) => {
           const table = createBindingTable(1);
           table.bind(0, context.source, value => { host.querySelector('span')!.textContent = value; });
-          if (context.source.value === 'bad') throw new Error('initial setup failed');
+          if (context.source.value === 'bad') throw setupError;
           return table;
         }, { sourceReferences: this.refs });
       }
@@ -315,7 +323,8 @@ idescribe('ɵinstallSxCompiledView', () => {
 
     const fixture = TestBed.createComponent(HostComponent);
     fixture.detectChanges();
-    await fixture.whenStable().catch(() => {});
+    await fixture.whenStable();
+    expect(handleError).toHaveBeenCalledOnceWith(setupError);
     const host = fixture.componentInstance;
     const bad = host.source;
     const good = atom('good');
