@@ -155,6 +155,24 @@ describe('share', () => {
     expect(values).toEqual([1]);
   });
 
+  it('keeps the upstream failure readable after the shared source fails', async () => {
+    const source = atom<number>();
+    const shared = pipe(source, share());
+    const values: number[] = [];
+    const reader = (async () => {
+      for await (const value of iterate(shared)) values.push(value);
+    })();
+
+    source.next(1);
+    source.fail(new Error('boom'));
+
+    await expectAsync(reader).toBeRejectedWithError('boom');
+    expect(values).toEqual([1]);
+    // The failure must not be replaced by "Atom has been disposed".
+    expect(shared.error).toBeDefined();
+    expect(() => shared.value).toThrowError('boom');
+  });
+
   it('handles iterator return', async () => {
     const source = atom<number>();
     const shared = pipe(source, share());
