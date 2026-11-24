@@ -48,9 +48,11 @@ export function keyedReorderCase(
   return {
     name: `sx/keyed-reorder-${rowCount}${depth > 0 ? `-depth-${depth}` : ''}`,
     setup() {
-      const host = document.createDocumentFragment();
+      // Keyed reconciliation moves siblings through the anchor's parent.
+      // A detached fragment supports those moves without laying out the rows.
+      const fragment = document.createDocumentFragment();
       const anchor = document.createComment('sx');
-      host.appendChild(anchor);
+      fragment.appendChild(anchor);
 
       let current = rows(rowCount);
       const source = atom<Iterable<Row> | undefined>(
