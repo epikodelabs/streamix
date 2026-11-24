@@ -1,9 +1,11 @@
 import {
   ASTWithSource,
   Binary,
+  Chain,
   CssSelector,
   ImplicitReceiver,
   PropertyRead,
+  R3TargetBinder,
   RecursiveAstVisitor,
   SelectorMatcher,
   ThisReceiver,
@@ -12,14 +14,17 @@ import {
   TmplAstBoundText,
   TmplAstContent,
   TmplAstElement,
+  TmplAstTemplate,
   TmplAstText,
   parseTemplate,
+  type AST,
   type ParseSourceSpan,
   type TmplAstBoundAttribute,
   type TmplAstBoundEvent,
   type TmplAstNode,
 } from '@angular/compiler';
 
+import { collectAngularOwnedReads, htmlSourceOffsets, TWO_WAY_NATIVE } from './angular-owned-reads';
 import { jsStringLiteral } from './codegen';
 import {
   createBindingPlan,
@@ -28,7 +33,7 @@ import {
   type SxSourceSpan,
 } from './binding-plan';
 import { parseNativeEventBinding } from './event-binding';
-import { SX_VIEW_SOURCE_FIELD } from './generated-names';
+import { SX_TEMPLATE_WRITE_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
 import {
   analyzeSxExpression,
   extractComponentSourcePath,
@@ -106,6 +111,8 @@ export interface ParsedSxTemplate {
   readonly bindingSpans: readonly SxSourceSpan[];
   /** Explicit sx bindings rewritten to Angular-native SSR/hydration fallbacks. */
   readonly bindingEdits: readonly SxTemplateEdit[];
+  /** Component fields observed by the Angular-owned template reader. */
+  readonly angularSourceFields?: readonly string[];
   readonly nodes: readonly string[];
   readonly nodePaths: Readonly<Record<string, SxElementPath>>;
   /** Direct-child markers assigned where Angular-owned control flow shifts sibling indices. */
@@ -115,7 +122,10 @@ export interface ParsedSxTemplate {
 }
 
 interface WalkState {
-  readonly componentMatcher?: SelectorMatcher<boolean>;
+  readonly isComponentHost: (element: TmplAstElement) => boolean;
+  readonly allowAngularReads: boolean;
+  readonly isTemplateLocal?: (node: PropertyRead) => boolean;
+  readonly hasLocalReads?: (expression: AST) => boolean;
   readonly template: string;
   readonly bindings: SxTemplateBinding[];
   readonly bindingSpans: SxSourceSpan[];
@@ -230,6 +240,7 @@ export function parseSxTemplate(
   template: string,
   templateUrl = 'inline-template.html',
   options: ParseSxTemplateOptions = {},
+  allowAngularReads = false,
 ): ParsedSxTemplate {
   const parsed = parseTemplate(template, templateUrl, {
     preserveWhitespaces: true,
@@ -241,16 +252,23 @@ export function parseSxTemplate(
 
   const resolveReactiveSource = options.resolveReactiveSource ??
     adaptDependencySourceResolver(options.isDependencySource);
+  const target = allowAngularReads ? new R3TargetBinder(null).bind({ template: parsed.nodes }) : undefined;
+  const isTemplateLocal = target ? (node: PropertyRead) => !!target.getExpressionTarget(node) : undefined;
 
-  let componentMatcher: SelectorMatcher<boolean> | undefined;
-  if (options.componentSelectors?.length) {
-    componentMatcher = new SelectorMatcher<boolean>();
-    for (const selector of options.componentSelectors) {
-      componentMatcher.addSelectables(CssSelector.parse(selector), true);
-    }
-  }
   const state: WalkState = {
-    componentMatcher,
+    isComponentHost: createComponentHostCheck(options.componentSelectors),
+    allowAngularReads,
+    isTemplateLocal,
+    hasLocalReads: isTemplateLocal ? expression => {
+      let local = false;
+      expression.visit(new class extends RecursiveAstVisitor {
+        override visitPropertyRead(node: PropertyRead, context: unknown): void {
+          if (isTemplateLocal?.(node)) local = true;
+          else super.visitPropertyRead(node, context);
+        }
+      }(), undefined);
+      return local;
+    } : undefined,
     template,
     bindings: [],
     bindingSpans: [],
@@ -277,16 +295,27 @@ export function parseSxTemplate(
 
   walkStaticChildren(parsed.nodes, state, []);
   installStableTargetMarkers(state);
+  const angular = allowAngularReads && resolveReactiveSource
+    ? collectAngularOwnedReads(template, parsed.nodes, resolveReactiveSource, state.bindingSpans,
+        state.resolveReactiveWritable, state.isComponentHost)
+    : undefined;
 
   return {
     plan: createBindingPlan(state.bindings),
     bindingSpans: state.bindingSpans,
-    bindingEdits: state.bindingEdits,
+    bindingEdits: angular ? [...state.bindingEdits, ...angular.edits] : state.bindingEdits,
+    ...(angular?.fields.length ? { angularSourceFields: angular.fields } : {}),
     nodes: state.nodes,
     nodePaths: state.nodePaths,
     nodeMarkerPaths: state.nodeMarkerPaths,
     markers: state.markers,
   };
+}
+
+export function createComponentHostCheck(selectors: readonly string[] = []): (element: TmplAstElement) => boolean {
+  const matcher = new SelectorMatcher<boolean>();
+  for (const selector of selectors) matcher.addSelectables(CssSelector.parse(selector), true);
+  return element => element.name.includes('-') || matcher.match(createCssSelectorFromNode(element), null);
 }
 
 function walkStaticChildren(
@@ -348,13 +377,17 @@ function walkStaticChildren(
     }
 
     if (node instanceof TmplAstElement) {
+      if (state.allowAngularReads && state.isComponentHost(node)) {
+        elementIndex++;
+        continue;
+      }
       // Children of a component host are projected into a component-owned
       // view. Their eventual DOM position is not the authored child index,
       // so a direct binding must fail loudly rather than walk into the host's
       // rendered implementation.
       if (
         state.strict &&
-        (node.name.includes('-') || state.componentMatcher?.match(createCssSelectorFromNode(node), null)) &&
+        state.isComponentHost(node) &&
         (node.attributes.some(attribute => attribute.name === MARKER_ATTRIBUTE) ||
         node.children.some(child =>
           containsCompiledBinding(
@@ -375,7 +408,7 @@ function walkStaticChildren(
       continue;
     }
 
-    if (state.strict && !isInertText(node)) {
+    if (state.strict && !state.allowAngularReads && !isInertText(node)) {
       // A structural block or projected content renders a variable number of
       // element children, so a compiled binding on any following sibling (or
       // in its subtree) would be addressed by a path that shifts whenever the
@@ -480,6 +513,7 @@ function visitElement(
     if (twoWay.has(spanKey(input.sourceSpan))) {
       continue;
     }
+    if (state.hasLocalReads?.(input.value)) continue;
 
     const raw = sourceText(state.template, input.sourceSpan);
     const publicName = bracketBindingName(input, raw);
@@ -493,9 +527,11 @@ function visitElement(
       // the emitted `[attr.<name>]` fallback keep the real attribute name.
       const attributeName = /^\s*([^\s=]+)/.exec(raw)?.[1] ?? input.name;
       if (!/^(?:title|role|tabindex|aria-[\w-]+|data-[\w-]+)$/.test(attributeName)) {
+        if (state.allowAngularReads) continue;
         throw new Error(angularOwnedReadError(analysis.dependencies[0], 'This interpolated attribute requires Angular sanitization.'));
       }
       if (analysis.mode === 'unsupported') {
+        if (state.allowAngularReads) continue;
         throw new Error(angularOwnedReadError(analysis.dependencies[0], MIXED_STATE_REASON));
       }
       const span = { start: input.sourceSpan.start.offset, end: input.sourceSpan.end.offset };
@@ -554,6 +590,7 @@ function visitElement(
       }
 
       if (analysis.mode === 'unsupported') {
+        if (state.allowAngularReads) continue;
         throw new Error(
           angularOwnedReadError(
             analysis.dependencies[0] ?? expression,
@@ -570,6 +607,7 @@ function visitElement(
       );
 
       if (!expressionBinding) {
+        if (state.allowAngularReads) continue;
         throw new Error(
           angularOwnedReadError(analysis.dependencies[0] ?? expression),
         );
@@ -592,6 +630,7 @@ function visitElement(
     }
 
     if (publicName.startsWith('(')) {
+      if (state.allowAngularReads) continue;
       // `[(prop)]` sugar the two-way pass did not lower: a reactive read here
       // would render once and never update.
       throw new Error(angularOwnedReadError(source, TWO_WAY_REASON));
@@ -606,7 +645,7 @@ function visitElement(
         ...span,
         replacement: angularFallbackForNativeBinding(publicName, source),
       });
-    } else if (transparentSource) {
+    } else if (transparentSource && !state.allowAngularReads) {
       // Angular evaluates this input itself: a directive/component input
       // (`ngSwitch`, `[item]`, …) or a sanitizer-sensitive sink.
       throw new Error(angularOwnedReadError(transparentPath!));
@@ -625,11 +664,10 @@ function visitElement(
       continue;
     }
 
-    // Angular-owned handlers can also replace an atom, so guard actual writes
-    // independently of listener adoption.
-    if (state.resolveReactiveSource) {
-      checkEventWrites(output, state.resolveReactiveSource);
-    }
+    // Lower atom writes independently of listener adoption: an Angular-owned
+    // handler must not replace the component's atom reference.
+    state.bindingEdits.push(...eventWriteEdits(output, state));
+    if (state.hasLocalReads?.(output.handler)) continue;
 
     const binding = classifyEventBinding(
       element,
@@ -866,31 +904,167 @@ function bindingExpression(input: TmplAstBoundAttribute): string | undefined {
   return input.value instanceof ASTWithSource ? input.value.source?.trim() : undefined;
 }
 
-function checkEventWrites(output: TmplAstBoundEvent, resolveReactiveSource: SxReactiveSourceResolver): void {
+/**
+ * Lowers writes to writable Streamix atoms into `.set(...)` calls, matching
+ * the React and Vue compilers:
+ *
+ * `(click)="status = 'Saved'"` -> `(click)="status.set('Saved')"`
+ *
+ * A scope-member write keeps its property assignment because the scope setter
+ * forwards to the backing atom. Assignments used as values call a writer
+ * that also returns the assigned value.
+ */
+type EventWriteContext = Pick<
+  WalkState,
+  'template' | 'resolveReactiveSource' | 'resolveReactiveWritable' | 'isTemplateLocal'
+> & { readonly useTemplateWriter?: () => void };
+
+function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): SxTemplateEdit[] {
+  const resolveSource = state.resolveReactiveSource;
+  if (!resolveSource) return [];
+
+  const statements = new Set<object>();
+  const root = (output.handler as ASTWithSource).ast;
+  const start = output.handlerSpan.start.offset;
+  const offset = htmlSourceOffsets(state.template, start, output.handlerSpan.end.offset);
+  const quote = state.template[start - 1];
+  if (root instanceof Chain) {
+    for (const expression of root.expressions) statements.add(expression);
+  } else if (root) {
+    statements.add(root);
+  }
+
+  const edits: SxTemplateEdit[] = [];
   output.handler.visit(new class extends RecursiveAstVisitor {
     override visitBinary(expression: Binary, context: unknown): void {
+      const firstNestedEdit = edits.length;
+      super.visitBinary(expression, context);
       if (Binary.isAssignmentOperation(expression.operation)) {
         const parts: string[] = [];
         let target = expression.left;
+        let rootRead: PropertyRead | undefined;
         while (target instanceof PropertyRead) {
           parts.push(target.name);
+          rootRead = target;
           target = target.receiver;
         }
-        if (parts.length > 0 && (target instanceof ImplicitReceiver || target instanceof ThisReceiver)) {
-          const path = parts.reverse().join('.');
-          const source = resolveReactiveSource(path);
-          // A scope property setter forwards the write to its backing atom.
-          if (source && !isScopeBackingSource(source)) {
+        const path = rootRead && (target instanceof ThisReceiver ||
+          (target instanceof ImplicitReceiver && !state.isTemplateLocal?.(rootRead)))
+          ? parts.reverse().join('.')
+          : undefined;
+        const source = path ? resolveSource(path) : undefined;
+
+        if (path && source) {
+          // When the integration exposes writability metadata, reject
+          // assignments to read-only (derived) sources at build time. Scope
+          // members without metadata keep their property assignment because
+          // the scope setter forwards to the backing atom.
+          const writable = state.resolveReactiveWritable?.(path);
+          if (!writable && state.resolveReactiveWritable && !isScopeBackingSource(source)) {
             throw new Error(
-              `Cannot assign to Streamix source ${JSON.stringify(path)} in an Angular event expression. ` +
-              'Use a component method or call .set(...) instead.',
+              `Cannot assign to read-only Streamix source ${JSON.stringify(path)} in an Angular event expression. ` +
+              'Use a component method instead.',
             );
+          }
+          if (writable || !isScopeBackingSource(source)) {
+            const returnsValue = !statements.has(expression);
+            const atom = `${returnsValue ? 'this.' : ''}${writable?.source ?? path}`;
+            const rightStart = offset(expression.right.sourceSpan.start);
+            const rightEnd = offset(expression.right.sourceSpan.end);
+            let right = state.template.slice(rightStart, rightEnd);
+            for (const edit of edits.splice(firstNestedEdit).sort((left, right) => right.start - left.start)) {
+              right = right.slice(0, edit.start - rightStart) + edit.replacement + right.slice(edit.end - rightStart);
+            }
+            const argument = '\0';
+            const operator = expression.operation.slice(0, -1);
+            const logical = operator === '&&' || operator === '||' || operator === '??';
+            const value = !operator || logical
+              ? argument
+              : `(${atom}.value) ${operator} (${argument})`;
+            let replacement: string;
+            if (returnsValue) {
+              state.useTemplateWriter?.();
+              replacement = `this.${SX_TEMPLATE_WRITE_FIELD}(${atom}, ${value})`;
+            } else {
+              // Writable statements are emitted for the setup context; the
+              // template evaluates against the component instance directly.
+              replacement = writable ? writable.write(value).replace(/^ctx\./, '') : `${path}.set(${value})`;
+            }
+            if (logical) replacement = `(${atom}.value) ${operator} ${replacement}`;
+            if (quote === '"') replacement = replacement.replaceAll('"', '&quot;');
+            if (quote === "'") replacement = replacement.replaceAll("'", '&#39;');
+            edits.push({
+              start: offset(expression.sourceSpan.start),
+              end: offset(expression.sourceSpan.end),
+              replacement: replacement.replace(argument, () => right),
+            });
           }
         }
       }
-      super.visitBinary(expression, context);
     }
   }());
+  return edits;
+}
+
+/**
+ * Rewrites atom writes in event handlers to `.set(...)` before structural
+ * blocks are lowered. Compiler-owned `@if`/`@for` blocks compile event
+ * handlers themselves, so they must see the method-call form rather than an
+ * assignment statement.
+ */
+export function lowerTemplateEventWrites(
+  template: string,
+  options: ParseSxTemplateOptions = {},
+  useTemplateWriter?: () => void,
+): string {
+  const resolveReactiveSource = options.resolveReactiveSource ??
+    adaptDependencySourceResolver(options.isDependencySource);
+  if (!resolveReactiveSource) return template;
+
+  const parsed = parseTemplate(template, 'inline-template.html', {
+    preserveWhitespaces: options.preserveWhitespaces ?? false,
+  });
+  const edits: SxTemplateEdit[] = [];
+  const target = new R3TargetBinder(null).bind({ template: parsed.nodes });
+  const context: EventWriteContext = {
+    template,
+    resolveReactiveSource,
+    resolveReactiveWritable: options.resolveReactiveWritable,
+    isTemplateLocal: node => !!target.getExpressionTarget(node),
+    useTemplateWriter,
+  };
+  const visitOutputs = (inputs: readonly TmplAstBoundAttribute[], outputs: readonly TmplAstBoundEvent[]): void => {
+    // Two-way sugar is handled by the two-way pass, never as a raw assignment.
+    const inputSpans = new Set(inputs.map(input => spanKey(input.sourceSpan)));
+    for (const output of outputs) {
+      if (inputSpans.has(spanKey(output.sourceSpan))) continue;
+      edits.push(...eventWriteEdits(output, context));
+    }
+  };
+  // Structural blocks store their children in version-specific shapes
+  // (`IfBlock.branches`, `ForLoopBlock.item`, ...), so walk object values
+  // generically instead of enumerating Angular node classes.
+  const seen = new WeakSet<object>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const child of value) visit(child);
+      return;
+    }
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
+    if (value instanceof TmplAstElement || value instanceof TmplAstTemplate) {
+      visitOutputs(value.inputs, value.outputs);
+    }
+    for (const child of Object.values(value)) visit(child);
+  };
+  visit(parsed.nodes);
+
+  if (edits.length === 0) return template;
+  let rewritten = template;
+  for (const edit of edits.sort((left, right) => right.start - left.start)) {
+    rewritten = rewritten.slice(0, edit.start) + edit.replacement + rewritten.slice(edit.end);
+  }
+  return rewritten;
 }
 
 function angularFallbackForNativeBinding(
@@ -974,15 +1148,6 @@ const EXPRESSION_BINDING_KINDS: Partial<Record<SxBindingKind, SxBindingKind>> = 
  * `attr.*`, `style.*`, component elements — is refused: those must keep
  * Angular's sanitizer in the write path.
  */
-const TWO_WAY_NATIVE: Readonly<
-  Record<string, { event: string; value: string }>
-> = {
-  value: { event: 'input', value: 'event.target.value' },
-  checked: { event: 'change', value: 'event.target.checked' },
-  selectedIndex: { event: 'change', value: 'event.target.selectedIndex' },
-  valueAsNumber: { event: 'input', value: 'event.target.valueAsNumber' },
-};
-
 const TWO_WAY_REASON =
   'Two-way binding is only supported for a writable atom or scope member ' +
   'bound to a native `value`, `checked`, `selectedIndex`, or `valueAsNumber` ' +
@@ -1238,9 +1403,11 @@ function bindTextInterpolation(
   wrapId?: string,
   textChildIndex?: number,
 ): void {
+  if (state.hasLocalReads?.(child.value)) return;
   const analysis = analyzeInterpolation(child.value, state);
   if (!analysis) return;
   if (analysis.mode === 'unsupported') {
+    if (state.allowAngularReads) return;
     throw new Error(angularOwnedReadError(analysis.dependencies[0], MIXED_STATE_REASON));
   }
   const span = { start: child.sourceSpan.start.offset, end: child.sourceSpan.end.offset };

@@ -57,9 +57,11 @@ describe('framework nested alias boundaries', () => {
     });
   }
 
-  it('Angular rejects an unsupported root template alias of a source', () => {
-    expect(() => transformAngularComponentTemplate('@let alias = count; <p>{{ alias }}</p>', 'alias.html', {
+  it('Angular keeps a root template alias reactive through its source', () => {
+    const result = transformAngularComponentTemplate('@let alias = count; <p>{{ alias }}</p>', 'alias.html', {
       resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
-    })).toThrowError(/cannot bind "count"/);
+    });
+    expect(result.template).toBe('@let alias = this.__sxRead(0, this.count); <p>{{ alias }}</p>');
+    expect(result.angularSourceFields).toEqual(['count']);
   });
 });

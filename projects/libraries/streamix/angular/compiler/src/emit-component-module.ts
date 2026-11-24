@@ -1,4 +1,4 @@
-import { SX_SOURCE_REFERENCES_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
+import { SX_SOURCE_REFERENCES_FIELD, SX_TEMPLATE_READ_FIELD, SX_TEMPLATE_WRITE_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
 
 /**
  * Runtime primitives referenced by emitted setup functions. Generated setup is
@@ -49,6 +49,8 @@ export const SX_SETUP_RUNTIME_SYMBOLS = [
  */
 export interface SxLifecycleInitializerOptions {
   readonly sourceReferences?: readonly string[];
+  readonly angularSourceFields?: readonly string[];
+  readonly usesTemplateWriter?: boolean;
   /** Component-owned `scope(...)` class fields disposed with the component. */
   readonly ownedScopes?: readonly string[];
 }
@@ -62,13 +64,18 @@ export interface SxLifecycleInitializerOptions {
  */
 export function emitSourceReferenceInitializer(
   sourceReferences: readonly string[],
+  angularSourceFields: readonly string[] = [],
 ): string {
+  const fields = [...new Set([...sourceReferences, ...angularSourceFields])];
   return [
     `public readonly ${SX_SOURCE_REFERENCES_FIELD} = ɵinstallSxSourceReferences(`,
     `  this,`,
-    `  ${JSON.stringify(sourceReferences)},`,
+    `  ${JSON.stringify(fields)},`,
     `);`,
-    `public readonly ${SX_VIEW_SOURCE_FIELD} = ɵsxViewSource;`,
+    ...(sourceReferences.length > 0 ? [`public readonly ${SX_VIEW_SOURCE_FIELD} = ɵsxViewSource;`] : []),
+    ...(angularSourceFields.length > 0 ? [
+      `public readonly ${SX_TEMPLATE_READ_FIELD} = ɵinstallSxTemplateReader(this, this.${SX_SOURCE_REFERENCES_FIELD}, ${JSON.stringify(angularSourceFields)});`,
+    ] : []),
   ].join('\n');
 }
 
@@ -78,12 +85,17 @@ export function emitSourceReferenceInitializer(
  */
 export function emitComponentFieldInitializers(options: {
   readonly sourceReferences?: readonly string[];
+  readonly angularSourceFields?: readonly string[];
+  readonly usesTemplateWriter?: boolean;
 }): string {
   const sourceReferences = options.sourceReferences ?? [];
+  const angularSourceFields = options.angularSourceFields ?? [];
 
-  return sourceReferences.length > 0
-    ? emitSourceReferenceInitializer(sourceReferences)
-    : '';
+  return [
+    ...(sourceReferences.length > 0 || angularSourceFields.length > 0
+      ? [emitSourceReferenceInitializer(sourceReferences, angularSourceFields)] : []),
+    ...(options.usesTemplateWriter ? [`public readonly ${SX_TEMPLATE_WRITE_FIELD} = ɵsxWriteValue;`] : []),
+  ].join('\n');
 }
 
 export function emitLifecycleInitializer(
@@ -110,7 +122,13 @@ export function emitLifecycleInitializer(
 
   const optionLines: string[] = [];
   if (sourceReferences.length > 0) {
-    optionLines.push(`    sourceReferences: this.${SX_SOURCE_REFERENCES_FIELD},`);
+    const references = `this.${SX_SOURCE_REFERENCES_FIELD}`;
+    const hasAngularOnlyFields = options.angularSourceFields?.some(field => !sourceReferences.includes(field));
+    const direct = hasAngularOnlyFields ? `{ ${sourceReferences.map(field => {
+      const key = JSON.stringify(field);
+      return `[${key}]: ${references}[${key}]`;
+    }).join(', ')} }` : references;
+    optionLines.push(`    sourceReferences: ${direct},`);
   }
   if (ownedScopes.length > 0) {
     optionLines.push(

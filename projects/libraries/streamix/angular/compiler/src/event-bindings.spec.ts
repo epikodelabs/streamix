@@ -117,21 +117,75 @@ describe('compiled event bindings', () => {
     expect(result.template).toBe(input);
   });
 
-  it('checks writes later in an Angular-owned event without confusing comparisons with writes', () => {
+  it('lowers writes later in an Angular-owned event without confusing comparisons with writes', () => {
     const options = { resolveReactiveSource: (path: string) => path === 'count' ? 'count' : undefined };
     const comparison = '<app-item (saved)="count === 2; onSaved()"></app-item>';
     expect(transformAngularComponentTemplate(comparison, 'inline.html', options).template).toBe(comparison);
-    expect(() => transformAngularComponentTemplate(
+    expect(transformAngularComponentTemplate(
       '<app-item (saved)="before(); this.count += 1"></app-item>', 'inline.html', options,
-    )).toThrowError(/Cannot assign to Streamix source "count"/);
+    ).template).toBe('<app-item (saved)="before(); count.set((count.value) + (1))"></app-item>');
   });
 
-  it('refuses direct atom reassignment that would replace the source', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('lowers atom assignments inside structural blocks', () => {
+    const result = transformAngularComponentTemplate(
+      '@if (count > 0) { <button (click)="count = 1">One</button> }',
+      'inline.html',
+      { resolveReactiveSource: path => path === 'count' ? path : undefined },
+    );
+    expect(result.setup).toContain('.set(1)');
+  });
+
+  it('preserves HTML-escaped values while lowering atom assignments', () => {
+    const result = transformAngularComponentTemplate('<button (click)="count = &quot;Saved&quot;">Save</button>',
+      'inline.html', { resolveReactiveSource: path => path === 'count' ? 'count' : undefined });
+    expect(result.template).toContain('count.set(&quot;Saved&quot;)');
+  });
+
+  it('lowers scope-member writes through the scope accessor', () => {
+    const result = transformAngularComponentTemplate(
+      '<button (click)="model.count = 2">Add</button>', 'inline.html', {
+        resolveReactiveSource: path => path === 'model.count' ? "model.get('count')" : undefined,
+        resolveReactiveWritable: path => path === 'model.count' ? {
+          source: "model.get('count')",
+          write: value => `ctx.model.set('count', ${value})`,
+        } : undefined,
+      },
+    );
+    expect(result.setup).toContain("model.set('count', 2)");
+  });
+
+  it('lowers direct atom reassignment to a setter call', () => {
+    const result = transformAngularComponentTemplate(
       '<button (click)="count = 2">Add</button>', 'inline.html', {
         resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
       },
-    )).toThrowError(/Cannot assign to Streamix source/);
+    );
+    expect(result.setup).toContain('.set(2)');
+  });
+
+  it('rejects read-only atom assignments', () => {
+    expect(() => transformAngularComponentTemplate(
+      '<button (click)="count = 2">Add</button>', 'inline.html', {
+        resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
+        resolveReactiveWritable: () => undefined,
+      },
+    )).toThrowError(/read-only Streamix source "count"/);
+
+    expect(() => transformAngularComponentTemplate('<button (click)="run(count = 2)">Add</button>', 'inline.html', {
+      resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
+      resolveReactiveWritable: () => undefined,
+    })).toThrowError(/read-only Streamix source "count"/);
+  });
+
+  it('preserves the values of nested and chained writes', () => {
+    const result = transformAngularComponentTemplate(
+      '<button (click)="run(count = other = 2)">Add</button>', 'inline.html', {
+        resolveReactiveSource: path => ['count', 'other'].includes(path) ? path : undefined,
+      },
+    );
+    expect(result.template).toBe('<button (click)="run(this.__sxWrite(this.count, this.__sxWrite(this.other, 2)))">Add</button>');
+    expect(result.usesTemplateWriter).toBeTrue();
+    expect(result.bindingCount).toBe(0);
   });
 
 });

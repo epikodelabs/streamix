@@ -251,11 +251,13 @@ describe('Vue SFC compiler named formulas and writes', () => {
       const count = atom(2);
       const multiply = () => count * 2;
       const alias = multiply;
+      const capture = () => ({ count });
       async function load() { return 2; }
       function explicit() { return count.value; }
       function tracker(read) { return read(count); }
       function local() { const count = 5; return count * 2; }
       derived(alias);
+      derived(capture);
       derived(load);
       derived(explicit);
       derived(tracker);
@@ -276,11 +278,13 @@ describe('Vue SFC compiler named formulas and writes', () => {
         const alias = read;
         return derived(alias);
       }
+      multiply();
+      capture();
     </script><template><p>{{ count }}</p></template>`);
+    expect(result.code).toContain('const multiply = () => count.value * 2;');
     expect(result.diagnostics.map(item => item.message)).toEqual([
       jasmine.stringMatching(/named derived\(\) formula must read count.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
-      jasmine.stringMatching(/named derived\(\) formula must read localCount.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
     ]);
   });

@@ -84,11 +84,8 @@ export interface SxCompiledViewOptions {
  * Replacing a compiler-selected plain source field is delivered through the
  * source-reference bridge and synchronously rebuilds the Streamix setup.
  *
- * Template positions Angular still evaluates (nothing lowered, sanitizer
- * sinks, plain component state) are rendered by Angular through the SSR
- * fallbacks the compiler writes. Any reactive read in such a position is a
- * build error, so there is nothing to refresh. The runtime never resolves
- * `ChangeDetectorRef` and never writes an Angular signal.
+ * Angular-owned reactive reads use the separate template reader, which
+ * preserves Angular's rendering and sanitizer behavior.
  *
  * @internal
  */

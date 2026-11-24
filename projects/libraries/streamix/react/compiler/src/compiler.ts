@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, getLexicalChecker, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -8,6 +8,7 @@ import { createTokenSourceMap, findAssignmentTarget, getLexicalChecker, hoistedV
  */
 const SOURCE_API_MEMBERS = new Set([
   "value", "safeValue", "previous", "disposed", "dirty", "error",
+  "hasValue", "peek", "valueOr",
   "subscriberCount", "subscribe", "onError", "dispose",
   "next", "set", "fail", "recover", "clearError",
 ]);
@@ -2227,6 +2228,9 @@ export function transformReactJsx(
 
   // Nested components need an independent hook lifetime. The top-level class
   // adapter above provides that lifetime through its generated wrapper.
+  const localFormulas = findLocalFormulaCallbacks(sourceFile, unwrapCast, isDerivedCall, checker);
+  const visitedNamed = new Set<ts.Node>();
+  const namedFormulaReads = new Set<ts.Identifier>();
   const inspectSkipped = (node: ts.Node): void => {
     // Validate authored calls independently of adoption, including standalone
     // calls, nested formulas, and classes that need no JSX adapter.
@@ -2234,7 +2238,9 @@ export function transformReactJsx(
       const argument = unwrapCast(node.arguments[0]);
       const named = ts.isIdentifier(argument);
       const callback = named ? resolveNamedFormula(argument, unwrapCast, checker) : argument;
-      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback))) {
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback)) &&
+          !visitedNamed.has(callback)) {
+        if (named) visitedNamed.add(callback);
         if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           diagnostics.push(diagnostic(argument, "error",
             "derived() formulas must return synchronously. Use flow() for async work."));
@@ -2244,7 +2250,10 @@ export function transformReactJsx(
             const reference = unwrapCast(expression);
             if (!ts.isIdentifier(reference)) return false;
             if (moduleAtoms.has(reference.text) && !isShadowedName(reference.text, reference, sourceFile)) return true;
-            const declaration = lexical.getSymbolAtLocation(reference)?.valueDeclaration;
+            const symbol = ts.isShorthandPropertyAssignment(reference.parent)
+              ? lexical.getShorthandAssignmentValueSymbol(reference.parent)
+              : lexical.getSymbolAtLocation(reference);
+            const declaration = symbol?.valueDeclaration;
             const initializer = declaration && ts.isVariableDeclaration(declaration) &&
               declaration.initializer && unwrapCast(declaration.initializer);
             if (!initializer || !ts.isCallExpression(initializer)) return false;
@@ -2253,22 +2262,34 @@ export function transformReactJsx(
           };
           const tracked = new Set(callback.parameters.flatMap(parameter =>
             ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
-          const implicitRead = (child: ts.Node): ts.Identifier | undefined => {
-            if (ts.isTypeNode(child)) return undefined;
+          const shared = !localFormulas.has(callback);
+          let explicitRead: ts.Identifier | undefined;
+          const collectRead = (read: ts.Identifier): void => {
+            if (shared && !isArithmeticOperand(read)) explicitRead ??= read;
+            else namedFormulaReads.add(read);
+          };
+          const collectReads = (child: ts.Node): void => {
+            if (ts.isTypeNode(child) || isDerivedCall(child)) return;
             if (ts.isCallExpression(child)) {
               const callee = child.expression;
               const reader = ts.isPropertyAccessExpression(callee) && ["read", "use"].includes(callee.name.text)
                 ? callee.expression : callee;
               if (ts.isIdentifier(reader) && tracked.has(reader.text) &&
-                  !isShadowedName(reader.text, reader, callback.body!)) return undefined;
+                  !isShadowedName(reader.text, reader, callback.body!)) return;
             }
-            if (isSourceApiMemberAccess(child, isReactiveRead, hasValueMember)) return undefined;
-            if (ts.isIdentifier(child) && !isNamePosition(child) && isReactiveRead(child)) return child;
-            return ts.forEachChild(child, implicitRead);
+            if (isSourceApiMemberAccess(child, isReactiveRead, hasValueMember)) return;
+            if (ts.isShorthandPropertyAssignment(child) && isReactiveRead(child.name)) {
+              collectRead(child.name);
+              return;
+            }
+            if (ts.isIdentifier(child) && !isNamePosition(child) && isReactiveRead(child)) collectRead(child);
+            ts.forEachChild(child, collectReads);
           };
-          const read = implicitRead(callback.body);
-          if (read) diagnostics.push(diagnostic(read, "error",
-            `A named derived() formula must read ${read.text}.value explicitly or use the formula tracker.`));
+          collectReads(callback.body);
+          if (explicitRead) {
+            diagnostics.push(diagnostic(explicitRead, "error",
+              `A named derived() formula must read ${explicitRead.text}.value explicitly or use the formula tracker.`));
+          }
         }
       }
     }
@@ -2310,7 +2331,20 @@ export function transformReactJsx(
     ts.forEachChild(node, inspectSkipped);
   };
   inspectSkipped(sourceFile);
-  const transformed = ts.transform(sourceFile, [transformer]).transformed[0] as ts.SourceFile;
+  const lowerNamedFormulas: ts.TransformerFactory<ts.SourceFile> = context => {
+    const { factory } = context;
+    const visit: ts.Visitor = child => {
+      if (ts.isShorthandPropertyAssignment(child) && namedFormulaReads.has(child.name)) {
+        return factory.createPropertyAssignment(child.name, factory.createPropertyAccessExpression(child.name, "value"));
+      }
+      if (ts.isIdentifier(child) && namedFormulaReads.has(child)) {
+        return factory.createPropertyAccessExpression(child, "value");
+      }
+      return ts.visitEachChild(child, visit, context);
+    };
+    return file => ts.visitEachChild(file, visit, context);
+  };
+  const transformed = ts.transform(sourceFile, namedFormulaReads.size ? [transformer, lowerNamedFormulas] : [transformer]).transformed[0] as ts.SourceFile;
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   const printed = printer.printFile(transformed);
   const directive = printed.match(/^(\s*["']use client["'];?\s*\n)/);

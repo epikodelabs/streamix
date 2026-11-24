@@ -85,19 +85,31 @@ readonly price = atom(8);
 readonly total = derived(() => this.quantity * this.price);
 ```
 
+A named `derived()` callback can use the same arithmetic syntax.
+
+```ts
+const count = atom(2);
+const compute = () => count * 2;
+const doubled = derived(compute);
+```
+
+Multiplication uses the number stored in `count`. The compiler rewrites
+`count * 2` to `count.value * 2`, and `derived()` tracks that read.
+The same rewrite applies if other code also calls `compute()`. In a shared
+function, use an explicit `.value` read when the expression could use either
+the atom or its value, such as `{ count: count.value }`.
+
 ```html
 <output>{{ total }}</output>
 ```
 
-Do not assign to `status` in a template: that replaces the atom field. Update
-an atom in a component method with `set()` or `next()`.
+Assigning to a writable atom in an event handler updates the atom. With a
+writable `count` field and a component method `run`, the second button stores
+`2` in `count` and passes `2` to `run`.
 
 ```html
-<!-- Wrong: replaces the atom rather than writing its value. -->
 <button (click)="status = 'Saved'">Save</button>
-
-<!-- Correct: call the component method that writes the atom. -->
-<button (click)="save()">Save</button>
+<button (click)="run(count = 2)">Set count</button>
 ```
 
 ## 4. Group fields with a scope
@@ -151,10 +163,15 @@ style bindings; supported DOM events and two-way bindings; and compiler-owned
 }
 ```
 
-Every compiler-proven source is subscribed by a per-view binding table. It
-writes the initial value, coalesces later emissions into frames, and removes
-all listeners when Angular destroys the view. Replacing a source field tears
-down old bindings before installing new ones.
+A `track` expression can also read a component atom. Angular reevaluates the
+keys when that atom changes, even if the collection stays the same.
+
+For direct bindings, a per-view binding table writes the initial value and
+coalesces later emissions into frames. When a template uses Angular features
+such as pipes, `@let`, `@defer`, content projection, or sanitized bindings, Angular
+evaluates the binding and the compiler connects its atom reads to Angular
+change detection. Both paths release subscriptions when Angular destroys the
+component and follow replacement of a source field.
 
 ### Mixing atoms and plain values
 
@@ -170,8 +187,9 @@ The compiler subscribes to the atoms used by each binding. Plain values such as
 `label`, `multiplier`, and `unit` are sampled initially and again when an atom
 in that binding emits. Changing a plain value alone does not schedule a Streamix
 update. These text updates work in zoneless apps without a change-detection pass.
-Plain-only interpolations remain Angular-owned. Angular pipes and sanitizer-sensitive
-attribute sinks are outside this direct interpolation path.
+Plain-only interpolations remain Angular-owned. A binding that uses an Angular
+pipe or sanitizer follows Angular's normal rendering rules and updates when
+its atoms emit.
 
 The direct style writers accept trusted CSS values. They reject known
 resource-bearing properties (including vendor-prefixed aliases) and custom
@@ -194,40 +212,15 @@ table.bind(0, ctx.status, value => text.data = String(value));
 The setup is compiler output, not an API to hand-author. Angular's `DestroyRef`
 destroys it with the component; source replacement triggers a clean rebind.
 
-## Know the boundaries
+## Rejected at build time
 
-Streamix adopts static template topology. Keep a reactive binding before a
-non-reactive Angular structural region, move it into a compiler-owned Streamix
-block, or leave that region Angular-owned.
+Assume `count` is a writable atom and `total` is a derived atom.
 
-Untracked component fields, arbitrary calls, ambiguous assignments, pipes,
-URL/HTML/resource sinks, projection, and other dynamic regions are explicit
-boundaries. The compiler rejects reactive reads it cannot own instead of
-rendering stale values. Loop locals must be declared; a misspelling fails
-compilation rather than producing `undefined`.
-
-```html
-<!-- Wrong: typo is not a declared @for local. The build fails. -->
-@for (row of model.items; track row.id) { {{ typo.name }} }
-
-<!-- Correct: row is the declared local. -->
-@for (row of model.items; track row.id) { {{ row.name }} }
-```
-
-Do not add a manual subscription just to keep a compiled binding alive. The
-binding table owns subscriptions. Timers, services, projected content, and
-rejected regions remain application-owned and use normal Streamix APIs.
-
-### Supported and explicit cases
-
-| Use case | Use |
-| --- | --- |
-| Interpolation or safe native binding | Atom or scope field in the template |
-| Writable template field | Scope-field assignment or supported two-way binding |
-| Bare atom update | Component method calling `set()` / `next()` |
-| Keyed reactive list | Compiler-owned `@for` with declared locals |
-| Pipe, URL/HTML sink, projection, or untracked field | Angular-owned or explicit application code |
-| Service callback or timer | Normal Streamix API from TypeScript |
+| Rejected code | Why it fails | Supported form |
+| --- | --- | --- |
+| `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
+| `(click)="total = 2"` or `[(value)]="total"` | `total` gets its value from a formula. Both expressions attempt a write, and a derived atom has no setter. | Update a writable atom that `total` depends on. |
+| `<div [(innerHTML)]="count"></div>` | A native `div` has an `innerHTML` property but emits no `innerHTMLChange` event for Angular's write-back binding. | Use a one-way binding for the displayed content and a separate input event to update the atom. |
 
 ## SSR and editor support
 
@@ -239,12 +232,9 @@ There is no separate snapshot serialization API: compiled bindings render the
 source's current synchronous state.
 
 - An initialized atom renders its current value.
-- A pending or unavailable source renders empty text and omits boolean
-  attributes through the `ɵsxNoInitialValue` fallback; the sentinel itself
-  never reaches the markup.
-- A completed source serializes no stale value. If its last value remains
-  readable it renders normally; a disposed atom follows the errored-source
-  path below.
+- A pending or unavailable source renders empty text and omits boolean attributes.
+- A source that completed successfully renders its retained value, including
+  after disposal.
 - An errored source is reported through Angular's `ErrorHandler` and its
   template position renders empty; stale values are never serialized. Start
   async work before rendering when the first paint needs its result.
@@ -262,9 +252,9 @@ Install `@angular/language-service` and configure the Streamix editor plugin:
 ```
 
 Restart the TypeScript server after changing plugin settings. The editor helps
-with directly imported atom fields in backtick inline templates. Quoted or
-external templates and derived or flow fields need explicit `.value` reads.
-Follow build diagnostics for template ownership and write safety.
+with directly imported atom fields in backtick inline templates. Use explicit
+`.value` reads if the editor flags an atom read in another template form.
+Follow the build diagnostics for template ownership and write safety.
 
 ### Imperative bindings and trust
 
@@ -274,17 +264,17 @@ URL-bearing sinks (`innerHTML`, `outerHTML`, `srcdoc`, `href`, `src`,
 `srcset`, `formaction`, `action`) are refused unless `{ unsafe: true }` is
 passed. Only opt in for values that never contain attacker-controlled markup
 or URLs; prefer `bindText` or a safe property/attribute for everything else.
-Compiled templates reject these sinks at build time and leave that region
-Angular-owned.
+Compiled templates keep these sinks under Angular's sanitizer and subscribe
+their atom reads through Angular.
 
 ### Troubleshooting
 
 - A template is not adopted: confirm the Streamix builder is the active target
   and the template is inline or a literal `templateUrl` under `sourceRoot`.
-- A binding is rejected: move it into a supported static region, remove the
-  pipe/call/unsafe sink, or keep that region Angular-owned.
-- A list expression fails: declare and use the actual `@for` local name; do
-  not rely on an undeclared identifier becoming `undefined`.
+- For a rejected binding, check the [build-time rejection table](#rejected-at-build-time)
+  for the corresponding explicit form.
+- A list expression fails: check that each name refers to a declared template
+  local or a component member.
 - The editor accepts something the build rejects: restart TypeScript if needed,
   but treat the build compiler as authoritative for ownership and write safety.
 

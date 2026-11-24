@@ -10,4 +10,5 @@ export * from './binding-table';
 export * from './direct-binding';
 export * from './render-scheduler';
 export * from './angular-zone';
-export { ɵsxNoInitialValue, ɵsxViewSource } from './view-value';
+export { ɵsxNoInitialValue, ɵsxViewSource, ɵsxWriteValue } from './view-value';
+export { ɵinstallSxTemplateReader } from './template-reader';

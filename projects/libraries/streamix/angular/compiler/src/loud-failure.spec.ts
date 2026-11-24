@@ -3,12 +3,7 @@ import {
 } from './build-transform';
 import { stripAnyCasts } from './text-expression';
 
-/**
- * Every template position the compiler cannot take over must fail the build
- * when it reads a reactive source. A silent fallback there would render a
- * correct-looking value once and never update it.
- */
-describe('reactive reads the compiler cannot own', () => {
+describe('reactive reads that Angular evaluates', () => {
   const resolveReactiveSource = (path: string) => ({
     count: 'count',
     ready: 'ready',
@@ -65,12 +60,14 @@ describe('reactive reads the compiler cannot own', () => {
     );
   });
 
-  it('rejects a compound @if condition that reads untracked state', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('evaluates mixed @if conditions through Angular', () => {
+    const result = transformAngularComponentTemplate(
       '@if (count > threshold) { <p>a</p> }',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "count"/);
+    );
+    expect(result.structuralBlockCount).toBe(0);
+    expect(result.template).toContain('@if (this.__sxRead(0, this.count) > threshold)');
   });
 
   it('compiles atom reads in safe attribute interpolation', () => {
@@ -91,14 +88,12 @@ describe('reactive reads the compiler cannot own', () => {
   });
 
   it('keeps a block with attribute interpolation on the Angular path', () => {
-    // The body cannot compile, so the block stays Angular-owned — and the
-    // reactive read in its condition fails the build rather than rendering
-    // once and never updating.
-    expect(() => transformAngularComponentTemplate(
+    const result = transformAngularComponentTemplate(
       `@if (ready) { <span title="{{ plainTitle }}"></span> }`,
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "ready"/);
+    );
+    expect(result.template).toBe('@if (this.__sxRead(0, this.ready)) { <span title="{{ plainTitle }}"></span> }');
   });
 
   it('compiles attribute interpolation in a compiled block reactively', () => {
@@ -117,20 +112,22 @@ describe('reactive reads the compiler cannot own', () => {
     );
   });
 
-  it('rejects atom reads inside a @defer trigger and body', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('tracks atom reads inside a @defer trigger and body', () => {
+    const result = transformAngularComponentTemplate(
       '@defer (when count > 3) { <p>{{ count }}</p> }',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "count"/);
+    );
+    expect(result.template).toBe('@defer (when this.__sxRead(0, this.count) > 3) { <p>{{ this.__sxRead(0, this.count) }}</p> }');
   });
 
-  it('rejects atom reads in a root @let declaration', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('tracks atom reads in a root @let declaration', () => {
+    const result = transformAngularComponentTemplate(
       '@let total = count * 2; <p>{{ total }}</p>',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "count"/);
+    );
+    expect(result.template).toBe('@let total = this.__sxRead(0, this.count) * 2; <p>{{ total }}</p>');
   });
 
   for (const [kind, template, path] of [
@@ -142,9 +139,11 @@ describe('reactive reads the compiler cannot own', () => {
     ['@case condition', '@switch (plain) { @case (this.model.items?.value.length) { <p>yes</p> } }',
       'model.items.value.length'],
   ] as const) {
-    it(`rejects an explicit value read in ${kind}`, () => {
-      expect(() => transformAngularComponentTemplate(template, 'inline.html', { resolveReactiveSource }))
-        .toThrowError(new RegExp(`cannot bind "${path.replaceAll('.', '\\.')}"`));
+    it(`tracks an explicit value read in ${kind}`, () => {
+      const result = transformAngularComponentTemplate(template, 'inline.html', { resolveReactiveSource });
+      const field = path.split('.')[0];
+      expect(result.angularSourceFields).toEqual([field]);
+      expect(result.template).toContain(`this.__sxRead(0, this.${field}`);
     });
   }
 
@@ -158,9 +157,33 @@ describe('reactive reads the compiler cannot own', () => {
     const local = '@for (count of plainItems; track count.value) { <p>{{ count.value }}</p> }';
     expect(transformAngularComponentTemplate(local, 'inline.html', { resolveReactiveSource }).template)
       .toBe(local);
-    expect(() => transformAngularComponentTemplate(local.replace('{{ count', '{{ this.count'),
-      'inline.html', { resolveReactiveSource })).toThrowError(/cannot bind "count.value"/);
+    const explicit = transformAngularComponentTemplate(local.replace('{{ count', '{{ this.count'),
+      'inline.html', { resolveReactiveSource });
+    expect(explicit.template).toContain('track count.value');
+    expect(explicit.template).toContain('{{ this.__sxRead(0, this.count) }}');
   });
+
+  it('respects a root @let shadow and tracks explicit component reads', () => {
+    const result = transformAngularComponentTemplate(
+      '@let count = 4; <p>{{ count + this.count }}</p>',
+      'inline.html', { resolveReactiveSource },
+    );
+    expect(result.bindingCount).toBe(0);
+    expect(result.template).toBe('@let count = 4; <p>{{ count + this.__sxRead(0, this.count) }}</p>');
+  });
+
+  for (const prefix of ['', '@if (ready) { ']) {
+    it(`tracks atom reads in ${prefix ? 'nested' : 'root'} Angular track keys`, () => {
+      const loop = '@for (row of model.items; track row.id + count) { {{ row.name }} }';
+      const result = transformAngularComponentTemplate(
+        prefix ? `${prefix}${loop} }` : loop, 'inline.html', { resolveReactiveSource },
+      );
+      const collectionSlot = prefix ? 1 : 0;
+      expect(result.structuralBlockCount).toBe(0);
+      expect(result.template).toContain(`this.__sxRead.trackCollection(this.__sxRead(${collectionSlot}, this.model.get('items')))`);
+      expect(result.template).toContain(`track row.id + this.__sxRead(${collectionSlot + 1}, this.count)`);
+    });
+  }
 
   it('keeps an unresolved @if on the Angular path', () => {
     const template = '@if (isReady) { <p>a</p> }';
@@ -294,12 +317,13 @@ describe('the $any() cast', () => {
     expect(result.template).toBe(template);
   });
 
-  it('still rejects a cast that hides a pipe', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('keeps casts and pipes on the Angular path while tracking the atom', () => {
+    const result = transformAngularComponentTemplate(
       '<span>{{ $any(count) | uppercase }}</span>',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "count"/);
+    );
+    expect(result.template).toBe('<span>{{ $any(this.__sxRead(0, this.count)) | uppercase }}</span>');
   });
 
   it('leaves an unclosed cast unchanged rather than truncating it', () => {

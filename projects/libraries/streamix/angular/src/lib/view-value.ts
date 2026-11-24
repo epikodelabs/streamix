@@ -3,6 +3,12 @@ import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange, type Dependenc
 /** @internal Sentinel identity retained for previously compiled components. */
 export const ɵsxNoInitialValue = NO_INITIAL_VALUE;
 
+/** @internal Writes an atom and returns the expression's assigned value. */
+export function ɵsxWriteValue<T, const V extends NoInfer<T>>(source: { set(value: T): void }, value: V): V {
+  source.set(value);
+  return value;
+}
+
 /** Pending framework values are undefined; the core sentinel is never view data. */
 export function viewValue<T>(value: T): T {
   return value === NO_INITIAL_VALUE ? undefined as T : value;
