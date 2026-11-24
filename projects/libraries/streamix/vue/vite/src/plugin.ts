@@ -148,9 +148,18 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
         return null;
       }
 
-      // Attribute order is intentionally unconstrained: both `<script setup
-      // lang="ts">` and `<script lang="ts" setup>` are standard SFCs.
-      const result = /<script\b[^>]*\bsetup\b[^>]*>/i.test(source) && /<template\b/i.test(source)
+      // Detect `<script setup>` through the SFC parser: a `>` inside an
+      // earlier attribute value (`generic="T extends Array<string>"`) makes a
+      // raw-tag regex miss the block and silently skip compilation.
+      let hasSetupAndTemplate = false;
+      try {
+        const { descriptor } = parseSfc(source, { filename: fileName });
+        hasSetupAndTemplate = !!descriptor.scriptSetup && !!descriptor.template;
+      } catch {
+        // A malformed SFC is surfaced by Vue's own compiler plugin.
+        hasSetupAndTemplate = false;
+      }
+      const result = hasSetupAndTemplate
         ? transformVueSfc(source, fileName)
         : undefined;
 
