@@ -21,7 +21,7 @@ import {
   type RendererScheduler,
   type ScheduledBinding,
 } from './render-scheduler';
-import { combineSubscriptions, readSourceState, subscribeSourceError, viewValue } from './view-value';
+import { combineSubscriptions, lastSourceValue, readSourceState, subscribeSourceError, viewValue } from './view-value';
 import { ɵsxCurrentRenderErrorSink } from './error-delivery';
 
 /**
@@ -108,10 +108,15 @@ function bindDirect<T>(
   const errorSink = ɵsxCurrentRenderErrorSink();
 
   // Delivery contract (React/Vue parity): a failed source delivers at setup;
-  // pending and completed sources bind undefined.
+  // pending sources bind undefined; a completed source keeps its final
+  // emission.
   const state = readSourceState(source);
   if (state.status === "failed") throw state.error;
-  let pending = (state.status === "value" ? viewValue(state.value) : undefined) as T;
+  let pending = (state.status === "value"
+    ? viewValue(state.value)
+    : state.status === "completed"
+      ? lastSourceValue(source)
+      : undefined) as T;
   let rendered = pending;
   /** Stored failure delivered by the next flush; cleared by a good emission. */
   let failure: { error: unknown } | undefined;
