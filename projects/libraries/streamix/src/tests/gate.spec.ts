@@ -14,6 +14,32 @@ describe('gate', () => {
     expect(closeControl).toHaveBeenCalledTimes(1);
   });
 
+  it('awaits upstream cleanup when the consumer cancels', async () => {
+    let sourceClosed = false;
+    let controlClosed = false;
+    const pause = <T>(close: () => void) => async (): Promise<IteratorResult<T>> => {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      close();
+      return { done: true, value: undefined as T };
+    };
+    const output = gate<number>({
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<boolean>>(() => {}),
+        return: pause<boolean>(() => { controlClosed = true; }),
+      }),
+    }).apply({
+      next: () => new Promise<IteratorResult<number>>(() => {}),
+      return: pause<number>(() => { sourceClosed = true; }),
+    });
+    try {
+      await output.return!();
+      expect(sourceClosed).toBeTrue();
+      expect(controlClosed).toBeTrue();
+    } finally {
+      (output as { dispose?: () => void }).dispose?.();
+    }
+  });
+
   it('fails the output and closes the source when the initial pull throws synchronously', async () => {
     const failure = new Error('initial pull failed');
     const close = jasmine.createSpy('return').and.resolveTo({ done: true, value: undefined });
