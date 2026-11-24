@@ -38,7 +38,7 @@ describe('flattening emission lifetimes', () => {
   for (const [name, factory] of [
     ['concatMap', concatMap], ['exhaustMap', exhaustMap], ['switchMap', switchMap], ['mergeMap', mergeMap],
   ] as const) {
-    it(name + ' owns a late child even when the projector calls return synchronously', async () => {
+    it(name + ' cancels reentrantly and closes a late child without waiting for it', async () => {
       const outer = deferred<IteratorResult<number>>();
       const projected = deferred<AsyncIterable<number>>();
       const entered = deferred<void>();
@@ -62,12 +62,12 @@ describe('flattening emission lifetimes', () => {
       await entered.promise;
       try {
         await tick();
-        expect(cancelled).toBeFalse();
+        expect(cancelled).toBeTrue();
         projected.resolve({ [Symbol.asyncIterator]: () => ({ next, return: release }) });
-        await Promise.race([childClosing.promise, closing]);
+        await childClosing.promise;
         expect(release).toHaveBeenCalledTimes(1);
         expect(next).not.toHaveBeenCalled();
-        expect(cancelled).toBeFalse();
+        expect(cancelled).toBeTrue();
       } finally {
         childReleased.resolve();
       }
@@ -101,7 +101,7 @@ describe('flattening emission lifetimes', () => {
     let closing!: Promise<unknown>;
     const iterator = concatMap<number, number>(() => {
       closing = iterator.return!();
-      return Promise.resolve({ [Symbol.iterator]: () => ({ next, return: close }) });
+      return { [Symbol.iterator]: () => ({ next, return: close }) };
     }).apply(from([1])[Symbol.asyncIterator]());
     expect(await iterator.next()).toEqual(DONE);
     await closing;
@@ -164,7 +164,8 @@ describe('flattening emission lifetimes', () => {
     ['switchMap', (projection: () => Promise<AsyncIterable<number>>) => switchMap<number, number>(projection).apply(from([1])[Symbol.asyncIterator]())],
     ['mergeMap', (projection: () => Promise<AsyncIterable<number>>) => mergeMap<number, number>(projection).apply(from([1])[Symbol.asyncIterator]())],
   ] as const) {
-    it(name + ' awaits the late child exactly once without pulling it', async () => {
+    it(name + ' closes the late child exactly once without pulling it', async () => {
+      const waitsForChild = name === 'from';
       const started = deferred<void>();
       const pending = deferred<AsyncIterable<number>>();
       const childClosed = deferred<void>();
@@ -187,13 +188,13 @@ describe('flattening emission lifetimes', () => {
       const repeated = iterator.return!().then(() => { repeatedFinished = true; });
       try {
         await tick();
-        expect(finished).toBeFalse();
-        expect(repeatedFinished).toBeFalse();
+        expect(finished).toBe(!waitsForChild);
+        expect(repeatedFinished).toBe(!waitsForChild);
         pending.resolve({ [Symbol.asyncIterator]: () => ({ next: read, return: close }) });
-        await Promise.race([childClosed.promise, closing]);
+        await childClosed.promise;
         expect(close).toHaveBeenCalledTimes(1);
         expect(read).not.toHaveBeenCalled();
-        expect(finished).toBeFalse();
+        expect(finished).toBe(!waitsForChild);
       } finally {
         releaseChild.resolve();
       }

@@ -15,6 +15,60 @@ const builders = {
   angular: { single: regenerateAngularFile, batch: regenerateAngularFiles, watch: angularWatch },
 };
 
+describe('watch batch publication parity', () => {
+  for (const [name, builder] of Object.entries(builders)) {
+    it(`preserves all published files when a later ${name} file fails compilation`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'sx-failed-refresh-'));
+      const sourceRoot = 'projects/apps/demo/src';
+      const source = join(root, sourceRoot);
+      const output = join(root, '.angular/.streamix/demo/src');
+      const fixture = {
+        react: {
+          file: 'Second.tsx',
+          valid: 'export const value = 1;',
+          invalid: "import { atom } from '@epikodelabs/streamix'; const count = atom(0); export function View() { return <button onClick={() => count = 1}>{count}</button>; }",
+        },
+        vue: {
+          file: 'Second.vue',
+          valid: '<template><p>ok</p></template>',
+          invalid: '<script setup>import { scope } from "@epikodelabs/streamix"; const state = scope({ name: "" });</script><template><input type="checkbox" v-model="state.name"/></template>',
+        },
+        angular: {
+          file: 'second.ts',
+          valid: 'export const value = 1;',
+          invalid: [
+            'import { Component } from "@angular/core"; import { atom } from "@epikodelabs/streamix";',
+            '@Component({ template: "<p>1</p>" }) export class One { count = atom(1); }',
+            '@Component({ template: "<p>2</p>" }) export class Two { count = atom(2); }',
+          ].join('\n'),
+        },
+      }[name]!;
+      const files = ['first.ts', fixture.file];
+      const snapshot = () => Promise.all(files.map(file => readFile(join(output, file), 'utf8')));
+      try {
+        await mkdir(source, { recursive: true });
+        const compilerOptions = { target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler',
+          jsx: 'preserve', experimentalDecorators: true, noLib: true };
+        await writeFile(join(root, 'tsconfig.json'), JSON.stringify({ compilerOptions, include: [sourceRoot + '/**/*'] }));
+        await writeFile(join(source, '../tsconfig.app.json'), JSON.stringify({ compilerOptions, include: ['src/**/*'] }));
+        await writeFile(join(source, files[0]), 'export const version = 1;');
+        await writeFile(join(source, fixture.file), fixture.valid);
+        await builder.batch(root, sourceRoot, files);
+        const previous = await snapshot();
+
+        await writeFile(join(source, files[0]), 'export const version = 2;');
+        await writeFile(join(source, fixture.file), fixture.invalid);
+        await expectAsync(builder.batch(root, sourceRoot, files)).toBeRejectedWithError(new RegExp(fixture.file));
+        expect(await snapshot()).toEqual(previous);
+
+        await writeFile(join(source, fixture.file), fixture.valid);
+        await builder.batch(root, sourceRoot, files);
+        expect((await snapshot())[0]).toContain('version = 2');
+      } finally { await rm(root, { recursive: true, force: true }); }
+    });
+  }
+});
+
 for (const [name, builder] of Object.entries(builders)) {
   for (const introspection of [false, true]) {
     describe(`${name} batched library refresh (introspection ${introspection})`, () => {

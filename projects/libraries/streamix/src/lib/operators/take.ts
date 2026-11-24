@@ -11,11 +11,14 @@ import { createOperator, DONE, NEXT, type Operator } from "../atoms";
  * useful for managing finite segments of large or infinite streams.
  *
  * @template T The type of the values in the source and output streams.
- * @param count The maximum number of values to take from the beginning of the stream.
+ * @param count The maximum number of values to take. Non-positive integers take no values. Infinity applies no limit.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.
  */
-export const take = <T = any>(count: number) =>
-  createOperator<T, T>("take", function (this: Operator, source) {
+export const take = <T = any>(count: number) => {
+  if (count !== Infinity && !Number.isInteger(count) && count !== -Infinity) {
+    throw new RangeError('take count must be an integer or Infinity');
+  }
+  return createOperator<T, T>("take", function (this: Operator, source) {
     let emitted = 0;
     let done = false;
 
@@ -55,3 +58,4 @@ export const take = <T = any>(count: number) =>
       }
     };
   });
+};

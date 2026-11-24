@@ -1,6 +1,21 @@
 import { createLock } from "@epikodelabs/streamix";
 
 describe("createLock", () => {
+  it('ignores repeated releases after granting the next holder', async () => {
+    const lock = createLock();
+    const first = await lock();
+    const next = lock();
+    first();
+    const second = await next;
+    let granted = false;
+    const third = lock().then(release => { granted = true; release(); });
+    first();
+    await Promise.resolve();
+    expect(granted).toBeFalse();
+    second();
+    await third;
+  });
+
   it("allows only one holder at a time", async () => {
     const lock = createLock();
     const release1 = await lock();

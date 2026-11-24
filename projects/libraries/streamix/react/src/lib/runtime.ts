@@ -278,6 +278,7 @@ export function useStreamixLocal<T>(factory: () => T): T {
     registration.current = null;
   });
 
+  const renderedInstance = ref.current;
   useEffect(() => {
     if (lifetime) {
       lifetime.retain(ref.current);
@@ -307,9 +308,9 @@ export function useStreamixLocal<T>(factory: () => T): T {
         if (isDisposable(instance)) void settleSubscriptionTeardown(() => instance.dispose());
       });
     };
-  }, [lifetime]);
+  }, [lifetime, renderedInstance]);
 
-  return ref.current;
+  return renderedInstance;
 }
 
 /** @internal Concurrent-safe shared subscription used by compiler JSX reads.
@@ -788,6 +789,9 @@ function assertSnapshotValue(value: unknown, path: string, ancestors: Set<object
   const prototype = Object.getPrototypeOf(value);
   if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
     throw new Error(`Readable snapshot is not serializable: ${path} is not a plain object or array`);
+  }
+  if (Object.getOwnPropertySymbols(value).some(key => Object.prototype.propertyIsEnumerable.call(value, key))) {
+    throw new Error(`Atom snapshot is not serializable: ${path} contains an enumerable symbol key`);
   }
   ancestors.add(value);
   if (Array.isArray(value)) {

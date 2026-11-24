@@ -1,4 +1,4 @@
-import type { MaybePromise } from '../atoms/operator';
+import { DONE, isPromiseLike, type MaybePromise } from '../atoms/operator';
 import type { PipeInput } from '../atoms/pipe';
 import type { ɵDisposalQueue } from '../utils/disposal';
 import { isAsyncIterable, isIterable } from '../utils/helpers';
@@ -13,11 +13,59 @@ export function prepareProjection<T>(
   disposal.track(preparation.promise);
   try {
     const projected = project();
-    preparation.resolve(publish(projected) ? undefined : closeUnpublishedProjection(projected));
+    if (!publish(projected)) {
+      if (isPromiseLike(projected)) void closeUnpublishedProjection(projected);
+      else {
+        preparation.resolve(closeUnpublishedProjection(projected));
+        return;
+      }
+    }
+    preparation.resolve();
   } catch (error) {
     preparation.resolve();
     throw error;
   }
+}
+
+/**
+ * An unresolved projection has no acquired iterator to await on cancellation.
+ * If it later produces an iterable, close it without pulling from it.
+ */
+export function projectedIterator<T>(
+  projected: MaybePromise<PipeInput<T>>,
+  open: (value: MaybePromise<PipeInput<T>>) => AsyncIterator<T>,
+): AsyncIterator<T> {
+  if (!isPromiseLike(projected)) return open(projected);
+
+  const ready = Promise.resolve(projected);
+  const iterator = open(ready);
+  // The projection can reject before the first pull starts.
+  void ready.catch(() => {});
+  const cancelled = Promise.withResolvers<void>();
+  let started = false;
+  let closing: Promise<unknown> | undefined;
+
+  return {
+    async next() {
+      if (!started && !closing) await Promise.race([ready, cancelled.promise]);
+      if (closing) return DONE;
+      started = true;
+      return iterator.next();
+    },
+    async return(value?: unknown) {
+      if (!closing) {
+        cancelled.resolve();
+        if (started) {
+          closing = Promise.resolve().then(() => iterator.return?.());
+        } else {
+          closing = Promise.resolve();
+          void closeUnpublishedProjection(ready);
+        }
+      }
+      await closing;
+      return { done: true, value };
+    },
+  };
 }
 
 async function closeUnpublishedProjection<T>(projected: MaybePromise<PipeInput<T>>): Promise<void> {

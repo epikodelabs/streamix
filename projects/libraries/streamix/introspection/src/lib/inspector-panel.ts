@@ -115,10 +115,13 @@ function spanOf(className: string, text: string): HTMLSpanElement {
   return span;
 }
 
+let unmountDefault: (() => void) | undefined;
+
 /** Shared imperative panel; renders outside framework change detection. */
 export function mountStreamixInspector(host?: HTMLElement): () => void {
   if (typeof window === 'undefined' || !window.__streamix || !document.body) return () => {};
   if (!host && document.querySelector('[data-streamix-inspector]')) return () => {};
+  if (host) unmountDefault?.();
   ensurePanelStyle();
   const panel = document.createElement('aside');
   panel.className = 'sx-panel';
@@ -389,11 +392,17 @@ export function mountStreamixInspector(host?: HTMLElement): () => void {
   filter.oninput = schedule; kind.onchange = schedule; related.onchange = schedule; operatorEvents.onchange = schedule; lifecycleEvents.onchange = schedule;
   const stop = streamixInspector.observe(event => { appendTrace(event); markLive(); schedule(); });
   render();
-  return () => {
+  let mounted = true;
+  const unmount = () => {
+    if (!mounted) return;
+    mounted = false;
+    if (unmountDefault === unmount) unmountDefault = undefined;
     stop();
     clearPendingReveal();
     if (frame !== undefined) cancelAnimationFrame(frame);
     if (liveTimer !== undefined) clearTimeout(liveTimer);
     panel.remove();
   };
+  if (!host) unmountDefault = unmount;
+  return unmount;
 }

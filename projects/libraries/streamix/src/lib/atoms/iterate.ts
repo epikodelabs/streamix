@@ -65,7 +65,7 @@ export function iterate<T>(
   let stopCompletion: (() => void) | undefined;
   let stopDisposal: (() => void) | undefined;
   const sourceEnded = () => done || finished || atom.disposed || completion?.completed === true;
-  const buffer: T[] = [];
+  const buffer: IteratorYieldResult<T>[] = [];
   let pendingHead: PendingPull<T> | undefined;
   let pendingTail: PendingPull<T> | undefined;
   let terminalError: Error | undefined;
@@ -99,9 +99,9 @@ export function iterate<T>(
         if (!pendingHead) pendingTail = undefined;
         pull.resolve(NEXT(value));
       } else if (conflate && buffer.length > 0) {
-        buffer[0] = value;
+        buffer[0] = NEXT(value);
       } else {
-        buffer.push(value);
+        buffer.push(NEXT(value));
       }
       // Initial replay happens inside subscribe(), before error and disposal
       // handlers are installed. Let the initiating read receive that replay;
@@ -180,7 +180,7 @@ export function iterate<T>(
 
     // Values already accepted from the source precede a terminal error.
     if (buffer.length > 0) {
-      return { status: "available", result: NEXT(buffer.shift()!) };
+      return { status: "available", result: buffer.shift()! };
     }
     if (terminalError) {
       const error = terminalError;
@@ -231,6 +231,8 @@ export function iterate<T>(
     hasBufferedEvents(): boolean {
       return !done && (buffer.length > 0 || terminalError !== undefined || (!initialized && atom.error !== undefined));
     },
+
+    snapshotBufferedValues: () => new WeakSet(buffer),
 
     isTerminal(): boolean {
       return sourceEnded();

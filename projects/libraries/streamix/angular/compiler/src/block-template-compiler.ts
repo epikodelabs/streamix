@@ -285,6 +285,7 @@ function compileNestedBody(
   children: readonly TmplAstNode[],
   parent: EmitState,
   additionalLocals: readonly string[] = [],
+  shadowingLocals = additionalLocals,
 ): SxCompiledBlockBody {
   const state = createEmitState(parent.template, {
     documentExpression: parent.document,
@@ -293,8 +294,8 @@ function compileNestedBody(
     localNames: parent.localNames || additionalLocals.length > 0
       ? [...(parent.localNames ?? []), ...additionalLocals]
       : undefined,
-    sourceShadowingNames: parent.sourceShadowingNames || additionalLocals.length > 0
-      ? [...(parent.sourceShadowingNames ?? []), ...additionalLocals]
+    sourceShadowingNames: parent.sourceShadowingNames || shadowingLocals.length > 0
+      ? [...(parent.sourceShadowingNames ?? []), ...shadowingLocals]
       : undefined,
   });
 
@@ -671,11 +672,12 @@ function emitNestedCollection(
     ? trackByText(block.trackBy, state.template, item, state.localNames)
     : item;
 
-  const body = compileNestedBody(block.children, state, [
-    item, 'index', 'count', 'first', 'last', 'even', 'odd',
-    '$index', '$count', '$first', '$last', '$even', '$odd',
-    ...block.contextVariables.map(alias => alias.name),
-  ]);
+  const authoredLocals = [item, '$index', '$count', '$first', '$last', '$even', '$odd',
+    ...block.contextVariables.map(alias => alias.name)];
+  const body = compileNestedBody(block.children, state,
+    [...authoredLocals, 'index', 'count', 'first', 'last', 'even', 'odd'],
+    authoredLocals,
+  );
   const empty = block.empty
     ? compileNestedBody(block.empty.children, state)
     : undefined;

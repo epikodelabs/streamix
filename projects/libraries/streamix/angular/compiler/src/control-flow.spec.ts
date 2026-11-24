@@ -30,6 +30,18 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('ɵsxTextNode');
   });
 
+  it('keeps component sources and authored aliases distinct inside a nested @for', () => {
+    const result = transformAngularComponentTemplate(
+      '@for (item of items; track item) { @for (child of more; track child; let rowCount = $count) { <p>{{ count.value }} / {{ rowCount }}</p> } }',
+      'inline.html',
+      { resolveReactiveSource },
+    );
+
+    expect(result.setup).toContain('ctx.count');
+    expect(result.setup).not.toContain('ɵsxReadLocal(currentContext, "count.value")');
+    expect(result.setup).toContain('rowCount');
+  });
+
   it('lowers a pure @if/@else block to a direct-DOM conditional block', () => {
     const result = transformAngularComponentTemplate(
       `@if (model.ready) { <p class="msg">{{ model.message }}</p> } @else { <p>waiting</p> }`,
@@ -233,6 +245,14 @@ describe('standard Angular atom templates', () => {
       'inline.html', { resolveReactiveSource },
     );
     expect(result.setup).toContain('ctx.key({ type: typeof item, label: `x${currentContext.batch.id}` })');
+  });
+
+  it('preserves nested template literals in a loop-local condition', () => {
+    const result = transformAngularComponentTemplate(
+      '@for (item of items; track item.id) { @if (`outer ${`inner literalWords ${item.name}`}` === item.label) { <p>yes</p> } }',
+      'inline.html', { resolveReactiveSource },
+    );
+    expect(result.setup).toContain('`outer ${`inner literalWords ${ɵsxReadLocal(currentContext, "item.name")}`}`');
   });
 
   it('gives bare loop item reads and event arguments priority over component sources', () => {
@@ -491,7 +511,7 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.template).toContain(
-      '[attr.aria-label]="($any(count.value) !== __sxNoInitialValue && $any(total.value) !== __sxNoInitialValue) ? (count.value + total.value) : undefined"',
+      '[attr.aria-label]="($any(count.value) !== __sxNoInitialValue &amp;&amp; $any(total.value) !== __sxNoInitialValue) ? (count.value + total.value) : undefined"',
     );
     expect(result.setup).toContain('ɵsxAttributeExpression');
   });

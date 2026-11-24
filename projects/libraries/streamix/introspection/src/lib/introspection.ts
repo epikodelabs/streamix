@@ -1,5 +1,6 @@
 import {
   __streamixRuntime as internalRuntime,
+  __StreamixWeakKeyMap,
   installStreamixIntrospection,
   setRuntimeInstrumentationEnabled,
   streamixDevtoolsEnabled,
@@ -111,7 +112,7 @@ function traceSnapshot(): readonly StreamixInspectionEvent[] {
 // until the next inspector read, when the node's shape is final. Compiler
 // metadata registered in the meantime wins; the pending node is then skipped
 // because identities already holds it.
-const pendingDiscovery = new Set<WeakRef<object>>();
+const pendingDiscovery = new __StreamixWeakKeyMap<true>();
 const object = (value: unknown): value is object => value !== null && (typeof value === 'object' || typeof value === 'function');
 
 /** Bounded, getter-free previews. Inspecting an object must not execute user
@@ -289,7 +290,8 @@ export function enableStreamixIntrospection(): void {
   // One subscription over the single runtime bus: graph lifecycle, execution
   // lifecycle, and devtools traces all arrive here in order.
   internalRuntime.events.observe(event => {
-    if (event.kind === 'register') pendingDiscovery.add(new WeakRef(event.node));
+    if (event.kind === 'register') pendingDiscovery.set(event.node, true);
+    if (event.kind === 'dispose') pendingDiscovery.delete(event.node);
     if (event.kind === 'flow') discoverFlow(event.node);
     const entry = identities.get(event.node);
     if (!entry) {
@@ -464,12 +466,9 @@ function discoverExistingNodes(): void {
 /** Classify nodes whose registration arrived before construction finished. */
 function flushPendingDiscovery(): void {
   if (pendingDiscovery.size === 0) return;
-  const pending = [...pendingDiscovery];
-  pendingDiscovery.clear();
-  for (const ref of pending) {
-    const node = ref.deref();
-    if (node) discoverRuntimeNode(node);
-  }
+  const pending = [...pendingDiscovery.keys()];
+  for (const node of pending) pendingDiscovery.delete(node);
+  for (const node of pending) discoverRuntimeNode(node);
 }
 
 /** Compiler helper: returns the exact input, preserving overloads and lazy semantics. */

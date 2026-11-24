@@ -4,7 +4,7 @@ import type { PipeInput } from "../atoms/pipe";
 import { from } from "../factories";
 import { normalizeError } from "../atoms";
 import { SerialInnerExecution } from "../runtime/serial-inner-execution";
-import { prepareProjection } from "../runtime/projected-inner";
+import { prepareProjection, projectedIterator } from "../runtime/projected-inner";
 import { asStreamixSource } from "../utils/source-protocol";
 
 /**
@@ -91,7 +91,7 @@ export const exhaustMap = <T = any, R = any>(
             try {
               prepareProjection(inner.disposal, () => project(result.value, outerIndex++), projected => {
                 if (inner.stopped) return false;
-                inner.attach(from<R>(projected)[Symbol.asyncIterator]());
+                inner.attach(projectedIterator(projected, value => from<R>(value)[Symbol.asyncIterator]()));
                 return true;
               });
             } catch (err) {

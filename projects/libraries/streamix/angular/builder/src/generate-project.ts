@@ -837,15 +837,25 @@ export async function regenerateAngularFiles(workspaceRoot: string, sourceRoot: 
   }
   let program: Promise<ts.Program> | undefined;
   const semanticProgram = (create: () => Promise<ts.Program>): Promise<ts.Program> => program ??= create();
-  for (const path of changedPaths) await regenerateAngularFileInternal(workspaceRoot, sourceRoot, path, introspection, semanticProgram, overlays);
+  const changes: Array<() => Promise<void>> = [];
+  for (const path of changedPaths) {
+    const change = await prepareAngularFileChange(workspaceRoot, sourceRoot, path, introspection, semanticProgram, overlays);
+    if (change === 'regenerate') {
+      await generateProject({ workspaceRoot, sourceRoot: validatedRoot, introspection });
+      return;
+    }
+    if (change) changes.push(change);
+  }
+  // A compiler diagnostic must leave every previously published file intact.
+  for (const publish of changes) await publish();
 }
 
 export async function regenerateAngularFile(workspaceRoot: string, sourceRoot: string, changedPath: string, introspection = false): Promise<void> {
   await regenerateAngularFiles(workspaceRoot, sourceRoot, [changedPath], introspection);
 }
 
-/** Synchronize an authored source change into the delegated virtual project. */
-async function regenerateAngularFileInternal(workspaceRoot: string, sourceRoot: string, changedPath: string, introspection: boolean, semanticProgram: (create: () => Promise<ts.Program>) => Promise<ts.Program>, overlays: Map<string, string>): Promise<void> {
+/** Prepare one authored source change for the delegated virtual project. */
+async function prepareAngularFileChange(workspaceRoot: string, sourceRoot: string, changedPath: string, introspection: boolean, semanticProgram: (create: () => Promise<ts.Program>) => Promise<ts.Program>, overlays: Map<string, string>): Promise<(() => Promise<void>) | 'regenerate' | undefined> {
   const validatedRoot = resolveSourceRoot({ sourceRoot });
   const sourceDirectory = resolve(workspaceRoot, validatedRoot);
   const outputDirectory = resolve(workspaceRoot, virtualRootOf(validatedRoot));
@@ -862,21 +872,22 @@ async function regenerateAngularFileInternal(workspaceRoot: string, sourceRoot: 
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EISDIR') return;
     if (code !== 'ENOENT') throw error;
-    await rm(destination, { force: true, recursive: true });
-    await rm(`${destination}.map`, { force: true });
-    return;
+    return async () => {
+      await rm(destination, { force: true, recursive: true });
+      await rm(`${destination}.map`, { force: true });
+    };
   }
   if (normalized.endsWith('.html')) {
     // A template edit can affect every component that references it through
     // templateUrl; the cheap safe route is a full staged regeneration.
-    await generateProject({ sourceRoot: validatedRoot, workspaceRoot, introspection });
-    return;
+    return 'regenerate';
   }
   if (!/\.[jt]sx?$/i.test(normalized) || /\.(?:d|spec|test)\.[jt]sx?$/i.test(normalized)) {
     // Assets and spec files are mirrored verbatim, like the staged copy.
-    await mkdir(dirname(destination), { recursive: true });
-    await writeIfChanged(destination, content);
-    return;
+    return async () => {
+      await mkdir(dirname(destination), { recursive: true });
+      await writeIfChanged(destination, content);
+    };
   }
   const authored = content.toString('utf8');
 
@@ -908,7 +919,7 @@ async function regenerateAngularFileInternal(workspaceRoot: string, sourceRoot: 
     workspaceRoot, sourceDirectory, sourcePath: origin, authored, program, checker, introspection,
     activateEntry: introspection && origin === await findEntry(sourceDirectory),
   });
-  await writeVirtualFile(destination, compiled.text, authored, relative(workspaceRoot, origin));
+  return () => writeVirtualFile(destination, compiled.text, authored, relative(workspaceRoot, origin));
 }
 
 async function listFiles(

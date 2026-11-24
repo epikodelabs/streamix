@@ -19,6 +19,7 @@ import { createSourceReadiness, type SourceCapabilities, type SyncPoll } from ".
 export type AsyncPushable<R> = AsyncIterator<R> & AsyncIterable<R> & {
   pollSync(): SyncPoll<R>;
   hasBufferedEvents(): boolean;
+  snapshotBufferedValues(): WeakSet<IteratorYieldResult<R>>;
   isTerminal(): boolean;
   onReady(listener: () => void): () => void;
   push(value: R): void | Promise<void>;
@@ -92,6 +93,8 @@ export function createAsyncPushable<R>(options?: { conflate?: boolean }): AsyncP
     hasBufferedEvents(): boolean {
       return state.queue.some(item => !item.result.done) || state.pendingError != null;
     },
+
+    snapshotBufferedValues: () => new WeakSet(state.queue.flatMap(({ result }) => result.done ? [] : [result])),
 
     isTerminal(): boolean {
       return state.completed;
