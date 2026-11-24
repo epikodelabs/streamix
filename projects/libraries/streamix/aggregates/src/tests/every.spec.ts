@@ -54,20 +54,12 @@ describe('every', () => {
     it('should propagate errors from the source stream', async () => {
         const predicate = (value: number) => value > 0;
         const everyResult = pipe(source, every(predicate));
-        let error: any = null;
+        const error = new Error('Test Error');
         const completion = (async () => {
-            try {
-                for await (const _ of everyResult) {
-                    void _;
-                }
-            }
-            catch (err) {
-                error = err;
-            }
+            for await (const value of everyResult) void value;
         })();
-        subject.fail(new Error('Test Error'));
-        await completion;
-        expect(error).toEqual(new Error('Test Error')); // Propagate error
+        subject.fail(error);
+        await expectAsync(completion).toBeRejectedWith(jasmine.is(error));
     });
     it('should complete after emitting true when all values satisfy the predicate', async () => {
         const predicate = (value: number) => value > 0;
