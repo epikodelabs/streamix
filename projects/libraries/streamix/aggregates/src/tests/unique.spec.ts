@@ -1,6 +1,16 @@
-import { atom, pipe, type Writable } from '@epikodelabs/streamix';
+import { atom, from, pipe, type Writable } from '@epikodelabs/streamix';
 import { unique } from '@epikodelabs/streamix/aggregates';
 describe('unique', () => {
+    it('passes the zero-based source index to async key selectors', async () => {
+        const result = [];
+        const indices: number[] = [];
+        for await (const value of pipe(from([10, 20, 30]), unique(async (value, index) => {
+            indices.push(index);
+            return (value + index) % 2;
+        }))) result.push(value);
+        expect(indices).toEqual([0, 1, 2]);
+        expect(result).toEqual([10, 20]);
+    });
     let subject: Writable<any>;
     let source: Writable<any>;
     beforeEach(() => {

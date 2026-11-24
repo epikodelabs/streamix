@@ -29,24 +29,21 @@ describe('average', () => {
         expect(results).toEqual([10 / 3]);
     });
     it('should use the provided selector and await promises', async () => {
-        const averageResult = pipe(source, average(async (value: {
-            score: number;
-        }) => value.score * 2));
-        const results: number[] = [];
-        void (async () => {
-            for await (const value of averageResult) {
-                results.push(value);
-            }
-        })();
+        const subject = atom<{ score: number }>();
+        const results = collect(pipe(subject, average(async value => value.score * 2)));
         subject.next({ score: 1 });
         subject.next({ score: 3 });
         subject.dispose();
-        await settle();
-        expect(results).toEqual([4]);
+        expect(await results).toEqual([4]);
     });
     it('rejects non-number source values instead of concatenating them', async () => {
         await expectAsync(collect(pipe(from(['1'] as any), average()))).toBeRejectedWithError(
             /average\(\) expected a number at index 0, received string/,
+        );
+    });
+    it('identifies array inputs in numeric errors', async () => {
+        await expectAsync(collect(pipe(from([[1, 2]]), average()))).toBeRejectedWithError(
+            /average\(\) expected a number at index 0, received array/,
         );
     });
     it('rejects non-number selector outputs', async () => {

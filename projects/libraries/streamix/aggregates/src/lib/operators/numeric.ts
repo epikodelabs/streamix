@@ -11,7 +11,9 @@ export function assertNumeric(
   index: number,
 ): number {
   if (typeof value !== 'number') {
-    const received = value === null ? 'null' : typeof value;
+    let received: string = typeof value;
+    if (value === null) received = 'null';
+    else if (Array.isArray(value)) received = 'array';
     throw new TypeError(
       `${operator}() expected a number at index ${index}, received ${received}`,
     );

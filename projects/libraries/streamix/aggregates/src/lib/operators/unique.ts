@@ -14,15 +14,17 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  *
  * @template T The type of the values in the source stream.
  * @template K The type of the key used for comparison.
- * @param keySelector An optional function to derive a unique key from each value.
+ * @param keySelector An optional function to derive a unique key from each value and its zero-based source index.
  * If not provided, the values themselves are used for comparison.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.
  */
 export const unique = <T = any, K = any>(
-  keySelector?: (value: T) => MaybePromise<K>
+  keySelector?: (value: T, index: number) => MaybePromise<K>
 ) =>
   createOperator<T, T>("unique", function (this: Operator, source) {
     const seen = new Set<K | T>();
+
+    let index = 0;
 
     return {
       next: async () => {
@@ -33,7 +35,7 @@ export const unique = <T = any, K = any>(
             return DONE;
           }
 
-          const selectedKey = keySelector ? keySelector(result.value) : result.value;
+          const selectedKey = keySelector ? keySelector(result.value, index++) : result.value;
           const key = isPromiseLike(selectedKey) ? await selectedKey : selectedKey;
 
           if (!seen.has(key)) {

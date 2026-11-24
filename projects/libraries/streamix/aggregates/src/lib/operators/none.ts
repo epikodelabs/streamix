@@ -19,24 +19,24 @@ export const none = <T = any>(
   predicate: (value: T, index: number) => MaybePromise<boolean>
 ) =>
   createOperator<T, boolean>("none", function (this: Operator, source) {
-    let evaluated = false;
+    let emitted = false;
     let index = 0;
 
     return {
       async next() {
-        if (evaluated) return DONE;
+        if (emitted) return DONE;
 
         while (true) {
           const result = await source.next();
           if (result.done) {
-            evaluated = true;
+            emitted = true;
             return NEXT(true);
           }
           const predicateResult = predicate(result.value, index++);
           const passes = isPromiseLike(predicateResult) ? await predicateResult : predicateResult;
 
           if (passes) {
-            evaluated = true;
+            emitted = true;
             // Short-circuit: close the still-suspended source instead of
             // abandoning it mid-stream.
             try {

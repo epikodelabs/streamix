@@ -99,6 +99,7 @@ describe('Angular virtual tsconfig ownership', () => {
       await write('globals.d.ts', `
         declare function Component(metadata: object): ClassDecorator;
         declare function NgModule(metadata: object): ClassDecorator;
+        declare function forwardRef(factory: () => unknown): any;
         declare module '@epikodelabs/streamix' {
           export interface Writable<T> { type: 'atom'; value: T; subscribe(cb: () => void): () => void; }
           export function atom<T>(value: T): Writable<T>;
@@ -113,7 +114,8 @@ describe('Angular virtual tsconfig ownership', () => {
       const parent = (attribute: string) => `
         import { atom } from '@epikodelabs/streamix';
         import { Cards } from './cards';
-        const imports = [Cards];
+        function resolveCards() { return Cards as unknown; }
+        const imports = [forwardRef(resolveCards)];
         @Component({ selector: 'fixture-app', imports, template: '<div ${attribute}>@if (ready) { <p>yes</p> }</div>' })
         export class App { readonly ready = atom(true); }
       `;

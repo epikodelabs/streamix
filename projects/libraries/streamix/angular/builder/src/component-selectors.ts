@@ -54,12 +54,7 @@ function visitReferences(
     // ModuleWithProviders calls use the receiver. forwardRef() uses a factory.
     const name = ts.isPropertyAccessExpression(factory) ? factory.name : factory;
     if (ts.isIdentifier(name) && (symbolAt(checker, name)?.name ?? name.text) === 'forwardRef') {
-      const callback = node.arguments[0];
-      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
-        const body = callback.body;
-        visitReferences(ts.isBlock(body)
-          ? body.statements.find(ts.isReturnStatement)?.expression : body, checker, visitClass, seen);
-      }
+      visitForwardRef(node.arguments[0], checker, visitClass, seen);
     } else if (ts.isPropertyAccessExpression(factory)) {
       visitReferences(factory.expression, checker, visitClass, seen);
     }
@@ -72,6 +67,30 @@ function visitReferences(
         visitReferences(declaration.initializer ?? declaration.type, checker, visitClass, seen);
       }
     }
+  }
+}
+
+/** Follows statically declared factories without executing user code. */
+function visitForwardRef(
+  node: ts.Node | undefined,
+  checker: ts.TypeChecker,
+  visitClass: (declaration: ts.ClassDeclaration) => void,
+  seen: Set<ts.Node>,
+): void {
+  if (!node || seen.has(node)) return;
+  seen.add(node);
+
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) {
+    const body = node.body;
+    visitReferences(body && ts.isBlock(body)
+      ? body.statements.find(ts.isReturnStatement)?.expression : body, checker, visitClass, seen);
+    return;
+  }
+
+  const reference = ts.isPropertyAccessExpression(node) ? node.name : node;
+  for (const declaration of symbolAt(checker, reference)?.declarations ?? []) {
+    if (ts.isFunctionDeclaration(declaration)) visitForwardRef(declaration, checker, visitClass, seen);
+    else if (ts.isVariableDeclaration(declaration)) visitForwardRef(declaration.initializer, checker, visitClass, seen);
   }
 }
 

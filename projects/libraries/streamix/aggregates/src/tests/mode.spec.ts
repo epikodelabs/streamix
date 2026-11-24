@@ -1,7 +1,17 @@
-import { atom, pipe } from '@epikodelabs/streamix';
+import { atom, from, pipe } from '@epikodelabs/streamix';
 import { mode } from '@epikodelabs/streamix/aggregates';
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 describe('mode', () => {
+    it('passes the zero-based source index to async key selectors', async () => {
+        const result = [];
+        const indices: number[] = [];
+        for await (const value of pipe(from([10, 20, 30]), mode(async (value, index) => {
+            indices.push(index);
+            return (value + index) % 2;
+        }))) result.push(value);
+        expect(indices).toEqual([0, 1, 2]);
+        expect(result).toEqual([[10]]);
+    });
     let subject: ReturnType<typeof atom<number>>;
     let source: ReturnType<typeof atom<number>>;
     beforeEach(() => {
