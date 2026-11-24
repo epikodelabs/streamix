@@ -137,14 +137,25 @@ describe('fromPush()', () => {
       replay.push([current, previous]);
       if (replay.length === 2) markReplayed();
     });
-    expect(replay).toEqual([[2, 2]]);
+    expect(replay).toEqual([[2, 1]]);
     expect(source.value).toBe(2);
     await sink.next(3);
     await replayed;
-    expect(replay).toEqual([[2, 2], [3, 3]]);
+    expect(replay).toEqual([[2, 1], [3, 2]]);
     await first();
     await second();
     source.dispose();
+  });
+
+  it('resolves a pending pull when the iterator is returned', async () => {
+    let sink!: PushSink<number>;
+    const source = fromPush<number>(s => { sink = s; });
+    void sink;
+    const iterator = source[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await iterator.return?.();
+    expect(await pending).toEqual(DONE);
+    await source.dispose();
   });
 
   it('drains accepted events before completing', async () => {
