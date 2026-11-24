@@ -49,12 +49,11 @@ const UNAVAILABLE_DEPENDENCY = Symbol("streamix.unavailableDependency");
  */
 export interface AtomOptions {
   /**
-   * Soft subscriber limit used to detect likely leaks. The atom still works
-   * after the limit, but the runtime may warn.
+   * Maximum number of active value subscribers before `subscribe()` rejects a new subscription.
    */
   maxSubscribers?: number;
   /**
-   * Handles errors raised by the atom source or subscribers.
+   * Handles errors raised by a writable atom or a flow producer.
    */
   onError?: (error: any) => void;
   /**
@@ -97,13 +96,13 @@ export interface Readable<T = any> {
   /** Previously emitted value, or `undefined` before the first emission. */
   readonly previous: T | undefined;
   /**
-   * True while the source can produce a value: it has emitted at least once
-   * and has not reverted to an unavailable dependency.
+   * True when a value is cached, including an explicit `undefined` or a
+   * retained value after failure or disposal. Does not evaluate or track the source.
    */
   readonly hasValue: boolean;
-  /** Non-throwing snapshot; `undefined` while pending or failed without a value. */
+  /** Reads the cache without evaluating or tracking the source. */
   peek(): T | undefined;
-  /** Current value when ready, otherwise the provided fallback. */
+  /** Reads `.value`, tracking it in formulas. Returns the fallback if the read throws. */
   valueOr<F>(fallback: F): T | F;
   /** True after the atom has been disposed. */
   readonly disposed: boolean;
@@ -125,8 +124,7 @@ export interface Readable<T = any> {
   subscribe(callback?: (current: T, previous: T) => MaybePromise): Subscription;
   /** Subscribes to atom errors. */
   onError(handler: (error: any) => void): Subscription;
-  /** Stops the atom and releases all subscribers/resources. */
-  /** Stops delivery synchronously. Await the result for asynchronous cleanup. */
+  /** Stops delivery synchronously. Await the result to join resource cleanup. */
   dispose(): MaybePromise<void>;
   /** Iterates values until producer completion, disposal, or iterator closure. */
   [Symbol.asyncIterator](): AsyncIterator<T>;
@@ -842,7 +840,6 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
     },
 
     valueOr<F>(fallback: F): T | F {
-      if (config.getCachedValue() === NO_INITIAL_VALUE) return fallback;
       try {
         return instance.value;
       } catch {
