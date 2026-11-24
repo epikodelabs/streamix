@@ -1,6 +1,12 @@
 import {
+  ASTWithSource,
+  Binary,
   CssSelector,
+  ImplicitReceiver,
+  PropertyRead,
+  RecursiveAstVisitor,
   SelectorMatcher,
+  ThisReceiver,
   createCssSelectorFromNode,
   Interpolation,
   TmplAstBoundText,
@@ -9,6 +15,7 @@ import {
   TmplAstText,
   parseTemplate,
   type ParseSourceSpan,
+  type TmplAstBoundAttribute,
   type TmplAstBoundEvent,
   type TmplAstNode,
 } from '@angular/compiler';
@@ -474,7 +481,7 @@ function visitElement(
     }
 
     const raw = sourceText(state.template, input.sourceSpan);
-    const publicName = extractPublicBindingName(raw);
+    const publicName = bracketBindingName(input, raw);
 
     if (!publicName) {
       const analysis = analyzeInterpolation(input.value, state);
@@ -498,7 +505,8 @@ function visitElement(
       continue;
     }
 
-    const expression = extractBindingExpression(raw);
+    const expression = bindingExpression(input);
+    if (expression === undefined) continue;
     const span = {
       start: input.sourceSpan.start.offset,
       end: input.sourceSpan.end.offset,
@@ -616,17 +624,10 @@ function visitElement(
       continue;
     }
 
-    const handlerSource = sourceText(state.template, output.handlerSpan);
-    const assignment = /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*(?:=|\+=|-=|\*=|\/=|%=)/.exec(handlerSource);
-    const assignedSource = assignment && state.resolveReactiveSource?.(assignment[1]);
-    // A scope member is a value-first proxy property; Angular may perform its
-    // normal assignment and the scope setter forwards it to its backing atom.
-    // A bare atom reference cannot be reassigned without destroying the source.
-    if (assignedSource && !isScopeBackingSource(assignedSource)) {
-      throw new Error(
-        `Cannot assign to Streamix source ${JSON.stringify(assignment[1])} in an Angular event expression. ` +
-        'Use a component method or call .set(...) instead.',
-      );
+    // Angular-owned handlers can also replace an atom, so guard actual writes
+    // independently of listener adoption.
+    if (state.resolveReactiveSource) {
+      checkEventWrites(output, state.resolveReactiveSource);
     }
 
     const binding = classifyEventBinding(
@@ -793,7 +794,7 @@ function containsCompiledBinding(
 
     for (const input of node.inputs) {
       const raw = sourceText(template, input.sourceSpan);
-      const publicName = extractPublicBindingName(raw);
+      const publicName = bracketBindingName(input, raw);
 
       if (!publicName) {
         continue;
@@ -804,7 +805,7 @@ function containsCompiledBinding(
         return true;
       }
 
-      const expression = tryExtractBindingExpression(raw);
+      const expression = bindingExpression(input);
       if (expression) {
         const unwrappedExpression = stripAnyCasts(expression);
         const explicitSource = extractDirectValueSource(unwrappedExpression);
@@ -849,30 +850,46 @@ function sourceText(template: string, span: ParseSourceSpan): string {
   return template.slice(span.start.offset, span.end.offset);
 }
 
-function extractBindingExpression(source: string): string {
-  const expression = tryExtractBindingExpression(source);
-
-  if (expression === undefined) {
-    throw new Error(
-      `Unable to read binding expression from ${JSON.stringify(source)}.`,
-    );
-  }
-
-  return expression;
+function bracketBindingName(input: TmplAstBoundAttribute, source: string): string | undefined {
+  const authored = source.trimStart();
+  if (!authored.startsWith('[')) return undefined;
+  // Angular normalizes class and style names. Keep the authored prefix and unit.
+  const name = input.keySpan.toString();
+  // `[(prop)]` is handled by the two-way pass before this lookup; when it is
+  // not lowered the `(` marker keeps it out of native-property classification
+  // so the caller can reject the unlowered reactive write.
+  return authored.startsWith('[(') ? `(${name}` : name;
 }
 
-function tryExtractBindingExpression(source: string): string | undefined {
-  const match = /^\s*\[[^\]]+\]\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/.exec(
-    source,
-  );
-
-  const expression = match?.[1] ?? match?.[2];
-  return expression?.trim();
+function bindingExpression(input: TmplAstBoundAttribute): string | undefined {
+  return input.value instanceof ASTWithSource ? input.value.source?.trim() : undefined;
 }
 
-function extractPublicBindingName(source: string): string | undefined {
-  const match = /^\s*\[([^\]]+)\]\s*=/.exec(source);
-  return match?.[1]?.trim();
+function checkEventWrites(output: TmplAstBoundEvent, resolveReactiveSource: SxReactiveSourceResolver): void {
+  output.handler.visit(new class extends RecursiveAstVisitor {
+    override visitBinary(expression: Binary, context: unknown): void {
+      if (Binary.isAssignmentOperation(expression.operation)) {
+        const parts: string[] = [];
+        let target = expression.left;
+        while (target instanceof PropertyRead) {
+          parts.push(target.name);
+          target = target.receiver;
+        }
+        if (parts.length > 0 && (target instanceof ImplicitReceiver || target instanceof ThisReceiver)) {
+          const path = parts.reverse().join('.');
+          const source = resolveReactiveSource(path);
+          // A scope property setter forwards the write to its backing atom.
+          if (source && !isScopeBackingSource(source)) {
+            throw new Error(
+              `Cannot assign to Streamix source ${JSON.stringify(path)} in an Angular event expression. ` +
+              'Use a component method or call .set(...) instead.',
+            );
+          }
+        }
+      }
+      super.visitBinary(expression, context);
+    }
+  }());
 }
 
 function angularFallbackForNativeBinding(
@@ -1019,9 +1036,7 @@ function collectTwoWayBindings(
       continue;
     }
 
-    const expression = tryExtractBindingExpression(
-      sourceText(state.template, input.sourceSpan),
-    );
+    const expression = bindingExpression(input);
 
     if (!expression) {
       continue;

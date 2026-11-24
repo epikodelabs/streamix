@@ -117,6 +117,15 @@ describe('compiled event bindings', () => {
     expect(result.template).toBe(input);
   });
 
+  it('checks writes later in an Angular-owned event without confusing comparisons with writes', () => {
+    const options = { resolveReactiveSource: (path: string) => path === 'count' ? 'count' : undefined };
+    const comparison = '<app-item (saved)="count === 2; onSaved()"></app-item>';
+    expect(transformAngularComponentTemplate(comparison, 'inline.html', options).template).toBe(comparison);
+    expect(() => transformAngularComponentTemplate(
+      '<app-item (saved)="before(); this.count += 1"></app-item>', 'inline.html', options,
+    )).toThrowError(/Cannot assign to Streamix source "count"/);
+  });
+
   it('refuses direct atom reassignment that would replace the source', () => {
     expect(() => transformAngularComponentTemplate(
       '<button (click)="count = 2">Add</button>', 'inline.html', {
