@@ -1,7 +1,7 @@
 import { normalizeError } from '../atoms';
 import { flow, type Readable } from '../atoms/atom';
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
-import { createAsyncCoordinator } from '../utils';
+import { createAsyncCoordinator, raceNext } from '../utils';
 
 /**
  * Combine multiple sources into a single atom that emits arrays of the latest values
@@ -15,7 +15,7 @@ import { createAsyncCoordinator } from '../utils';
 export function zip<T extends readonly unknown[] = any[]>(
   ...sources: { [K in keyof T]: PipeInput<T[K]> }
 ): Readable<T> {
-  return flow<T>(async function* (): AsyncGenerator<T, void, unknown> {
+  return flow<T>(async function* (signal): AsyncGenerator<T, void, unknown> {
     if (sources.length === 0) return;
 
     const iterators = sources.map((source) =>
@@ -34,11 +34,12 @@ export function zip<T extends readonly unknown[] = any[]>(
         // Wait until every source has a buffered value, or a completed source
         // drains its buffer (which ends the zip: it can no longer be paired).
         while (!buffers.every(buffer => buffer.length > 0)) {
+          if (signal.aborted) break outer;
           if (done.some((isDone, i) => isDone && buffers[i].length === 0)) {
             break outer;
           }
 
-          const result = await runner.next();
+          const result = await raceNext(runner, signal);
           if (result.done) {
             break outer;
           }

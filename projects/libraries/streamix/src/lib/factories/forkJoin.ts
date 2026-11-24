@@ -1,6 +1,6 @@
 import { flow, type Readable } from "../atoms/atom";
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
-import { createAsyncCoordinator } from "../utils";
+import { createAsyncCoordinator, raceNext } from "../utils";
 import { normalizeError } from "../atoms";
 
 /**
@@ -46,7 +46,7 @@ export function forkJoin<R extends readonly unknown[] = any[]>(
 export function forkJoin<R extends readonly unknown[] = any[]>(
   ...sources: any[]
 ): Readable<R > {
-  return flow<R >(async function* () {
+  return flow<R >(async function* (signal) {
     const normalizedSources = sources.length === 1 && Array.isArray(sources[0]) ? sources[0] : sources;
 
     // No sources: complete without emitting (RxJS forkJoin returns EMPTY for
@@ -63,8 +63,8 @@ export function forkJoin<R extends readonly unknown[] = any[]>(
     let completedCount = 0;
 
     try {
-      while (completedCount < iterators.length) {
-        const next = await coordinator.next();
+      while (completedCount < iterators.length && !signal.aborted) {
+        const next = await raceNext(coordinator, signal);
         if (next.done) break;
 
         const event = next.value;
