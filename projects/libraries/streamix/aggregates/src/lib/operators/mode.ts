@@ -6,6 +6,8 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * Values are keyed (optionally via `keySelector`) and counted as the stream flows through.
  * After the source completes, the operator emits all values whose count matches the maximum frequency.
  * Empty streams result in `DONE` without emission.
+ * It retains a representative and count for each distinct key. Memory can grow
+ * without bound as new keys arrive, and an infinite source never emits a result.
  *
  * @template T The type of values emitted downstream.
  * @template K The type of the key used for tracking counts.
