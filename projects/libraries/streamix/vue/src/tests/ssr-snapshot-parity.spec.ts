@@ -4,6 +4,19 @@ import * as vue from '../lib/ssr-snapshot';
 
 describe('React and Vue SSR snapshot parity', () => {
   for (const [framework, adapter] of Object.entries({ react, vue })) {
+    it(`omits a terminated failed source from the ${framework} snapshot`, async () => {
+      const failed = atom(1, { terminateOnError: true });
+      const live = atom(2);
+      try {
+        failed.fail(new Error('failed source'));
+        expect(failed.disposed).toBeTrue();
+        expect(adapter.createAtomSnapshot({ failed, live })).toEqual({ live: 2 });
+      } finally {
+        await failed.dispose();
+        await live.dispose();
+      }
+    });
+
     it(`rejects enumerable symbol keys in ${framework}`, async () => {
       const key = Symbol('hidden by JSON');
       const source = atom({ nested: { [key]: 1 } });
