@@ -1233,9 +1233,8 @@ function collectScopeValues(sc: Scope, result: Record<string, any>): void {
         try {
           result[key as string] = instance.value;
         } catch {
-          const safe = instance.safeValue;
-          if (safe === NO_INITIAL_VALUE) continue;
-          result[key as string] = safe;
+          if (!instance.hasValue) continue;
+          result[key as string] = instance.safeValue;
         }
       } else if (instance.type === "scope") {
         result[key as string] = (instance as Scope).snapshot();

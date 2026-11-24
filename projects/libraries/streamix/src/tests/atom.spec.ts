@@ -1,5 +1,6 @@
 import {
   atom,
+  createSubscription,
   createTestEnvironment,
   derived,
   flow,
@@ -615,6 +616,36 @@ describe('Atom System', () => {
 
       doubled.dispose();
     });
+
+    for (const terminateOnError of [false, true]) {
+      it(`delivers errors from a foreign dependency with terminateOnError=${terminateOnError}`, () => {
+        let current = 1;
+        const listeners = new Set<(value: number, previous: number) => void>();
+        const foreign = {
+          get value() { return current; },
+          subscribe(listener?: (value: number, previous: number) => void) {
+            if (listener) listeners.add(listener);
+            return createSubscription(() => { if (listener) listeners.delete(listener); });
+          },
+        };
+        const output = derived(self => {
+          const value = self.read(foreign);
+          if (value === 2) throw 'foreign failure';
+          return value;
+        }, { terminateOnError });
+        const onError = jasmine.createSpy('onError');
+        try {
+          expect(output.value).toBe(1);
+          output.onError(onError);
+          current = 2;
+          for (const listener of listeners) listener(2, 1);
+          expect(onError).toHaveBeenCalledOnceWith(new Error('foreign failure'));
+          expect(output.disposed).toBe(terminateOnError);
+        } finally {
+          output.dispose();
+        }
+      });
+    }
 
     it('should notify onError subscribers immediately when a derived atom is already in error state', () => {
       const broken = derived(() => {
