@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { createStreamixProgram, createTokenSourceMap, injectIntrospectionActivation, mapVirtualTypeScriptRoots, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { createStreamixProgram, createTokenSourceMap, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -797,7 +797,7 @@ async function compileVirtualSource({
     scopeWritablePaths: scopeWritablePathsFor(program, sourcePath),
     ownedScopeFields,
   });
-  if (!compiled.setupCode && !compiled.lifecycleInitializer) {
+  if (!compiled.setupCode && !compiled.lifecycleInitializer && compiled.transformedTemplate === templateText) {
     if (scopeValuePaths) {
       console.warn(
         `[streamix] ${relativePath}: declares a scope but compiled no Streamix bindings; ` +
@@ -809,6 +809,8 @@ async function compileVirtualSource({
   const lifecycle = installSxLifecycleIntoComponentSource(source, {
     inlineSetup: compiled.setupCode,
     sourceReferenceFields: compiled.sourceReferenceFields,
+    angularSourceFields: compiled.angularSourceFields,
+    usesTemplateWriter: compiled.usesTemplateWriter,
     ownedScopeFields,
   }).source;
   try {
@@ -980,17 +982,21 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
   const host = ts.createCompilerHost({ noLib: true, noResolve: true });
   host.getSourceFile = name => name === file.fileName ? file : undefined;
   const checker = ts.createProgram([file.fileName], { noLib: true, noResolve: true }, host).getTypeChecker();
-  const atoms = new Set<ts.Symbol>();
+  const atoms = new Map<ts.Symbol, ReadonlySet<string> | undefined>();
   const factories = new Map<ts.Symbol, string>();
   const namespaces = new Set<ts.Symbol>();
   const factoryNames = new Set(['atom', 'derived', 'flow']);
-  const explicitValueMembers = new Set(['value', 'safeValue']);
-  const isExplicitValueRead = (node: ts.Expression): boolean => {
+  const readinessMembers = new Set(['hasValue', 'peek', 'valueOr']);
+  const isExplicitSourceRead = (node: ts.Expression, symbol: ts.Symbol): boolean => {
     const parent = node.parent;
-    return (ts.isPropertyAccessExpression(parent) && parent.expression === node &&
-      explicitValueMembers.has(parent.name.text)) ||
-      (ts.isElementAccessExpression(parent) && parent.expression === node &&
-        ts.isStringLiteralLike(parent.argumentExpression) && explicitValueMembers.has(parent.argumentExpression.text));
+    if ((!ts.isPropertyAccessExpression(parent) && !ts.isElementAccessExpression(parent)) ||
+        parent.expression !== node) return false;
+    const member = ts.isPropertyAccessExpression(parent) ? parent.name : parent.argumentExpression;
+    if (!ts.isIdentifier(member) && !ts.isStringLiteralLike(member)) return false;
+    if (ts.isElementAccessExpression(parent) && !ts.isStringLiteralLike(member)) return false;
+    const name = member.text;
+    return name === 'value' || name === 'safeValue' ||
+      (readinessMembers.has(name) && !atoms.get(symbol)?.has(name));
   };
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
@@ -1021,38 +1027,41 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
   };
 
   const collectAtoms = (node: ts.Node): void => {
-    if (
-      (ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer &&
-      ts.isCallExpression(unwrapReactiveInitializer(node.initializer)) &&
-      factoryNames.has(factoryKind((unwrapReactiveInitializer(node.initializer) as ts.CallExpression).expression) ?? '')
-    ) {
-      const symbol = checker.getSymbolAtLocation(node.name);
-      if (symbol) atoms.add(symbol);
+    if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) &&
+        ts.isIdentifier(node.name) && node.initializer) {
+      const initializer = unwrapReactiveInitializer(node.initializer);
+      if (ts.isCallExpression(initializer)) {
+        const kind = factoryKind(initializer.expression);
+        const symbol = checker.getSymbolAtLocation(node.name);
+        if (symbol && kind && factoryNames.has(kind)) {
+          atoms.set(symbol, kind === 'atom' ? objectValueMembers(initializer.arguments[0]) : undefined);
+        }
+      }
     }
     ts.forEachChild(node, collectAtoms);
   };
   collectAtoms(file);
 
+  const isDerivedCall = (node: ts.Node): node is ts.CallExpression =>
+    ts.isCallExpression(node) && factoryKind(node.expression) === 'derived';
+  const localFormulas = findLocalFormulaCallbacks(file, unwrapReactiveInitializer, isDerivedCall, checker);
+  const visitedNamed = new Set<ts.Node>();
   const edits: Array<{ start: number; end: number; replacement: string }> = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      factoryKind(node.expression) === 'derived' &&
-      node.arguments.length > 0
-    ) {
+    if (isDerivedCall(node) && node.arguments.length > 0) {
       const argument = unwrapReactiveInitializer(node.arguments[0]);
       const named = ts.isIdentifier(argument);
       const callback = named ? resolveNamedFormula(argument, unwrapReactiveInitializer, checker) : argument;
       if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ||
-          ts.isFunctionDeclaration(callback)) && callback.body) {
+          ts.isFunctionDeclaration(callback)) && callback.body && !visitedNamed.has(callback)) {
+        if (named) visitedNamed.add(callback);
         if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           const { line, character } = file.getLineAndCharacterOfPosition(callback.getStart(file));
           throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: derived() formulas must return synchronously. Use flow() for async work.`);
         }
+        const shared = named && !localFormulas.has(callback);
         const requireExplicitNamedRead = (read: ts.Expression): void => {
-          if (!named) return;
+          if (!shared || isArithmeticOperand(read)) return;
           const { line, character } = file.getLineAndCharacterOfPosition(read.getStart(file));
           throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: A named derived() formula must read ${read.getText(file)}.value explicitly or use the formula tracker.`);
         };
@@ -1061,7 +1070,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
         const read = (child: ts.Node): void => {
           if (ts.isTypeNode(child)) return;
           // Nested formulas get their own pass below, avoiding overlapping edits.
-          if (ts.isCallExpression(child) && factoryKind(child.expression) === 'derived') return;
+          if (isDerivedCall(child)) return;
           // Explicit tracker calls consume sources, whatever the reader's name.
           if (ts.isCallExpression(child)) {
             const callee = child.expression;
@@ -1076,7 +1085,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
           ) {
             // `this.price.value` is already explicit. Rewriting the inner
             // access would produce `this.price.value.value`.
-            if (isExplicitValueRead(child)) {
+            if (isExplicitSourceRead(child, checker.getSymbolAtLocation(child.name)!)) {
               return;
             }
             requireExplicitNamedRead(child);
@@ -1095,7 +1104,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
             const isPropertyName = ts.isPropertyAccessExpression(parent) && parent.name === child;
             const isDeclaration = (ts.isVariableDeclaration(parent) || ts.isParameter(parent) ||
               ts.isBindingElement(parent) || ts.isPropertyAssignment(parent)) && parent.name === child;
-            if (!isPropertyName && !isExplicitValueRead(child) && !isDeclaration) {
+            if (!isPropertyName && !isExplicitSourceRead(child, symbol) && !isDeclaration) {
               requireExplicitNamedRead(child);
               edits.push({
                 start: child.getStart(file),

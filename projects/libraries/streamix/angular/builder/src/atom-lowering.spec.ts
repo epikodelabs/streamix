@@ -29,6 +29,74 @@ function execute(code: string): any {
 
 for (const [name, compile] of Object.entries(compilers)) {
   describe(`${name} atom lowering execution`, () => {
+    it('lowers named formulas and aliases at their declaration without capturing a caller shadow', () => {
+      const state = execute(compile(`
+        import { atom, derived } from '@epikodelabs/streamix';
+        const count = atom(2);
+        const compute = () => ({ count, double: count * 2 });
+        const alias = compute;
+        const enabled = derived(compute);
+        const summary = (() => {
+          const count = 100;
+          return derived(alias);
+        })();
+      `));
+      try {
+        expect(state.enabled.value).toEqual({ count: 2, double: 4 });
+        expect(state.summary.value).toEqual({ count: 2, double: 4 });
+        state.count.set(5);
+        expect(state.enabled.value).toEqual({ count: 5, double: 10 });
+        expect(state.summary.value).toEqual({ count: 5, double: 10 });
+      } finally {
+        state.summary.dispose();
+        state.enabled.dispose();
+        state.count.dispose();
+      }
+    });
+
+    it('lowers arithmetic in a named formula also called directly', () => {
+      const state = execute(compile(`
+        import { atom, derived } from '@epikodelabs/streamix';
+        const count = atom(2);
+        const compute = () => (count) * 2 + 3 ** +count;
+        const enabled = () => compute();
+        const summary = derived(compute);
+      `));
+      try {
+        expect(state.enabled()).toBe(13);
+        expect(state.summary.value).toBe(13);
+        state.count.set(3);
+        expect(state.enabled()).toBe(33);
+        expect(state.summary.value).toBe(33);
+      } finally {
+        state.summary.dispose();
+        state.count.dispose();
+      }
+    });
+
+    it('preserves atom readiness helpers and resolves known value field collisions', () => {
+      const state = execute(compile(`
+        import { atom, derived } from '@epikodelabs/streamix';
+        const count = atom<number | undefined>();
+        const enabled = atom({ hasValue: 'object field' });
+        const summary = derived(() => {
+          const display = count['valueOr'](0);
+          return { display, cached: count.peek(), ready: count.hasValue, field: enabled.hasValue };
+        });
+      `));
+      try {
+        expect(state.summary.value).toEqual({ display: 0, cached: undefined, ready: false, field: 'object field' });
+        state.count.set(undefined);
+        expect(state.summary.value).toEqual({ display: undefined, cached: undefined, ready: true, field: 'object field' });
+        state.count.set(5);
+        expect(state.summary.value).toEqual({ display: 5, cached: 5, ready: true, field: 'object field' });
+      } finally {
+        state.summary.dispose();
+        state.count.dispose();
+        state.enabled.dispose();
+      }
+    });
+
     it('resolves hoisted vars and class bindings without hiding genuine outer reads', () => {
       const state = execute(compile(`
         import { atom, derived } from '@epikodelabs/streamix';

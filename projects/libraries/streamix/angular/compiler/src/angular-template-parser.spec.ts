@@ -61,11 +61,13 @@ describe('parseSxTemplate static topology', () => {
     ['element', '<app-card>@if (model.ready) { <p>yes</p> }</app-card>'],
     ['attribute', '<div appCard><ng-container>@if (model.ready) { <p>yes</p> }</ng-container></div>'],
   ] as const) {
-    it(`rejects lowered markers inside a component with an ${host} selector`, () => {
-      expect(() => transformAngularComponentTemplate(template, 'inline.html', {
+    it(`keeps projected blocks under Angular inside a component with an ${host} selector`, () => {
+      const result = transformAngularComponentTemplate(template, 'inline.html', {
         resolveReactiveSource,
         componentSelectors: ['app-card', 'div[appCard]'],
-      })).toThrowError(/static element topology.*projection/i);
+      });
+      expect(result.structuralBlockCount).toBe(0);
+      expect(result.template).toContain("@if (this.__sxRead(0, this.model.get('ready')))");
     });
   }
 

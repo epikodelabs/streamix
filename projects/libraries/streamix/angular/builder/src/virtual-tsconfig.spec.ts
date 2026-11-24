@@ -86,7 +86,7 @@ describe('Angular virtual tsconfig ownership', () => {
     }
   }, 60_000);
 
-  it('refuses projected block markers for attribute components in standalone and NgModule scopes', async () => {
+  it('keeps projected blocks reactive under Angular in standalone and NgModule scopes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'sx-angular-projection-'));
     const src = join(root, sourceRoot);
     const write = (path: string, content: string) => writeFile(join(src, path), content);
@@ -120,8 +120,10 @@ describe('Angular virtual tsconfig ownership', () => {
         export class App { readonly ready = atom(true); }
       `;
       await write('app.ts', parent('card'));
-      await expectAsync(generateProject({ workspaceRoot: root, sourceRoot }))
-        .toBeRejectedWithError(/static element topology.*projection/i);
+      await generateProject({ workspaceRoot: root, sourceRoot });
+      const projected = await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8');
+      expect(projected).toContain('@if (this.__sxRead(0, this.ready))');
+      expect(projected).not.toContain('data-sx-block');
       await write('app.ts', parent('unrelated'));
       await generateProject({ workspaceRoot: root, sourceRoot });
       expect(await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8')).toContain('data-sx-block');
@@ -134,8 +136,10 @@ describe('Angular virtual tsconfig ownership', () => {
         @NgModule({ declarations: [forwardRef(() => App)], imports: [Cards] })
         export class AppModule {}
       `);
-      await expectAsync(generateProject({ workspaceRoot: root, sourceRoot }))
-        .toBeRejectedWithError(/static element topology.*projection/i);
+      await generateProject({ workspaceRoot: root, sourceRoot });
+      const moduleProjected = await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8');
+      expect(moduleProjected).toContain('@if (this.__sxRead(0, this.ready))');
+      expect(moduleProjected).not.toContain('data-sx-block');
     } finally {
       await rm(root, { recursive: true, force: true });
     }

@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, getLexicalChecker, hoistedVarDeclarations, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -1285,9 +1285,11 @@ function derivedAtomValueReadEdits(
   const edits: SpanEdit[] = [];
   const isDerivedCall = (node: ts.Node): node is ts.CallExpression =>
     ts.isCallExpression(node) && importedFactory(node, imports) === 'derived';
+  const localFormulas = findLocalFormulaCallbacks(file, unwrapCast, isDerivedCall);
+  const visitedNamed = new Set<ts.Node>();
   const lowerFormula = (
     callback: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
-    named: boolean,
+    shared: boolean,
   ): void => {
     if (ts.getModifiers(callback)?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
       diagnostics.push({
@@ -1303,7 +1305,11 @@ function derivedAtomValueReadEdits(
       if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
         return isValueIdentifier(identifier, atoms.get(identifier.text));
       }
-      const declaration = getLexicalChecker(file).getSymbolAtLocation(identifier)?.valueDeclaration;
+      const checker = getLexicalChecker(file);
+      const symbol = ts.isShorthandPropertyAssignment(identifier.parent)
+        ? checker.getShorthandAssignmentValueSymbol(identifier.parent)
+        : checker.getSymbolAtLocation(identifier);
+      const declaration = symbol?.valueDeclaration;
       const initializer = declaration && ts.isVariableDeclaration(declaration) &&
         declaration.initializer && unwrapCast(declaration.initializer);
       if (!initializer || !ts.isCallExpression(initializer)) return false;
@@ -1327,7 +1333,7 @@ function derivedAtomValueReadEdits(
       }
       if (ts.isIdentifier(node) && readsSourceValue(node)) {
         const start = node.getStart(file);
-        if (named) {
+        if (shared && !isArithmeticOperand(node)) {
           diagnostics.push({ category: 'error', start: scriptOffset + start, length: node.getWidth(file),
             message: `A named derived() formula must read ${node.text}.value explicitly or use the formula tracker.` });
           return;
@@ -1348,7 +1354,10 @@ function derivedAtomValueReadEdits(
         lowerFormula(callback, false);
       } else if (ts.isIdentifier(callback)) {
         const resolved = resolveNamedFormula(callback, unwrapCast);
-        if (resolved) lowerFormula(resolved, true);
+        if (resolved && !visitedNamed.has(resolved)) {
+          visitedNamed.add(resolved);
+          lowerFormula(resolved, !localFormulas.has(resolved));
+        }
       }
     }
     ts.forEachChild(node, scan);
@@ -1364,6 +1373,7 @@ function derivedAtomValueReadEdits(
  */
 const SOURCE_API_MEMBERS = new Set([
   'value', 'safeValue', 'previous', 'disposed', 'dirty', 'error',
+  'hasValue', 'peek', 'valueOr',
   'subscriberCount', 'subscribe', 'onError', 'dispose',
   'next', 'set', 'fail', 'recover', 'clearError',
 ]);

@@ -44,12 +44,13 @@ const total = derived(((async () => 2) as () => Promise<number>)!);`;
       .toThrowError(/counter\.ts:2:\d+.*formulas must return synchronously/);
   });
 
-  it('validates named formulas without changing shared callbacks', () => {
+  it('lowers arithmetic in shared named formulas and diagnoses ambiguous reads', () => {
     const source = `
       import { atom, derived } from '@epikodelabs/streamix';
       const count = atom(2);
       const multiply = () => count * 2;
       const alias = multiply;
+      const capture = () => ({ count });
       async function load() { return 2; }
       function explicit() { return count.value; }
       function tracker(read) { return read(count); }
@@ -60,17 +61,20 @@ const total = derived(((async () => 2) as () => Promise<number>)!);`;
       function shadow(load) { return derived(load); }
     `;
     expect(rewriteDerivedAtomReads(source)).toBe(source);
-    expect(() => rewriteDerivedAtomReads(source + 'derived(alias);'))
+    expect(rewriteDerivedAtomReads(source + 'derived(alias);')).toContain('const multiply = () => count.value * 2;');
+    expect(rewriteDerivedAtomReads(source + 'derived(alias); multiply();'))
+      .toContain('const multiply = () => count.value * 2;');
+    expect(() => rewriteDerivedAtomReads(source + 'derived(capture); capture();'))
       .toThrowError(/named derived\(\) formula must read count.value/);
     expect(() => rewriteDerivedAtomReads(source + 'derived(load);'))
       .toThrowError(/formulas must return synchronously/);
-    expect(() => rewriteDerivedAtomReads(source + `
+    expect(rewriteDerivedAtomReads(source + `
       function nestedSource() {
         const localCount = atom(3);
         const read = () => localCount * 2;
         return derived(read);
       }
-    `)).toThrowError(/named derived\(\) formula must read localCount.value/);
+    `)).toContain('const read = () => localCount.value * 2;');
     const explicitNested = source + `
       function explicitNestedSource() {
         const localCount = atom(3);
@@ -836,6 +840,32 @@ describe('Angular builder watch recovery and work', () => {
     `);
     return { root, sourceRoot, source, generateProject, regenerateAngularFile, rm };
   }
+
+  it('installs the Angular reader when the template has no direct bindings', async () => {
+    const { join } = await import('node:path');
+    const { readFile, writeFile } = await import('node:fs/promises');
+    const { root, sourceRoot, source, generateProject, rm } = await workspace();
+    try {
+      await writeFile(join(source, 'globals.d.ts'), `
+        declare module '@epikodelabs/streamix' {
+          export function atom<T>(value: T): { type: 'atom'; value: T; subscribe(): void };
+        }
+      `);
+      await writeFile(join(source, 'counter.ts'), `
+        import { atom } from '@epikodelabs/streamix';
+        declare function Component(meta: object): ClassDecorator;
+        @Component({ template: '@if (show) { <p>{{ count | number }}</p> }' })
+        export class Counter { count = atom(1); show = true; }
+      `);
+      await generateProject({ workspaceRoot: root, sourceRoot });
+      const emitted = await readFile(join(root, '.angular/.streamix/demo/src/counter.ts'), 'utf8');
+      expect(emitted).toContain('this.__sxRead(0, this.count) | number');
+      expect(emitted).toContain('readonly __sxRead = ɵinstallSxTemplateReader');
+      expect(emitted).not.toContain('ɵinstallSxCompiledView');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it('restores a backup-only tree when the next generation fails', async () => {
     const { randomUUID } = await import('node:crypto');

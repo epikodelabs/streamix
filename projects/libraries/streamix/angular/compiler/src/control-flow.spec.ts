@@ -74,12 +74,15 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('ctx.trackRow(_index, item)');
   });
 
-  it('rejects misspelled *ngFor locals instead of emitting undefined reads', () => {
-    expect(() => transformAngularComponentTemplate(
-      '<li *ngFor="let item of model.items">{{ typo.name }}</li>',
+  it('lets Angular resolve a plain component field inside *ngFor', () => {
+    const result = transformAngularComponentTemplate(
+      '<li *ngFor="let item of model.items">{{ heading.name }} {{ item.name }}</li>',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/Angular-owned|Unknown loop-local|Unsupported/);
+    );
+    expect(result.structuralBlockCount).toBe(0);
+    expect(result.template).toContain("*ngFor=\"let item of this.__sxRead(0, this.model.get('items'))\"");
+    expect(result.template).toContain('{{ heading.name }} {{ item.name }}');
   });
 
   it('lowers legacy loop aliases from the row context', () => {
@@ -105,7 +108,7 @@ describe('standard Angular atom templates', () => {
 
   it('keeps source API members raw and value methods reactive', () => {
     const api = transformAngularComponentTemplate(
-      '<button (click)="count.set(1)">{{ count.safeValue }}</button>',
+      '<button (click)="count.set(1)">{{ count.safeValue }} {{ count.hasValue }} {{ count.peek() }} {{ count.valueOr(0) }}</button>',
       'inline.html',
       { resolveReactiveSource },
     );
@@ -113,7 +116,11 @@ describe('standard Angular atom templates', () => {
     expect(api.setup).toContain('count.set(1)');
     expect(api.setup).not.toContain('count.value.set');
     expect(api.template).toContain('count.safeValue');
+    expect(api.template).toContain('count.hasValue');
+    expect(api.template).toContain('count.peek()');
+    expect(api.template).toContain('count.valueOr(0)');
     expect(api.template).not.toContain('count.value.safeValue');
+    expect(api.bindingCount).toBe(1);
 
     const valueMethod = transformAngularComponentTemplate(
       '<p>{{ items.length }}</p>',
@@ -156,19 +163,25 @@ describe('standard Angular atom templates', () => {
   });
 
   it('keeps non-literal @case values on the Angular path', () => {
-    expect(() => transformAngularComponentTemplate(
+    const result = transformAngularComponentTemplate(
       `@switch (model.status) { @case (model.message) { <p>a</p> } }`,
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind "model\.status"/);
+    );
+    expect(result.structuralBlockCount).toBe(0);
+    expect(result.template).toContain("@switch (this.__sxRead(0, this.model.get('status')))");
+    expect(result.template).toContain("@case (this.__sxRead(1, this.model.get('message')))");
   });
 
-  it('rejects atom reads inside Angular-owned impure blocks', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('tracks atom reads inside blocks containing Angular components', () => {
+    const result = transformAngularComponentTemplate(
       `@if (model.ready) { <app-item [label]="model.message"></app-item> }`,
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/cannot bind/);
+    );
+    expect(result.structuralBlockCount).toBe(0);
+    expect(result.template).toContain("@if (this.__sxRead(0, this.model.get('ready')))");
+    expect(result.template).toContain("[label]=\"this.__sxRead(1, this.model.get('message'))\"");
   });
 
   it('does not reinterpret atom-like static text in a structural block', () => {

@@ -1,4 +1,5 @@
 import {
+  emitComponentFieldInitializers,
   emitLifecycleInitializer,
 } from './emit-component-module';
 import {
@@ -75,6 +76,8 @@ export interface SxComponentBuildOutput {
   readonly lifecycleInitializer?: string;
   readonly bindingCount: number;
   readonly sourceReferenceFields: readonly string[];
+  readonly angularSourceFields: readonly string[];
+  readonly usesTemplateWriter: boolean;
 }
 
 /**
@@ -128,6 +131,10 @@ export function compileSxComponent(
   );
 
   const ownedScopes = input.ownedScopeFields ?? [];
+  const templateFields = {
+    angularSourceFields: transformed.angularSourceFields,
+    usesTemplateWriter: transformed.usesTemplateWriter,
+  };
 
   // A component whose only compiled content is a control-flow block has no
   // binding-table slots but still needs the compiled view installed.
@@ -141,15 +148,12 @@ export function compileSxComponent(
       transformedTemplate: transformed.template,
       // A scope-only component still installs the view handle so its owned
       // scopes are disposed with the component.
-      ...(ownedScopes.length > 0
-        ? {
-          lifecycleInitializer: emitLifecycleInitializer(undefined, {
-            ownedScopes,
-          }),
-        }
-        : {}),
+      lifecycleInitializer: (ownedScopes.length > 0
+        ? emitLifecycleInitializer(undefined, { ownedScopes, ...templateFields })
+        : emitComponentFieldInitializers(templateFields)) || undefined,
       bindingCount: 0,
       sourceReferenceFields: transformed.sourceReferenceFields,
+      ...templateFields,
     };
   }
 
@@ -160,10 +164,12 @@ export function compileSxComponent(
       'ɵsetupSxBindings',
       {
         sourceReferences: transformed.sourceReferenceFields,
+        ...templateFields,
         ownedScopes,
         },
     ),
     bindingCount: transformed.bindingCount,
     sourceReferenceFields: transformed.sourceReferenceFields,
+    ...templateFields,
   };
 }
