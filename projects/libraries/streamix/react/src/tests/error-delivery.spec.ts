@@ -40,6 +40,35 @@ idescribe('React error delivery', () => {
   }
 
   for (const withDerived of [false, true]) {
+    it(`reads the same value after a ${withDerived ? 'derived' : 'writable'} recovers and the boundary retries`, () => {
+      const source = atom(10);
+      const failing = atom(false);
+      const failure = new Error('temporary failure');
+      const input = withDerived ? derived(() => {
+        if (failing.value) throw failure;
+        return source.value;
+      }) : source;
+      function View() {
+        return createElement('output', { id: 'view' }, useStreamixSource(input));
+      }
+      try {
+        render(createElement(Boundary, null, createElement(View)));
+        expect(host.querySelector('#view')?.textContent).toBe('10');
+        act(() => { if (withDerived) failing.next(true); else source.fail(failure); });
+        expect(caught).toEqual([failure]);
+        expect(host.querySelector('#fallback')).not.toBeNull();
+        act(() => { if (withDerived) failing.next(false); else source.recover?.(); });
+        render(createElement(Boundary, { key: 'retry', children: createElement(View) }));
+        expect(host.querySelector('#view')?.textContent).toBe('10');
+        expect(caught).toEqual([failure]);
+      } finally {
+        teardown();
+        if (withDerived) input.dispose();
+        source.dispose();
+        failing.dispose();
+      }
+    });
+
     it(`reaches the nearest error boundary after a failed ${withDerived ? 'derived read' : 'direct read'}`, () => {
       const source = atom('ok');
       const input = withDerived ? derived(() => source.value) : source;

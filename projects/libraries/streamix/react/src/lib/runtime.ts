@@ -12,7 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { Readable, DependencySource, Writable } from "@epikodelabs/streamix";
-import { NO_INITIAL_VALUE, __streamixRuntime, ɵcreateDisposer, ɵtrackDisposal, waitForDisposal } from "@epikodelabs/streamix";
+import { NO_INITIAL_VALUE, __streamixRuntime, ɵcreateDisposer, ɵobserveAtomChange, ɵtrackDisposal, waitForDisposal } from "@epikodelabs/streamix";
 import { recordStreamixDevtoolsEvent, streamixDevtoolsEnabled } from "./devtools";
 
 export type AtomSnapshot = Record<string, unknown>;
@@ -432,10 +432,18 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
             for (const listener of entry!.listeners) listener();
           })
           : null;
+        const stopRecovery = stopError && ɵobserveAtomChange(source, () => {
+          if (entry.error === undefined || (source as { error?: unknown }).error !== undefined) return;
+          entry.error = undefined;
+          entry.version++;
+          entry.snapshot = { version: entry.version, value: entry.value };
+          for (const listener of entry.listeners) listener();
+        });
         const valueStop = entry.stop;
         entry.stop = ɵcreateDisposer(queue => {
           queue.run(valueStop);
           if (stopError) queue.run(stopError);
+          if (stopRecovery) queue.run(stopRecovery);
         });
       }
       entry.listeners.add(notify);

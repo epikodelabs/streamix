@@ -31,6 +31,27 @@ describe('useIterable', () => {
     source.dispose();
   });
 
+  it('invalidates its ref when a derived recovers to the same value', async () => {
+    const failing = atom(false);
+    const failure = new Error('temporary failure');
+    const source = derived(() => {
+      if (failing.value) throw failure;
+      return 10;
+    });
+    const bridge = createIterableBridge(source);
+    try {
+      expect(bridge.ref.value).toBe(10);
+      failing.next(true);
+      expect(() => bridge.ref.value).toThrow(failure);
+      failing.next(false);
+      expect(bridge.ref.value).toBe(10);
+    } finally {
+      await bridge.dispose();
+      source.dispose();
+      failing.dispose();
+    }
+  });
+
   let vueScope: EffectScope;
 
   beforeEach(() => {
