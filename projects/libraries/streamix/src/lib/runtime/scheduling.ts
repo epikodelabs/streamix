@@ -122,7 +122,12 @@ export class DefaultScheduler implements Scheduler {
     this.queuedEntries.delete(node);
     node.queued = false;
     this.queuedCount--;
-    node.flush();
+    this.isFlushing = true;
+    try {
+      node.flush();
+    } finally {
+      this.isFlushing = false;
+    }
   }
 
   queueFlush(node: SchedulableNode): void {
@@ -165,6 +170,9 @@ export class RuntimeScheduling {
     try {
       const result = fn() as T;
       if (result !== null && (typeof result === "object" || typeof result === "function") && typeof (result as any).then === "function") {
+        // The callback has already run. Observe its rejection before reporting
+        // the synchronous contract violation to the caller.
+        void Promise.resolve(result).catch(() => {});
         throw new TypeError("transaction() callback must be synchronous");
       }
       return result;
@@ -201,7 +209,15 @@ export class RuntimeScheduling {
 
 /** Single runtime-owned scheduling state. */
 export const runtimeScheduling = new RuntimeScheduling();
-export function setScheduler(scheduler: Scheduler): void { runtimeScheduling.scheduler = scheduler; }
+/** Replace the propagation scheduler between transactions, after queued work has drained. */
+export function setScheduler(scheduler: Scheduler): void {
+  const current = runtimeScheduling.scheduler;
+  if (current === scheduler) return;
+  if (runtimeScheduling.isTransactionActive() || current.isDirty) {
+    throw new Error("Cannot replace the scheduler during a transaction or while work is queued");
+  }
+  runtimeScheduling.scheduler = scheduler;
+}
 export function getScheduler(): Scheduler { return runtimeScheduling.scheduler; }
 
 export function isTransactionActive(): boolean { return runtimeScheduling.isTransactionActive(); }
