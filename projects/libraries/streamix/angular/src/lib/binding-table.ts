@@ -24,7 +24,7 @@ import {
   type RendererScheduler,
   type ScheduledBinding,
 } from './render-scheduler';
-import { combineSubscriptions, readSourceState, readViewExpression, subscribeSourceError, viewValue } from './view-value';
+import { combineSubscriptions, lastSourceValue, readSourceState, readViewExpression, subscribeSourceError, viewValue } from './view-value';
 import { ɵsxCurrentRenderErrorSink } from './error-delivery';
 import { registerSxConstruction } from './block-construction';
 
@@ -104,11 +104,15 @@ export class SxBindingTable {
     this.assertLiveSlot(slot);
     this.unbind(slot);
 
-    // Delivery contract: a failed source delivers at setup; pending and
-    // completed sources bind undefined like any other pending view read.
+    // Delivery contract: a failed source delivers at setup; pending sources
+    // bind undefined; a completed source keeps its final emission.
     const state = readSourceState(source);
     if (state.status === "failed") throw state.error;
-    const initial = (state.status === "value" ? viewValue(state.value) : undefined) as T;
+    const initial = (state.status === "value"
+      ? viewValue(state.value)
+      : state.status === "completed"
+        ? lastSourceValue(source)
+        : undefined) as T;
 
     this.writers[slot] = write as BindingWriter;
     this.equals[slot] = equal as BindingEquals;
@@ -163,7 +167,20 @@ export class SxBindingTable {
     this.assertLiveSlot(slot);
     this.unbind(slot);
 
-    const readView = () => readViewExpression(sources, read);
+    const readView = () => {
+      try {
+        return readViewExpression(sources, read);
+      } catch (error) {
+        // A completed source keeps its final emission, but generated readers
+        // still evaluate `.value`. Reuse the last successful expression result
+        // unless a source actually failed.
+        const states = sources.map(readSourceState);
+        const failed = states.find(state => state.status === "failed");
+        if (failed) throw failed.error;
+        if (states.some(state => state.status === "completed")) return this.rendered[slot] as T;
+        throw error;
+      }
+    };
     const initial = readView();
 
     this.readers[slot] = readView as BindingReader;
@@ -280,6 +297,10 @@ export class SxBindingTable {
       let subscribing = true;
       const subscription = source.subscribe(() => {
         if (!this.destroyed && !subscribing) {
+          // A successful emission clears a stored failure. The slot re-reads
+          // every source on flush, so a sibling that is still failed delivers
+          // its error again instead of staying masked.
+          this.slotErrors[slot] = undefined;
           this.markSlotDirty(slot);
         }
       });
