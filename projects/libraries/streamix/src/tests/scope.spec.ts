@@ -17,6 +17,7 @@ import {
   setCurrentScope,
   startWith,
   transaction,
+  __streamixRuntime,
   type Scope
 } from '@epikodelabs/streamix';
 
@@ -1206,6 +1207,42 @@ describe('Scope System', () => {
       await delay();
       expect(s.doubled).toBe(8);
       s.dispose();
+    });
+
+    it('should defer uninitialized inputs and route failed reads into the member error state', async () => {
+      const s = scope({
+        a: atom<number>(),
+        sum: (self: any) => self.a + 1,
+      });
+
+      expect(s.sum as unknown).toBe(NO_INITIAL_VALUE);
+
+      s.a = 4;
+      await delay();
+      expect(s.sum).toBe(5);
+      s.dispose();
+
+      const failed = atom(1);
+      failed.fail(new Error('boom'));
+      const t = scope({
+        source: failed,
+        mapped: (self: any) => self.source + 1,
+      });
+
+      // Construction succeeds; the failure belongs to the derived member.
+      expect(() => t.mapped).toThrowError('boom');
+      t.dispose();
+      failed.dispose();
+    });
+
+    it('should dispose built-in loading and dirty atoms when construction fails', () => {
+      const before = __streamixRuntime.graph.size;
+
+      expect(() => scope({ value: 1 }, () => {
+        throw new Error('setup failed');
+      })).toThrowError('setup failed');
+
+      expect(__streamixRuntime.graph.size).toBe(before);
     });
 
     it('should support atomExpr for atoms without an initial value', async () => {

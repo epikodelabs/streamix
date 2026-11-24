@@ -35,6 +35,12 @@ import { ɵcreateDisposer } from "../utils/disposal";
 
 const DYNAMIC_EXPR = Symbol("streamix.dynamicExpr");
 const METHOD = Symbol("streamix.method");
+/**
+ * Dynamic members whose construction-time probe hit a failed dependency.
+ * Their error is member state; the eager initialization pass must not treat
+ * reading them as a scope() construction failure.
+ */
+const DEFERRED_MEMBER_ERRORS = new WeakSet<object>();
 const RESERVED_SCOPE_KEYS = new Set<PropertyKey>([
   "type", "parent", "cleanups", "snapshot", "dispose",
   "loading", "dirty", "get", "set", "subscribeTo",
@@ -89,6 +95,12 @@ function isExprMarkerOrDynamic(value: any): value is AtomExpr | DerivedExpr | Pi
 
 function unwrapDynamicValue<T>(value: T | Readable<T>): T {
   return isAtom(value) ? value.value : value as T;
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return value != null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function";
 }
 
 type ScopeAtomReader = <T>(atom: Readable<T>) => T;
@@ -185,27 +197,47 @@ function evaluateExprMarker(
       initialDependencies.add(atomInstance as Readable<any>);
       // Scope construction may seed from a flow that has not emitted yet.
       // The derived node installed below still tracks its first emission.
-      return atomInstance.safeValue;
+      return atomInstance.value;
     });
     const evaluateDynamic = (self: any) => marker.fn(self, atoms);
-    const { result: value, dependencies: trackedDependencies } = trackDependencies(
+    // Evaluating the callback now lets an atom- or marker-valued formula be
+    // returned as itself. A pending input leaves the member pending, and a
+    // failed input must become the member's error state rather than abort
+    // scope construction; the derived node below replays both cases and
+    // subscribes the dependencies that were read before the interruption.
+    const probe = trackDependencies(
       () => evaluateDynamic(initialScope),
-      { allowUnavailable: true },
+      { allowUnavailable: true, captureErrors: true },
     );
-    for (const dependency of trackedDependencies) {
+    const value = probe.result;
+    const hasProbeError = "error" in probe;
+    const probeError = probe.error;
+    for (const dependency of probe.dependencies) {
       initialDependencies.add(dependency);
     }
 
-    if (isAtomLike(value)) {
-      return value;
+    if (!hasProbeError) {
+      if (isAtomLike(value)) {
+        return value;
+      }
+
+      if (isExprMarkerBase(value)) {
+        return evaluateExprMarker(value, scopeRef, atoms);
+      }
     }
 
-    if (isExprMarkerBase(value)) {
-      return evaluateExprMarker(value, scopeRef, atoms);
+    // Only a failed dependency belongs to the member's error channel.
+    // Circular formulas, async callbacks, and other programmer errors must
+    // still reject the scope() call itself.
+    if (hasProbeError) {
+      const dependencyFailure = [...initialDependencies].some(
+        dependency => (dependency as { error?: unknown }).error === probeError,
+      );
+      if (!dependencyFailure) throw probeError;
     }
 
     let seeded = true;
-    return derived((derivedSelf) => {
+    const member = derived((derivedSelf) => {
       const attachInitialDependencies = () => {
         for (const dependency of initialDependencies) {
           derivedSelf.read(dependency);
@@ -214,19 +246,24 @@ function evaluateExprMarker(
 
       if (seeded) {
         seeded = false;
-        if (value && typeof (value as Promise<any>).then === "function") {
+        if (isThenable(value)) {
           throw new Error("scope() derived callbacks must return synchronously. Use flowExpr()/flow() for async work.");
         }
         attachInitialDependencies();
+        if (hasProbeError) throw probeError;
         return unwrapDynamicValue(value as any);
       }
 
       const inner = evaluateDynamic(createTrackedScope(scopeRef, derivedSelf.read.bind(derivedSelf)));
-      if (inner && typeof (inner as Promise<any>).then === "function") {
+      if (isThenable(inner)) {
         throw new Error("scope() derived callbacks must return synchronously. Use flowExpr()/flow() for async work.");
       }
       return unwrapDynamicValue(inner as any);
     });
+    // The eager member-initialization pass reads every member; a failed
+    // dependency has already been recorded on this member's error channel.
+    if (hasProbeError) DEFERRED_MEMBER_ERRORS.add(member);
+    return member;
   }
   throw new Error("Unknown expression marker");
 }
@@ -712,6 +749,10 @@ function createScopeInternal<T extends Record<string, any>>(
 
     newScope._rawState["loading"] = loadingAtom;
     newScope._rawState["dirty"] = dirtyAtom;
+    // Factory, setup, or eager formula evaluation can throw below. Register
+    // these before any user code runs so disposeScope() releases them too.
+    newScope.cleanups.add(() => loadingAtom.dispose());
+    newScope.cleanups.add(() => dirtyAtom.dispose());
 
     const getScopeItem = (key: string | symbol): any => {
       let current = newScope._rawState[key];
@@ -795,7 +836,15 @@ function createScopeInternal<T extends Record<string, any>>(
 
     for (const key of Reflect.ownKeys(newScope._rawState)) {
       if (isExprMarkerOrDynamic(newScope._rawState[key])) {
-        void (newScope as any)[key];
+        try {
+          void (newScope as any)[key];
+        } catch (error) {
+          // A member whose dependency failed records that failure on its own
+          // error channel; construction continues. Anything else (circular
+          // formulas, async callbacks) still rejects the scope() call.
+          const member = newScope._rawState[key];
+          if (!DEFERRED_MEMBER_ERRORS.has(member as object)) throw error;
+        }
       }
     }
 
@@ -818,9 +867,6 @@ function createScopeInternal<T extends Record<string, any>>(
     if (newScope._pendingCount === 0 && loadingAtom.value !== false) {
       loadingAtom.next(false);
     }
-
-    newScope.cleanups.add(() => loadingAtom.dispose());
-    newScope.cleanups.add(() => dirtyAtom.dispose());
 
     return newScope as any;
   } catch (err) {
