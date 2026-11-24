@@ -1,7 +1,7 @@
 import { normalizeError } from "../atoms";
 import { flow, type Readable } from "../atoms/atom";
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
-import { createAsyncCoordinator } from "../utils";
+import { createAsyncCoordinator, raceNext } from "../utils";
 
 /**
  * Combines multiple sources and emits a tuple containing the latest values
@@ -19,7 +19,7 @@ import { createAsyncCoordinator } from "../utils";
 export function combineLatest<T extends unknown[] = any[]>(
   ...sources: Array<PipeInput<T[number]>>
 ): Readable<T> {
-  return flow<T>(async function* () {
+  return flow<T>(async function* (signal) {
     if (sources.length === 0) return;
 
     const iterators = sources.map((s) =>
@@ -32,8 +32,8 @@ export function combineLatest<T extends unknown[] = any[]>(
     let completedCount = 0;
 
     try {
-      while (completedCount < sources.length) {
-        const result = await runner.next();
+      while (completedCount < sources.length && !signal.aborted) {
+        const result = await raceNext(runner, signal);
 
         if (result.done) break;
 
