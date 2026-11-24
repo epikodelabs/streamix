@@ -139,11 +139,11 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
   };
 
   void (async () => {
-    const parts = String(options["delegateTarget"] ?? "").split(":");
+    const parts = String(options["delegateTarget"] ?? "").split(":").map(part => part.trim());
     const [project, target] = parts;
     const sourceRoot = String(options["sourceRoot"] ?? "");
     const introspection = options["introspection"] === true;
-    if (parts.length !== 2 || !project?.trim() || !target?.trim()) {
+    if (parts.length !== 2 || !project || !target) {
       subscriber.error(new Error("delegateTarget must be formatted as \"project:target\"."));
       return;
     }
