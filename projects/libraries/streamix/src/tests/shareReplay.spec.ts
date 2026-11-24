@@ -16,6 +16,19 @@ const emptySource = <T>(): AsyncIterator<T> => ({
   next: async () => DONE,
 });
 
+describe('shareReplay early cancellation', () => {
+  it('closes the upstream iterator when returned before the first read', async () => {
+    const returned = jasmine.createSpy('return').and.resolveTo(DONE);
+    const source: AsyncIterator<number> = {
+      next: async () => NEXT(1),
+      return: returned,
+    };
+    const iterator = shareReplay<number>(1).apply(source);
+    await iterator.return!();
+    expect(returned).toHaveBeenCalledTimes(1);
+  });
+});
+
 function controlledSource<T>() {
   let resolve!: (result: IteratorResult<T>) => void;
   let reject!: (error: Error) => void;
