@@ -13,11 +13,6 @@
   <h1>Streamix DOM intersection benchmarks</h1>
   <p>Results are also printed with <code>console.table()</code>.</p>
   <pre id="results">Running…</pre>
-  <!-- Holds the load event open until browser-runner.ts fetches
-       /benchmark-done, so the --dump-dom readout fires after the results
-       are written. Headless dump-dom does not tick rendering frames, so
-       nothing in the measurement may depend on rAF. -->
-  <img src="/benchmark-hold" alt="" style="display:none">
   <script type="module" src="./browser-runner.ts"></script>
 </body>
 </html>

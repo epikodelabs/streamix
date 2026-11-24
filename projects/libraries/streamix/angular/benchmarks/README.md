@@ -9,9 +9,8 @@ The browser runner currently executes:
 - `sx/coalesced-100-writes`
 - `sx/keyed-reorder-N`
 
-The cases are browser modules, so a browser is the only place they run. One
-command does the whole thing — starts Vite, drives the installed Chrome
-headlessly, prints the table, and shuts everything down:
+The command starts Vite, runs the benchmarks in Playwright's headless
+Chromium, prints the table, and shuts everything down.
 
 ```bash
 npm run bench:angular
@@ -41,10 +40,10 @@ Repeat runs vary with the machine's state — CPU boost, thermal, background
 load — by up to 2× on these short loops; compare repeats from one sitting,
 never single runs, and never across tabs or machines.
 
-The headless runner reads the results out of the page after the load event, so
-a case has to finish synchronously — `runBenchmark` does. Serve it through the
-script, not a hand-typed `vite` path: Vite accepts a wrong `--root` without
-checking it exists, then answers every request with 404.
+The headless runner waits for the page to publish its results. It uses the
+same Chromium installation as the tests. Run `npm run test:install-browser` if
+you need to install it, or set `CHROME_PATH` (or `CHROME_BIN`) to use a Chrome
+or Chromium executable of your choice.
 
 Comparative adapters belong behind the workload contract in
 `external-adapter.ts`. Only compare implementations when they render identical

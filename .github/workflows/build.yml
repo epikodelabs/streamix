@@ -51,6 +51,11 @@ jobs:
       - name: Install browser binaries for testify
         run: npm run test:install-browser
 
+      - name: Smoke-test benchmark launchers
+        run: |
+          npm run bench:angular -- --samples=1 --warmup=1 --rows=8 --reorders=3 --scalar=10 --coalesced=10
+          npm run bench:dom -- --targets=8 --batches=2 --nodesPerBatch=4 --samples=1
+
       - name: Test
         run: npm test
 
