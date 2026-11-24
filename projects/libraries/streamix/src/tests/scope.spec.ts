@@ -1262,6 +1262,26 @@ describe('Scope System', () => {
       s.dispose();
     });
 
+    it('omits a member that reverts to pending and keeps a ready undefined', () => {
+      const gate = atom(false);
+      const pending = atom<number>();
+      const s = scope({
+        conditional: derivedExpr(() => gate.value ? pending.value : 42),
+        ready: atomExpr<number | undefined>(undefined),
+      });
+      try {
+        expect(s.snapshot()).toEqual({ conditional: 42, ready: undefined });
+        gate.next(true);
+        const snapshot = s.snapshot();
+        expect(Object.hasOwn(snapshot, 'conditional')).toBeFalse();
+        expect(Object.hasOwn(snapshot, 'ready')).toBeTrue();
+      } finally {
+        s.dispose();
+        gate.dispose();
+        pending.dispose();
+      }
+    });
+
     it('should support atomExpr for atoms without an initial value', async () => {
       const s = scope({
         user: atomExpr<string>()
