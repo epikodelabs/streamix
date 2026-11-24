@@ -26,6 +26,15 @@ describe('Angular benchmark harness', () => {
     expect(destroy).toHaveBeenCalledTimes(1);
   });
 
+  it('reports infinite throughput for a nonempty sample below timer resolution', () => {
+    spyOn(performance, 'now').and.returnValue(0);
+    const benchmark = { name: 'fixture', setup: () => ({ run() {}, destroy() {} }) };
+
+    expect(runBenchmark(benchmark, { iterations: 100, samples: 1, warmup: 0 }))
+      .toEqual(jasmine.objectContaining({ medianMs: 0, opsPerSecond: Number.POSITIVE_INFINITY }));
+    expect(runBenchmark(benchmark, { iterations: 0, samples: 1, warmup: 0 }).opsPerSecond).toBe(0);
+  });
+
   it('destroys an instance when a measured run throws', () => {
     const destroy = jasmine.createSpy('destroy');
     const run = () => { throw new Error('failed sample'); };

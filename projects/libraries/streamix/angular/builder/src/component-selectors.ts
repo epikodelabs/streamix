@@ -45,7 +45,7 @@ function visitReferences(
   if (ts.isArrayLiteralExpression(node) || ts.isTupleTypeNode(node)) {
     for (const element of node.elements) visitReferences(element, checker, visitClass, seen);
   } else if (ts.isSpreadElement(node) || ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
-      ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
+      ts.isTypeAssertionExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
     visitReferences(node.expression, checker, visitClass, seen);
   } else if (ts.isTypeOperatorNode(node)) {
     visitReferences(node.type, checker, visitClass, seen);
@@ -70,7 +70,7 @@ function visitReferences(
   }
 }
 
-/** Follows statically declared factories without executing user code. */
+/** Follows statically declared factories. Computed factories and calls inside factory bodies are not evaluated. */
 function visitForwardRef(
   node: ts.Node | undefined,
   checker: ts.TypeChecker,
@@ -79,6 +79,12 @@ function visitForwardRef(
 ): void {
   if (!node || seen.has(node)) return;
   seen.add(node);
+
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) ||
+      ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
+    visitForwardRef(node.expression, checker, visitClass, seen);
+    return;
+  }
 
   if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node)) {
     const body = node.body;

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import fsPromises, { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -40,25 +41,38 @@ describe('virtual application delegate paths', () => {
   });
 
   for (const [framework, builder] of Object.entries({ angular, react, vue })) {
-    it(`replays source edits after the initial copy for ${framework}`, async () => {
+    it(`replays source edits after the initial copy using fallback watchers for ${framework}`, async () => {
       const dist = join(process.cwd(), 'dist');
       await mkdir(dist, { recursive: true });
       const workspace = await mkdtemp(join(dist, 'streamix-startup-watch-'));
-      const authored = join(workspace, sourceRoot, 'fixture.txt');
-      const generated = join(workspace, virtualRoot, 'fixture.txt');
+      const authored = join(workspace, sourceRoot, 'nested', 'fixture.txt');
+      const generated = join(workspace, virtualRoot, 'nested', 'fixture.txt');
+      const originalWatch = fs.watch;
       const originalCopy = fsPromises.cp;
+      let watchingNestedDirectory = false;
+      spyOn(fs, 'watch').and.callFake((...args: unknown[]) => {
+        const [filename, options] = args;
+        if (filename === join(workspace, sourceRoot) && typeof options === 'object' && options !== null && 'recursive' in options && options.recursive) {
+          throw new Error('Recursive watching unavailable in this fixture');
+        }
+        if (filename === join(workspace, sourceRoot, 'nested')) watchingNestedDirectory = true;
+        return Reflect.apply(originalWatch, fs, args);
+      });
       let edited = false;
       const delegateStopped = Promise.withResolvers<void>();
       spyOn(fsPromises, 'cp').and.callFake(async (source, destination, options) => {
         await originalCopy(source, destination, options);
         if (!edited && source === join(workspace, sourceRoot)) {
+          expect(watchingNestedDirectory).toBeTrue();
           edited = true;
           await writeFile(authored, 'edited during generation');
+          // Let the watcher deliver the event while the initial copy is still in flight.
+          await delay(100);
         }
       });
       syncBuiltinESMExports();
       try {
-        await mkdir(join(workspace, sourceRoot), { recursive: true });
+        await mkdir(join(workspace, sourceRoot, 'nested'), { recursive: true });
         await writeFile(authored, 'initial');
         await writeFile(join(workspace, sourceRoot, 'main.ts'), 'export {};');
         if (framework === 'angular') {
@@ -92,13 +106,68 @@ describe('virtual application delegate paths', () => {
         }
         await delegateStopped.promise;
       } finally {
+        fs.watch = originalWatch;
         fsPromises.cp = originalCopy;
         syncBuiltinESMExports();
         await rm(workspace, { recursive: true, force: true });
       }
     }, 30_000);
 
-    for (const delegateTarget of ['demo:application:extra', 'demo:', ':application']) {
+    it(`closes source watchers and reports initial generation errors for ${framework}`, async () => {
+      const dist = join(process.cwd(), 'dist');
+      await mkdir(dist, { recursive: true });
+      const workspace = await mkdtemp(join(dist, 'streamix-failed-startup-'));
+      const authored = join(workspace, sourceRoot);
+      const originalWatch = fs.watch;
+      const originalCopy = fsPromises.cp;
+      const close = jasmine.createSpy('close source watcher');
+      spyOn(fs, 'watch').and.callFake((...args: unknown[]) => {
+        const [filename] = args;
+        const watcher: fs.FSWatcher = Reflect.apply(originalWatch, fs, args);
+        if (filename === authored) {
+          const closeWatcher = watcher.close.bind(watcher);
+          watcher.close = () => { close(); closeWatcher(); };
+        }
+        return watcher;
+      });
+      spyOn(fsPromises, 'cp').and.callFake(async (source, destination, options) => {
+        if (source === authored) throw new Error('initial generation fixture failed');
+        await originalCopy(source, destination, options);
+      });
+      syncBuiltinESMExports();
+      try {
+        await mkdir(authored, { recursive: true });
+        await writeFile(join(authored, 'main.ts'), 'export {};');
+        if (framework === 'angular') {
+          await writeFile(join(authored, '../tsconfig.app.json'),
+            JSON.stringify({ compilerOptions: { types: [] }, include: ['src/**/*.ts'] }));
+        }
+
+        const host = new TestingArchitectHost(workspace, workspace);
+        host.addBuilder('fixture:streamix', builder);
+        const delegate = jasmine.createSpy('delegate').and.returnValue({ success: true });
+        host.addBuilder('fixture:delegate', createBuilder(delegate));
+        host.addTarget({ project: 'demo', target: 'build' }, 'fixture:streamix', {
+          sourceRoot, delegateTarget: 'demo:delegate', watch: true,
+        });
+        host.addTarget({ project: 'demo', target: 'delegate' }, 'fixture:delegate', {});
+        const run = await new Architect(host).scheduleTarget({ project: 'demo', target: 'build' });
+        try {
+          await expectAsync(run.result).toBeRejectedWithError('initial generation fixture failed');
+          expect(close).toHaveBeenCalledTimes(1);
+          expect(delegate).not.toHaveBeenCalled();
+        } finally {
+          await run.stop();
+        }
+      } finally {
+        fs.watch = originalWatch;
+        fsPromises.cp = originalCopy;
+        syncBuiltinESMExports();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    });
+
+    for (const delegateTarget of ['demo:application:extra', 'demo', 'demo:', ':application', 'demo: ']) {
       it(`rejects malformed delegate target ${delegateTarget} for ${framework}`, async () => {
         const workspace = process.cwd();
         const host = new TestingArchitectHost(workspace, workspace);
@@ -106,7 +175,7 @@ describe('virtual application delegate paths', () => {
         host.addTarget({ project: 'demo', target: 'build' }, 'fixture:streamix', { sourceRoot, delegateTarget });
         const run = await new Architect(host).scheduleTarget({ project: 'demo', target: 'build' });
         try {
-          await expectAsync(run.result).toBeRejectedWithError(/delegateTarget/);
+          await expectAsync(run.result).toBeRejectedWithError(/project:target/);
         } finally {
           await run.stop();
         }
