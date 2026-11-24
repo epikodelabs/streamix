@@ -150,10 +150,10 @@ function startSourceWatcher(
  * application build or dev server.
  */
 const applicationBuilder = createBuilder(async function* (options, context) {
-  const parts = String(options['delegateTarget'] ?? '').split(':');
+  const parts = String(options['delegateTarget'] ?? '').split(':').map(part => part.trim());
   const [project, target] = parts;
 
-  if (parts.length !== 2 || !project?.trim() || !target?.trim()) {
+  if (parts.length !== 2 || !project || !target) {
     throw new Error('delegateTarget must be formatted as "project:target".');
   }
 
