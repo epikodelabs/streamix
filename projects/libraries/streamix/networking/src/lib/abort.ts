@@ -23,8 +23,8 @@ export function onAbort(
   return () => signal.removeEventListener('abort', handler);
 }
 
-export function combineSignals(...signals: AbortSignal[]): AbortSignal {
-  const active = signals.filter(Boolean);
+export function combineSignals(...signals: Array<AbortSignal | null | undefined>): AbortSignal {
+  const active = signals.filter((signal): signal is AbortSignal => !!signal);
   if (active.length === 0) return new AbortController().signal;
   if (active.length === 1) return active[0];
 
