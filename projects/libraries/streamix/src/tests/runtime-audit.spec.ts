@@ -1,5 +1,5 @@
 import {
-  atom, bufferCount, concatMap, createOperator, DONE, exhaustMap, fork, mergeMap, NEXT,
+  atom, bufferCount, concatMap, createAsyncPushable, createOperator, DONE, exhaustMap, fork, mergeMap, NEXT,
   pipe, select, switchMap, take, takeUntil,
 } from '@epikodelabs/streamix';
 
@@ -75,6 +75,21 @@ describe('Streamix runtime audit regressions', () => {
     await predicate.promise;
     expect(handler).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves the first pending switchMap pull before settling the second on return', async () => {
+    const source = createAsyncPushable<number>();
+    const output = switchMap<number, number>(value => [value]).apply(source);
+    const first = output.next();
+    const second = output.next();
+    source.push(7);
+
+    try {
+      expect(await within(first)).toEqual(NEXT(7));
+    } finally {
+      await within(output.return!());
+    }
+    expect(await within(second)).toEqual(DONE);
   });
 
   it('disposes a switchMap flow after superseding an unresolved projection', async () => {

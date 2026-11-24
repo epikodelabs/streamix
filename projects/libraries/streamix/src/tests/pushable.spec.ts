@@ -26,6 +26,24 @@ describe('createAsyncPushable', () => {
     expect(await second).toEqual(DONE);
   });
 
+  it('settles both pending reads on explicit return', async () => {
+    const source = createAsyncPushable<number>();
+    const reads = [source.next(), source.next()];
+    expect(await source.return!()).toEqual(DONE);
+    expect(await Promise.all(reads)).toEqual([DONE, DONE]);
+  });
+
+  it('rejects both pending reads on explicit throw', async () => {
+    const source = createAsyncPushable<number>();
+    const reads = Promise.allSettled([source.next(), source.next()]);
+    const error = new Error('injected error');
+    await expectAsync(source.throw!(error)).toBeRejectedWith(error);
+    expect(await reads).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+  });
+
   it('is an AsyncIterable (Symbol.asyncIterator returns self)', async () => {
     const pushable = createAsyncPushable<number>();
 
