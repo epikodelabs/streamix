@@ -6,7 +6,8 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  * This terminal operator consumes every value, retaining the minimum seen so far as the stream progresses.
  * A comparator may be provided to customize how values are ordered (asynchronous comparators are supported).
  * Once the source completes, the minimum is emitted exactly once; empty sources result in `DONE` without emission.
- * With the default comparator, a `NaN` input keeps the result `NaN` regardless of its position.
+ * With the default comparator, a `NaN` input keeps the result `NaN` regardless of its position. A custom comparator controls NaN ordering.
+ * If it returns NaN (for example, from subtraction), the current result is retained.
  *
  * @template T The type of the values in the source stream.
  * @param comparator Optional comparison function. It should return a negative number when `a < b`, zero when equal,

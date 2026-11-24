@@ -1,8 +1,7 @@
 import { refreshApplication, watchLibraries } from './watch-libraries';
 import { createBuilder, type Target } from '@angular-devkit/architect';
-import { existsSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, readdirSync, watch, type FSWatcher } from 'node:fs';
 import { virtualApplicationPathOverrides } from '@epikodelabs/streamix/compiler';
-import { readdir } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 
 import { generateProject, regenerateAngularFiles } from './generate-project';
@@ -26,7 +25,7 @@ interface ObservableLike<T> {
 
 interface BuilderRunLike<T> {
   readonly output: ObservableLike<T>;
-  stop(): void;
+  stop(): Promise<void>;
 }
 
 /**
@@ -35,29 +34,34 @@ interface BuilderRunLike<T> {
  */
 async function* delegateOutputs<T>(
   run: BuilderRunLike<T>,
+  signal: AbortSignal,
 ): AsyncGenerator<T> {
   const pending: T[] = [];
   let failure: unknown;
   let finished = false;
   let notify: (() => void) | undefined;
 
-  const subscription = run.output.subscribe({
-    next: (output) => {
-      pending.push(output);
-      notify?.();
-    },
-    error: (error) => {
-      failure = error;
-      notify?.();
-    },
-    complete: () => {
-      finished = true;
-      notify?.();
-    },
-  });
-
+  const wake = () => notify?.();
+  signal.addEventListener('abort', wake, { once: true });
+  let subscription: { unsubscribe(): void } | undefined;
   try {
-    while (!finished || pending.length > 0) {
+    if (signal.aborted) return;
+    subscription = run.output.subscribe({
+      next: (output) => {
+        pending.push(output);
+        notify?.();
+      },
+      error: (error) => {
+        failure = error;
+        notify?.();
+      },
+      complete: () => {
+        finished = true;
+        notify?.();
+      },
+    });
+
+    while (!signal.aborted && (!finished || pending.length > 0)) {
       if (pending.length > 0) {
         yield pending.shift() as T;
       } else if (failure) {
@@ -69,8 +73,12 @@ async function* delegateOutputs<T>(
       }
     }
   } finally {
-    subscription.unsubscribe();
-    run.stop();
+    signal.removeEventListener('abort', wake);
+    try {
+      subscription?.unsubscribe();
+    } finally {
+      await run.stop();
+    }
   }
 }
 
@@ -142,7 +150,7 @@ function startSourceWatcher(
     watchers.push(watcher);
   };
 
-  const watchEachDirectory = async (rootDirectory: string): Promise<void> => {
+  const watchEachDirectory = (rootDirectory: string): void => {
     const directories = [rootDirectory];
 
     while (directories.length > 0) {
@@ -150,7 +158,7 @@ function startSourceWatcher(
       let entries;
 
       try {
-        entries = await readdir(directory, { withFileTypes: true });
+        entries = readdirSync(directory, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -180,7 +188,7 @@ function startSourceWatcher(
     context.logger.warn(
       `Streamix rebuild hook fell back to per-directory watching for ${sourceRoot}.`,
     );
-    void watchEachDirectory(rootDirectory);
+    watchEachDirectory(rootDirectory);
   }
 
   return () => {
@@ -199,9 +207,10 @@ function startSourceWatcher(
  * application build or dev server.
  */
 const applicationBuilder = createBuilder(async function* (options, context) {
-  const [project, target] = String(options['delegateTarget'] ?? '').split(':');
+  const parts = String(options['delegateTarget'] ?? '').split(':');
+  const [project, target] = parts;
 
-  if (!project || !target) {
+  if (parts.length !== 2 || !project?.trim() || !target?.trim()) {
     throw new Error('delegateTarget must be formatted as "project:target".');
   }
 
@@ -228,24 +237,6 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   const generate = () => generateProject({
     sourceRoot, introspection, lowering, tsConfig, workspaceRoot: context.workspaceRoot,
   });
-  await generate();
-
-  if (!serving) {
-    Object.assign(delegateOptions, virtualApplicationPathOverrides(
-      configured, delegateOptions, sourceRoot, virtualRoot,
-      path => existsSync(resolve(context.workspaceRoot, path)),
-    ));
-    delegateOptions['browser'] ??= configured['browser'] ?? `${virtualRoot}/main.ts`;
-    delegateOptions['tsConfig'] = virtualTsConfig;
-  }
-
-  // `buildDelegateOptions` returns plain JSON values; architect types its
-  // options map with a recursion this module deliberately does not import.
-  const run = await context.scheduleTarget(
-    delegate,
-    delegateOptions as Parameters<typeof context.scheduleTarget>[1],
-  );
-
   // Rebuild hook: re-run the generator when its source inputs change. The
   // delegate (dev-server or watch build) rebuilds on its own once the
   // regenerated virtual component is rewritten. A mid-edit save can fail
@@ -253,35 +244,58 @@ const applicationBuilder = createBuilder(async function* (options, context) {
   // retries on the next change.
   const shouldWatch = shouldWatchSources(serving ? 'dev-server' : target, context.target?.target, delegateOptions['watch']);
   const incremental = lowering && tsConfig === undefined;
-  let stopped = false;
-  let rebuildQueue = Promise.resolve();
-  let stopWatcher: () => void = () => undefined;
-  let stopLibraries: () => void = () => undefined;
-  if (shouldWatch) {
-    stopLibraries = watchLibraries(context.workspaceRoot, sourceRoot, () => {
-      rebuildQueue = rebuildQueue.then(async () => {
-        if (!stopped) await refreshApplication(context.workspaceRoot, sourceRoot,
-          (workspace, root, files) => incremental ? regenerateAngularFiles(workspace, root, files, introspection) : generate());
-      }).catch(error => context.logger.warn(`Streamix library update failed: ${String(error)}`));
-    }, message => context.logger.warn(message));
-    stopWatcher = startSourceWatcher(context, sourceRoot, paths => {
-      rebuildQueue = rebuildQueue.then(async () => {
-        if (stopped) return;
-        if (incremental && paths && !paths.some(path => path.endsWith('.html'))) {
-          await regenerateAngularFiles(context.workspaceRoot, sourceRoot, paths, introspection);
-        } else {
-          await generate();
-        }
-      }).catch(error => context.logger.warn(`Streamix Angular source update failed: ${String(error)}`));
-    });
-  }
-
+  const lifetime = new AbortController();
+  const stops: Array<() => void> = [];
+  const stop = () => {
+    lifetime.abort();
+    for (const stopWatcher of stops.splice(0).reverse()) stopWatcher();
+  };
+  context.addTeardown(stop);
   try {
-    yield* delegateOutputs(run);
+    // Register the watchers before the queued initial generation starts.
+    const initialGeneration = Promise.resolve().then(generate);
+    let rebuildQueue = initialGeneration.then(() => undefined, stop);
+    if (shouldWatch) {
+      stops.push(watchLibraries(context.workspaceRoot, sourceRoot, () => {
+        rebuildQueue = rebuildQueue.then(async () => {
+          if (!lifetime.signal.aborted) await refreshApplication(context.workspaceRoot, sourceRoot,
+            (workspace, root, files) => incremental ? regenerateAngularFiles(workspace, root, files, introspection) : generate());
+        }).catch(error => context.logger.warn(`Streamix library update failed: ${String(error)}`));
+      }, message => context.logger.warn(message)));
+      stops.push(startSourceWatcher(context, sourceRoot, paths => {
+        rebuildQueue = rebuildQueue.then(async () => {
+          if (lifetime.signal.aborted) return;
+          if (incremental && paths && !paths.some(path => path.endsWith('.html'))) {
+            await regenerateAngularFiles(context.workspaceRoot, sourceRoot, paths, introspection);
+          } else {
+            await generate();
+          }
+        }).catch(error => context.logger.warn(`Streamix Angular source update failed: ${String(error)}`));
+      }));
+    }
+
+    await initialGeneration;
+    if (lifetime.signal.aborted) return;
+
+    if (!serving) {
+      Object.assign(delegateOptions, virtualApplicationPathOverrides(
+        configured, delegateOptions, sourceRoot, virtualRoot,
+        path => existsSync(resolve(context.workspaceRoot, path)),
+      ));
+      delegateOptions['browser'] ??= configured['browser'] ?? `${virtualRoot}/main.ts`;
+      delegateOptions['tsConfig'] = virtualTsConfig;
+    }
+
+    // `buildDelegateOptions` returns plain JSON values; architect types its
+    // options map with a recursion this module deliberately does not import.
+    const run = await context.scheduleTarget(
+      delegate,
+      delegateOptions as Parameters<typeof context.scheduleTarget>[1],
+    );
+
+    yield* delegateOutputs(run, lifetime.signal);
   } finally {
-    stopped = true;
-    stopLibraries();
-    stopWatcher();
+    stop();
   }
 });
 

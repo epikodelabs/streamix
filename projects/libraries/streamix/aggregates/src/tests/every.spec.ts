@@ -72,32 +72,34 @@ describe('every', () => {
     it('should complete after emitting true when all values satisfy the predicate', async () => {
         const predicate = (value: number) => value > 0;
         const everyResult = pipe(source, every(predicate));
-        let completed = false;
-        void (async () => {
-            for await (const _ of everyResult) {
-                void _;
-                completed = true;
-            }
+        const results: boolean[] = [];
+        const completion = (async () => {
+            for await (const value of everyResult) results.push(value);
         })();
         subject.next(1);
         subject.next(2);
         subject.dispose(); // All values > 0, should emit true and complete
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(completed).toBe(true);
+        try {
+            await completion;
+            expect(results).toEqual([true]);
+        } finally {
+            subject.dispose();
+        }
     });
     it('should complete after emitting false if any value does not satisfy the predicate', async () => {
         const predicate = (value: number) => value > 0;
         const everyResult = pipe(source, every(predicate));
-        let completed = false;
-        void (async () => {
-            for await (const _ of everyResult) {
-                void _;
-                completed = true;
-            }
+        const results: boolean[] = [];
+        const completion = (async () => {
+            for await (const value of everyResult) results.push(value);
         })();
         subject.next(1);
         subject.next(-1); // Does not satisfy predicate, should emit false and complete
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(completed).toBe(true);
+        try {
+            await completion;
+            expect(results).toEqual([false]);
+        } finally {
+            subject.dispose();
+        }
     });
 });

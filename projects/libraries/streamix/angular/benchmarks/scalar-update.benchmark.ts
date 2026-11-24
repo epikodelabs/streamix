@@ -19,6 +19,7 @@ export const rawDomTextCase: BenchmarkCase = {
     const text = document.createTextNode('');
 
     return {
+      // Keep the raw DOM timing focused on the writes.
       run(iterations) {
         for (let index = 0; index < iterations; index += 1) {
           text.data = String(index);

@@ -3,9 +3,8 @@ import { createBuilder, type BuilderOutput, type Target } from "@angular-devkit/
 import { Observable } from "rxjs";
 import { generateReactProject, regenerateReactFiles } from "./generate-project";
 import { shouldWatchSources } from "./options";
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { virtualApplicationPathOverrides } from "@epikodelabs/streamix/compiler";
-import { readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 
 interface ObservableLike<T> {
@@ -78,13 +77,13 @@ function startSourceWatcher(
     watchers.push(watcher);
   };
 
-  const watchEachDirectory = async (root: string): Promise<void> => {
+  const watchEachDirectory = (root: string): void => {
     const directories = [root];
     while (directories.length > 0) {
       const directory = directories.pop() as string;
       let entries;
       try {
-        entries = await readdir(directory, { withFileTypes: true });
+        entries = readdirSync(directory, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -103,7 +102,7 @@ function startSourceWatcher(
     track(watch(rootDirectory, { recursive: true }, (_event, filename) => handleEvent(rootDirectory, filename)));
   } catch {
     context.logger.warn(`Streamix rebuild hook fell back to per-directory watching for ${sourceRoot}.`);
-    void watchEachDirectory(rootDirectory);
+    watchEachDirectory(rootDirectory);
   }
 
   return () => {
@@ -118,21 +117,22 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
   let run: { stop(): void; output: ObservableLike<BuilderOutput> } | undefined;
   let stopWatcher: (() => void) | undefined;
   let stopLibraries: (() => void) | undefined;
-  let rebuildQueue = Promise.resolve();
   let outputSubscription: { unsubscribe(): void } | undefined;
 
   void (async () => {
-    const [project, target] = String(options["delegateTarget"] ?? "").split(":");
+    const parts = String(options["delegateTarget"] ?? "").split(":");
+    const [project, target] = parts;
     const sourceRoot = String(options["sourceRoot"] ?? "");
     const introspection = options["introspection"] === true;
-    if (!project || !target || !sourceRoot) {
+    if (parts.length !== 2 || !project?.trim() || !target?.trim() || !sourceRoot) {
       subscriber.error(new Error("Streamix React builder requires delegateTarget and sourceRoot."));
       return;
     }
 
     try {
-      const generatedRoot = await generateReactProject(context.workspaceRoot, sourceRoot, introspection);
-      if (stopped) return;
+      // Register the watchers before the queued initial generation starts.
+      const initialGeneration = Promise.resolve().then(() => generateReactProject(context.workspaceRoot, sourceRoot, introspection));
+      let rebuildQueue = initialGeneration.then(() => undefined, () => { stopped = true; });
       // Watch the actual authored tree; the delegated builder watches only the virtual copy.
       // Queue edits so writes never interleave, and retain the previous virtual copy on errors.
       if (shouldWatchSources(target, context.target?.target, options["watch"])) {
@@ -153,6 +153,9 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
           }).catch(error => context.logger.warn(`Streamix React source update failed: ${String(error)}`));
         });
       }
+
+      const generatedRoot = await initialGeneration;
+      if (stopped) return;
 
       const delegate: Target = { project, target };
       if (context.target?.configuration !== undefined) delegate.configuration = context.target.configuration;
@@ -189,7 +192,10 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
     stopped = true;
     stopLibraries?.();
     stopWatcher?.();
-    outputSubscription?.unsubscribe();
-    run?.stop();
+    try {
+      outputSubscription?.unsubscribe();
+    } finally {
+      run?.stop();
+    }
   };
 }));

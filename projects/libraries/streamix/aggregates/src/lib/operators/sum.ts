@@ -1,4 +1,4 @@
-import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Operator } from "@epikodelabs/streamix";
+import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT } from "@epikodelabs/streamix";
 import { assertNumeric } from "./numeric";
 
 /**
@@ -18,9 +18,9 @@ import { assertNumeric } from "./numeric";
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.
  */
 export const sum = <T = any>(
-  selector: (value: T, index: number) => MaybePromise<number> = (value) => value as unknown as number
+  selector?: (value: T, index: number) => MaybePromise<number>
 ) =>
-  createOperator<T, number>("sum", function (this: Operator, source) {
+  createOperator<T, number>("sum", function (source) {
     let total = 0;
     let index = 0;
     let emitted = false;
@@ -36,7 +36,7 @@ export const sum = <T = any>(
             return NEXT(total);
           }
           const currentIndex = index++;
-          const selected = selector(result.value, currentIndex);
+          const selected = selector ? selector(result.value, currentIndex) : result.value;
           const value = isPromiseLike(selected) ? await selected : selected;
           total += assertNumeric(value, "sum", currentIndex);
         }

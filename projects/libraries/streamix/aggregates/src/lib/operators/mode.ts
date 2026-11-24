@@ -9,16 +9,18 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
  *
  * @template T The type of values emitted downstream.
  * @template K The type of the key used for tracking counts.
- * @param keySelector Optional function that derives a key from each value; it may return a promise.
+ * @param keySelector Optional function that derives a key from each value and its zero-based source index; it may return a promise.
  * If omitted, the values themselves act as keys.
  * @returns An `Operator` instance that emits an array of the most-frequent items before completing.
  */
 export const mode = <T = any, K = any>(
-  keySelector?: (value: T) => MaybePromise<K>
+  keySelector?: (value: T, index: number) => MaybePromise<K>
 ) =>
   createOperator<T, T[]>("mode", function (this: Operator, source) {
     const frequencies = new Map<K | T, { value: T; count: number }>();
     let emitted = false;
+
+    let index = 0;
 
     return {
       async next() {
@@ -48,7 +50,7 @@ export const mode = <T = any, K = any>(
             return NEXT(modes);
           }
 
-          const keyResult = keySelector ? keySelector(result.value) : result.value;
+          const keyResult = keySelector ? keySelector(result.value, index++) : result.value;
           const key = isPromiseLike(keyResult) ? await keyResult : keyResult;
 
           const existing = frequencies.get(key);

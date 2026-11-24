@@ -48,7 +48,7 @@ export function keyedReorderCase(
   return {
     name: `sx/keyed-reorder-${rowCount}${depth > 0 ? `-depth-${depth}` : ''}`,
     setup() {
-      const host = document.createElement('div');
+      const host = document.createDocumentFragment();
       const anchor = document.createComment('sx');
       host.appendChild(anchor);
 
