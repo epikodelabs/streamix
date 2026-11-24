@@ -48,6 +48,7 @@ export function share<T = any>() {
     sourceIterator = source;
     isConnected = true;
     void (async () => {
+      let failed = false;
       try {
         while (activeConnection === connection) {
           const result = await source.next();
@@ -57,21 +58,27 @@ export function share<T = any>() {
           subject.next(result.value);
         }
       } catch (err) {
-        if (activeConnection === connection) subject.fail(normalizeError(err));
+        if (activeConnection === connection) {
+          failed = true;
+          subject.fail(normalizeError(err));
+        }
         return;
       } finally {
         if (activeConnection === connection) {
           sourceIterator = null;
           isConnected = false;
           activeConnection = null;
-          subject.dispose();
+          // A failed subject keeps its error readable; disposing it here would
+          // replace the upstream failure with "Atom has been disposed" and
+          // silence late onError subscribers.
+          if (!failed) subject.dispose();
         }
       }
     })();
   };
 
   return createOperator<T, T>('share', function (this: Operator, source) {
-    if (!shared || shared.disposed) {
+    if (!shared || shared.disposed || shared.error !== undefined) {
       shared = atom<T>();
       subscriberCount = 0;
     }
