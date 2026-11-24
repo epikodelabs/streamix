@@ -11,6 +11,8 @@ import { asStreamixSource, type SyncPoll } from "../utils/source-protocol";
 import { trackOperatorExecution } from "../runtime/introspection-hooks";
 import { __streamixBeginLifetime, type StreamixLifetimeSpan, __streamixOperatorExecution } from "../runtime/introspection-hooks";
 
+const synchronousPollLimit = 256;
+
 /**
  * Transforms each value from the source stream into a new inner stream, promise, or array,
  * and emits values only from the most recently created inner stream.
@@ -46,9 +48,12 @@ export function switchMap<T = any, R = any>(
     let lifetime: StreamixLifetimeSpan | undefined;
     let stopReady: (() => void) | undefined;
     let readinessStopped = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
 
     const stopSourceReadiness = () => {
       readinessStopped = true;
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
       const unsubscribe = stopReady;
       stopReady = undefined;
       try { unsubscribe?.(); } catch { /* Best-effort cleanup. */ }
@@ -132,18 +137,30 @@ export function switchMap<T = any, R = any>(
     const sourceView = asStreamixSource(source);
     const pollSync = sourceView.pollSync;
     if (typeof pollSync === 'function' && sourceView.onReady) {
+      let draining = false;
       const drain = () => {
-        while (!stopped && !inputCompleted) {
-          let poll: SyncPoll<T>;
-          try { poll = pollSync.call(source); }
-          catch (error) { fail(error); return; }
-          if (poll.status === 'unavailable') return;
-          const item = poll.result;
-          if (item.done) {
-            completeInput();
-            return;
+        if (draining || drainTimer !== undefined || readinessStopped) return;
+        draining = true;
+        try {
+          for (let count = 0; count < synchronousPollLimit && !stopped; count++) {
+            const poll: SyncPoll<T> = pollSync.call(source);
+            if (poll.status === 'unavailable') return;
+            if (poll.result.done) {
+              completeInput();
+              return;
+            }
+            processOuterValue(poll.result.value);
           }
-          processOuterValue(item.value);
+          if (!stopped) {
+            drainTimer = setTimeout(() => {
+              drainTimer = undefined;
+              drain();
+            }, 0);
+          }
+        } catch (error) {
+          fail(error);
+        } finally {
+          draining = false;
         }
       };
       try {
@@ -155,6 +172,7 @@ export function switchMap<T = any, R = any>(
       } catch (error) { fail(error); }
     } else {
       void (async () => {
+        let synchronousPolls = 0;
         try {
           while (!stopped) {
             // Drain synchronous bursts before yielding to inner work, while
@@ -164,6 +182,11 @@ export function switchMap<T = any, R = any>(
             if (stopped) break;
             if (item.done) { completeInput(); break; }
             processOuterValue(item.value);
+            if (poll?.status !== 'available') synchronousPolls = 0;
+            else if (!stopped && ++synchronousPolls === synchronousPollLimit) {
+              synchronousPolls = 0;
+              await new Promise<void>(resolve => setTimeout(resolve, 0));
+            }
           }
         } catch (error) { fail(error); }
       })();
