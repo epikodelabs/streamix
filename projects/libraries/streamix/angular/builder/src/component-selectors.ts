@@ -70,7 +70,11 @@ function visitReferences(
   }
 }
 
-/** Follows statically declared factories. Computed factories and calls inside factory bodies are not evaluated. */
+/**
+ * Follows statically declared factories. Angular calls the factory without
+ * `new`, so class declarations belong in the return value of the factory.
+ * Computed factories and calls inside factory bodies are not evaluated.
+ */
 function visitForwardRef(
   node: ts.Node | undefined,
   checker: ts.TypeChecker,
