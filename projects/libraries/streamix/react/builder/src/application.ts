@@ -112,7 +112,13 @@ function startSourceWatcher(
     stop() {
       stopped = true;
       clearTimeout(timer);
-      for (const watcher of watchers) watcher.close();
+      for (const watcher of watchers.splice(0)) {
+        try {
+          watcher.close();
+        } catch (error) {
+          context.logger.warn(`Streamix source watcher close failed for ${sourceRoot}: ${String(error)}`);
+        }
+      }
     },
   };
 }
@@ -149,10 +155,11 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
 
     try {
       // Queue rebuilds behind generation, including events received during watcher setup.
+      // Register watchers synchronously below before this microtask reads their readiness.
       let watcherReady = Promise.resolve();
       const initialGeneration = Promise.resolve().then(() => watcherReady)
         .then(() => stopped ? undefined : generateReactProject(context.workspaceRoot, sourceRoot, introspection));
-      let rebuildQueue = initialGeneration.then(() => undefined, () => { stopped = true; });
+      let rebuildQueue: Promise<void> = initialGeneration.then(() => undefined, () => undefined);
       // Watch the actual authored tree; the delegated builder watches only the virtual copy.
       // Queue edits so writes never interleave, and retain the previous virtual copy on errors.
       if (shouldWatchSources(target, context.target?.target, options["watch"])) {
@@ -212,8 +219,13 @@ export const applicationBuilder = createBuilder((options, context) => new Observ
 
   return () => {
     stopped = true;
-    stopLibraries?.();
-    stopWatcher?.();
+    for (const stop of [stopLibraries, stopWatcher]) {
+      try {
+        stop?.();
+      } catch (error) {
+        context.logger.warn(`Streamix watcher teardown failed: ${String(error)}`);
+      }
+    }
     try {
       outputSubscription?.unsubscribe();
     } catch (error) {
