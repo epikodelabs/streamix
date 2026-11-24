@@ -102,6 +102,30 @@ describe('Streamix runtime audit regressions', () => {
     }
   });
 
+  for (const mode of ['poll', 'readiness'] as const) {
+    it(`allows cancellation during a continuously ready switchMap source (${mode})`, async () => {
+      const total = 2048;
+      let polls = 0;
+      const close = jasmine.createSpy('source return').and.resolveTo(DONE);
+      const input = {
+        next: async () => DONE,
+        pollSync: () => ({
+          status: 'available' as const,
+          result: polls < total ? NEXT(++polls) : DONE,
+        }),
+        onReady: mode === 'readiness' ? () => () => {} : undefined,
+        return: close,
+      };
+      const turn = new Promise<void>(resolve => setTimeout(resolve, 0));
+      const output = switchMap<number, number>(() => []).apply(input);
+      await turn;
+      const beforeCancellation = polls;
+      await within(output.return!());
+      expect(beforeCancellation).toBeLessThan(total);
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+  }
+
   it('delivers takeUntil completion while upstream cleanup is pending', async () => {
     const signal = Promise.withResolvers<boolean>();
     const cleanup = Promise.withResolvers<typeof DONE>();
