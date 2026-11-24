@@ -56,16 +56,16 @@ describe('Angular interpolation combinations', () => {
   it('compiles standalone atom/value reads mixed with variables in a compiled block', () => {
     const result = compile('@if (count) { <p>{{ count.value * multiplier }} {{ other + offset }}</p> }');
     expect(result.structuralBlockCount).toBe(1);
-    expect(result.setup).toContain('ctx.count.value * ctx.multiplier');
-    expect(result.setup).toContain('ctx.other.value + ctx.offset');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) * ctx.multiplier');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.other) + ctx.offset');
   });
 
   it('mixes loop locals with standalone/scoped atoms and plain variables', () => {
     const result = compile('@for (row of items; track row.id) { <p>{{ row.factor * count * model.rate * multiplier }}</p> }');
     expect(result.structuralBlockCount).toBe(1);
     expect(result.setup).toContain('ɵsxReadLocal(currentContext, "row.factor")');
-    expect(result.setup).toContain('ctx.count.value');
-    expect(result.setup).toContain("ctx.model.get('rate').value");
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count)');
+    expect(result.setup).toContain("ɵsxViewSource.read(ctx.model.get('rate'))");
     expect(result.setup).toContain('ctx.multiplier');
   });
 
@@ -97,8 +97,8 @@ describe('Angular interpolation combinations', () => {
     expect(node.inputs.map(input => input.name)).toEqual(['title']);
     const expression = (node.inputs[0].value as ASTWithSource).source;
     expect(expression).toContain('Items & totals: ');
-    expect(expression).toContain('count.value');
-    expect(expression).toContain('other.value');
+    expect(expression).toContain('__sxViewSource.read(count)');
+    expect(expression).toContain('__sxViewSource.read(other)');
   });
 
   it('preserves child elements between independent text bindings', () => {

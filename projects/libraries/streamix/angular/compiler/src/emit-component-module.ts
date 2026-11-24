@@ -1,4 +1,4 @@
-import { SX_NO_INITIAL_VALUE_FIELD, SX_SOURCE_REFERENCES_FIELD } from './generated-names';
+import { SX_SOURCE_REFERENCES_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
 
 /**
  * Runtime primitives referenced by emitted setup functions. Generated setup is
@@ -14,6 +14,7 @@ export const SX_SETUP_RUNTIME_SYMBOLS = [
   'ɵsxBlockAnchor',
   'ɵsxFindTarget',
   'ɵsxReadLocal',
+  'ɵsxViewSource',
   'ɵsxRestoreBlockMarker',
   'ɵsxString',
   'ɵsxAttribute',
@@ -67,12 +68,12 @@ export function emitSourceReferenceInitializer(
     `  this,`,
     `  ${JSON.stringify(sourceReferences)},`,
     `);`,
-    `public readonly ${SX_NO_INITIAL_VALUE_FIELD} = ɵsxNoInitialValue;`,
+    `public readonly ${SX_VIEW_SOURCE_FIELD} = ɵsxViewSource;`,
   ].join('\n');
 }
 
 /**
- * Generated source-reference and pending-value fields, also used when a
+ * Generated source-reference and template-reader fields, also used when a
  * component needs no binding table.
  */
 export function emitComponentFieldInitializers(options: {

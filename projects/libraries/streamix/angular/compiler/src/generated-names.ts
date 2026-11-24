@@ -6,4 +6,4 @@
  * runtime-only generated symbols.
  */
 export const SX_SOURCE_REFERENCES_FIELD = '__sxRefs';
-export const SX_NO_INITIAL_VALUE_FIELD = '__sxNoInitialValue';
+export const SX_VIEW_SOURCE_FIELD = '__sxViewSource';

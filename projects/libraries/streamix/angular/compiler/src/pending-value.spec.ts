@@ -1,4 +1,5 @@
-import { NO_INITIAL_VALUE, atom } from '@epikodelabs/streamix';
+import { atom } from '@epikodelabs/streamix';
+import { ɵsxViewSource } from '../../src/lib/view-value';
 import { transformAngularComponentTemplate } from './build-transform';
 import { installSxLifecycleIntoComponentSource } from './install-lifecycle';
 
@@ -8,29 +9,60 @@ describe('Angular pending SSR fallbacks', () => {
   it('guards interpolation expressions before evaluating pending dependencies', () => {
     const result = transformAngularComponentTemplate('<output>{{ count + total }}</output>', 'pending.html', options);
     const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
-    const evaluate = new Function('count', 'total', '__sxNoInitialValue', '$any', `return ${expression};`);
+    const evaluate = new Function('count', 'total', '__sxViewSource', `return ${expression};`);
     const count = atom<number>();
     const total = atom(2);
-    expect(evaluate(count, total, NO_INITIAL_VALUE, (value: unknown) => value)).toBeUndefined();
+    expect(evaluate(count, total, ɵsxViewSource)).toBeUndefined();
     count.next(3);
-    expect(evaluate(count, total, NO_INITIAL_VALUE, (value: unknown) => value)).toBe(5);
+    expect(evaluate(count, total, ɵsxViewSource)).toBe(5);
     count.dispose();
     total.dispose();
   });
 
-  it('installs the sentinel identity used by the generated template', () => {
+  it('reads a disposed source through safeValue in the generated guard', async () => {
+    const result = transformAngularComponentTemplate('<output>{{ count }}</output>', 'pending.html', options);
+    const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
+    const evaluate = new Function('count', '__sxViewSource', `return ${expression};`);
+    const completed = atom(7);
+    await completed.dispose();
+    expect(completed.disposed).toBeTrue();
+
+    // A disposed atom's `.value` throws; the generated guard and expression
+    // must use `safeValue` and keep rendering the final emission.
+    expect(evaluate(completed, ɵsxViewSource)).toBe(7);
+  });
+
+  it('surfaces the original failure from a terminated source even with a pending sibling', () => {
+    const result = transformAngularComponentTemplate('<output>{{ count + total }}</output>', 'pending.html', options);
+    const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
+    const evaluate = new Function('count', 'total', '__sxViewSource', `return ${expression};`);
+    const count = atom<number>();
+    const total = atom(2, { terminateOnError: true });
+    const failure = new Error('failed source');
+    try {
+      total.fail(failure);
+      expect(total.disposed).toBeTrue();
+      expect(() => evaluate(count, total, ɵsxViewSource)).toThrow(failure);
+    } finally {
+      count.dispose();
+      total.dispose();
+    }
+  });
+
+  it('installs the view reader used by the generated template', () => {
     const result = transformAngularComponentTemplate('<output>{{ count }}</output>', 'pending.html', options);
     const installed = installSxLifecycleIntoComponentSource('export class View {}', {
       inlineSetup: result.setup,
       sourceReferenceFields: result.sourceReferenceFields,
     });
-    expect(installed.source).toContain('public readonly __sxNoInitialValue = ɵsxNoInitialValue');
-    expect(installed.source).toMatch(/import \{[^}]*ɵsxNoInitialValue[^}]*\} from "@epikodelabs\/streamix\/angular"/);
+    expect(installed.source).toContain('public readonly __sxViewSource = ɵsxViewSource');
+    expect(installed.source).toMatch(/import \{[^}]*ɵsxViewSource[^}]*\} from "@epikodelabs\/streamix\/angular"/);
+    expect(installed.source).not.toContain('__sxNoInitialValue');
   });
 
-  it('rejects an authored member that would replace the pending guard identity', () => {
-    expect(() => installSxLifecycleIntoComponentSource('export class View { __sxNoInitialValue = null; }', {
+  it('rejects an authored member that would replace the view reader', () => {
+    expect(() => installSxLifecycleIntoComponentSource('export class View { __sxViewSource = null; }', {
       sourceReferenceFields: ['count'],
-    })).toThrowError(/reserved for generated Streamix pending-value guards/);
+    })).toThrowError(/reserved for generated Streamix template reads/);
   });
 });

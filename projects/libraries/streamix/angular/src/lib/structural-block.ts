@@ -13,7 +13,7 @@ import {
   constructSxBlock,
   registerSxConstruction,
 } from './block-construction';
-import { combineSubscriptions, lastSourceValue, readSourceState, readViewExpression, subscribeSourceError, viewValue } from './view-value';
+import { combineSubscriptions, readSourceState, readViewExpression, subscribeSourceError, viewValue, ɵsxViewSource } from './view-value';
 
 /**
  * Content-scope attributes captured from a block's marker element, keyed by
@@ -92,11 +92,7 @@ export class SxValueBlock<T> {
     this.unbind();
     this.current = UNSET;
     try {
-      // Delivery contract (React/Vue parity): a failed source delivers at
-      // setup; pending and completed sources render like any pending read.
-      const state = readSourceState(source);
-      if (state.status === "failed") throw state.error;
-      this.render((state.status === "value" ? state.value : undefined) as T | undefined);
+      this.render(readSxValue(source));
 
       const generation = ++this.generation;
 
@@ -116,6 +112,10 @@ export class SxValueBlock<T> {
       const errorSubscription = subscribeSourceError(source, error => {
         if (generation !== this.generation || this.destroyed) return;
         this.failure = { error };
+        this.ensureScheduled(generation);
+      }, () => {
+        if (generation !== this.generation || this.destroyed) return;
+        this.failure = undefined;
         this.ensureScheduled(generation);
       });
       this.unsubscribe = combineSubscriptions(valueSubscription, errorSubscription);
@@ -254,15 +254,7 @@ function isSxExpression<T>(
 
 function readSxValue<T>(value: SxValueOrExpression<T>): T {
   if (isSxExpression(value)) return readViewExpression(value.sources, value.read);
-  // Delivery contract: a failed direct source delivers its stored error;
-  // pending sources read as undefined; completed sources keep the core's
-  // disposed-read semantics.
-  const state = readSourceState(value);
-  if (state.status === "failed") throw state.error;
-  if (state.status === "pending") return undefined as T;
-  // A completed source keeps its final emission; `.value` would throw.
-  if (state.status === "completed") return viewValue(lastSourceValue(value) as T);
-  return viewValue(state.value) as T;
+  return ɵsxViewSource.read(value);
 }
 
 function sourcesOf<T>(
@@ -346,6 +338,10 @@ export class SxConditionalBlock {
           const errorSubscription = subscribeSourceError(source, error => {
             if (generation !== this.generation || this.destroyed) return;
             this.failure = { error };
+            this.ensureScheduled(generation);
+          }, () => {
+            if (generation !== this.generation || this.destroyed) return;
+            this.failure = undefined;
             this.ensureScheduled(generation);
           });
           if (errorSubscription) this.unsubscribes.push(errorSubscription);
@@ -544,6 +540,10 @@ export class SxKeyedBlock<T> {
         const errorSubscription = subscribeSourceError(dependency, error => {
           if (generation !== this.generation || this.destroyed) return;
           this.failure = { error };
+          this.ensureScheduled(generation);
+        }, () => {
+          if (generation !== this.generation || this.destroyed) return;
+          this.failure = undefined;
           this.ensureScheduled(generation);
         });
         if (errorSubscription) this.unsubscribes.push(errorSubscription);

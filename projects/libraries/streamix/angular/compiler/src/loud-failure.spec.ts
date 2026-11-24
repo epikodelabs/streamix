@@ -26,7 +26,7 @@ describe('reactive reads the compiler cannot own', () => {
   it('samples plain state in interpolation when an atom emits', () => {
     const result = transformAngularComponentTemplate('<span>{{ count * multiplier }}</span>',
       'inline.html', { resolveReactiveSource });
-    expect(result.setup).toContain('ctx.count.value * ctx.multiplier');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) * ctx.multiplier');
   });
 
   it('still compiles an interpolation whose reads are all reactive', () => {
@@ -61,7 +61,7 @@ describe('reactive reads the compiler cannot own', () => {
     expect(result.template).toBe('<span data-sx-block="0"></span>');
     expect(result.setup).toContain('sources: [ctx.count]');
     expect(result.setup).toContain(
-      'read: () => ctx.count.value > 3 && ctx.count.value < 10',
+      'read: () => ɵsxViewSource.read(ctx.count) > 3 && ɵsxViewSource.read(ctx.count) < 10',
     );
   });
 
@@ -113,7 +113,7 @@ describe('reactive reads the compiler cannot own', () => {
 
     expect(result.template).toBe('<span data-sx-block="0"></span>');
     expect(result.setup).toContain(
-      'ɵsxAttributeExpression(blockTable, 0, el0, "title", [ctx.count], () => (ctx.count.value));',
+      'ɵsxAttributeExpression(blockTable, 0, el0, "title", [ctx.count], () => (ɵsxViewSource.read(ctx.count)));',
     );
   });
 
@@ -209,8 +209,8 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value) * 2) : undefined }}</span>');
-    expect(result.setup).toContain('ctx.count.value * 2');
+    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count) * 2) : undefined }}</span>');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) * 2');
     expect(result.setup).not.toContain('$any');
   });
 
@@ -221,8 +221,8 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value) + 1) : undefined }}</span>');
-    expect(result.setup).toContain('ctx.count.value + 1');
+    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count) + 1) : undefined }}</span>');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) + 1');
     expect(result.setup).not.toContain('$any');
   });
 
@@ -233,7 +233,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value)) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined }}</span>');
     expect(result.setup).toContain('ctx.count');
     expect(result.setup).not.toContain('$any');
   });
@@ -257,7 +257,7 @@ describe('the $any() cast', () => {
     );
 
     expect(result.setup).toContain('ɵcreateSxConditionalBlock');
-    expect(result.setup).toContain('ctx.count.value > 3');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) > 3');
     expect(result.setup).not.toContain('$any');
   });
 

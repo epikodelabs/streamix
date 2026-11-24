@@ -69,6 +69,37 @@ idescribe('Angular error delivery', () => {
   });
 
   for (const withDerived of [false, true]) {
+    it(`refreshes after same-value ${withDerived ? 'derived' : 'writable'} recovery`, () => {
+      const table = createBindingTable(1, frameScheduler());
+      const source = atom(10);
+      const failing = atom(false);
+      const failure = new Error('temporary failure');
+      const input = withDerived ? derived(() => {
+        if (failing.value) throw failure;
+        return source.value;
+      }) : source;
+      const rendered = jasmine.createSpy('rendered');
+      const read = jasmine.createSpy('read').and.callFake(() => input.value);
+      try {
+        table.bindExpression(0, [input], read, rendered);
+        if (withDerived) failing.next(true);
+        else source.fail(failure);
+        table.flushNow();
+        expect(captured).toEqual([failure]);
+        if (withDerived) failing.next(false);
+        else source.recover?.();
+        table.flushNow();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(rendered).toHaveBeenCalledOnceWith(10);
+        expect(captured).toEqual([failure]);
+      } finally {
+        table.destroy();
+        if (withDerived) input.dispose();
+        source.dispose();
+        failing.dispose();
+      }
+    });
+
     it(`reports and recovers from a failed ${withDerived ? 'derived read' : 'direct read'}`, () => {
       const table = createBindingTable(1, frameScheduler());
       const source = atom('ok');
@@ -218,6 +249,24 @@ idescribe('Angular error delivery', () => {
     expect(section.textContent).toBe('recovered');
     block.destroy();
     source.dispose();
+  });
+
+  it('renders the retained value when a value block binds a completed source', async () => {
+    const host = document.createElement('div');
+    const anchor = host.appendChild(document.createComment('completed'));
+    const source = atom('final');
+    await source.dispose();
+    const create = jasmine.createSpy('create').and.callFake((value: string) => {
+      const section = document.createElement('section');
+      section.textContent = value;
+      return { first: section, last: section, destroy() { section.remove(); } };
+    });
+    const block = ɵcreateSxValueBlock(anchor, source, { create });
+    try {
+      expect(create).toHaveBeenCalledOnceWith('final');
+    } finally {
+      block.destroy();
+    }
   });
 });
 
