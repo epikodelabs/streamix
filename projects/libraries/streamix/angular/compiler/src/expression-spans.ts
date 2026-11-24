@@ -1,3 +1,5 @@
+import ts from 'typescript';
+
 /** A dotted-path read found in an expression, with its source offsets. */
 export interface SxPathSpan {
   readonly start: number;
@@ -14,10 +16,13 @@ export function localPathSpans(expression: string): readonly SxPathSpan[] {
   const spans: SxPathSpan[] = [];
   const pattern = /\$?[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*/g;
 
+  const strings = stringSpans(expression);
+  let stringIndex = 0;
   for (const match of expression.matchAll(pattern)) {
     const start = match.index ?? 0;
 
-    if (isInsideString(expression, start)) {
+    while (strings[stringIndex]?.end <= start) stringIndex++;
+    if (strings[stringIndex] && strings[stringIndex].start <= start) {
       continue;
     }
 
@@ -34,18 +39,31 @@ export function localPathSpans(expression: string): readonly SxPathSpan[] {
   return spans;
 }
 
-function isInsideString(expression: string, offset: number): boolean {
-  let quote: string | undefined;
-  let escaped = false;
-  for (let index = 0; index < offset; index += 1) {
-    const char = expression[index];
-    if (quote) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === quote) quote = undefined;
-    } else if (char === "'" || char === '"' || char === '`') {
-      quote = char;
+function stringSpans(expression: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, expression);
+  const templateDepths: number[] = [];
+  const record = () => spans.push({ start: scanner.getTokenStart(), end: scanner.getTokenEnd() });
+
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.StringLiteral || token === ts.SyntaxKind.NoSubstitutionTemplateLiteral) {
+      record();
+    } else if (token === ts.SyntaxKind.TemplateHead) {
+      record();
+      templateDepths.push(0);
+    } else if (templateDepths.length) {
+      const current = templateDepths.length - 1;
+      if (token === ts.SyntaxKind.OpenBraceToken) templateDepths[current]++;
+      if (token === ts.SyntaxKind.CloseBraceToken) {
+        if (templateDepths[current] > 0) {
+          templateDepths[current]--;
+        } else {
+          const continuation = scanner.reScanTemplateToken(false);
+          record();
+          if (continuation === ts.SyntaxKind.TemplateTail) templateDepths.pop();
+        }
+      }
     }
   }
-  return quote !== undefined;
+  return spans;
 }

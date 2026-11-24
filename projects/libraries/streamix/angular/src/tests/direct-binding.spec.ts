@@ -66,6 +66,22 @@ idescribe('direct bindings', () => {
     bb.destroy();
   });
 
+  it('releases its scheduler slot if source subscription fails', async () => {
+    const scheduler = new RendererScheduler(new ManualFrameScheduler());
+    const source = atom(0, { maxSubscribers: 0 });
+    const initial = scheduler.register(() => {});
+    initial.destroy();
+    try {
+      expect(() => bindText(source, document.createTextNode(''), { scheduler }))
+        .toThrowError(/Maximum subscriber limit/);
+      const next = scheduler.register(() => {});
+      expect(next.id).toBe(initial.id);
+      next.destroy();
+    } finally {
+      await source.dispose();
+    }
+  });
+
   it('writes properties directly', () => {
     const frame = new ManualFrameScheduler();
     const scheduler = new RendererScheduler(frame);

@@ -1,4 +1,4 @@
-import { createOperator, type Operator } from "../atoms";
+import { createOperator, DONE, isPromiseLike, type Operator } from "../atoms";
 
 /**
  * Creates a stream operator that emits only the values at the specified indices from a source stream.
@@ -19,50 +19,57 @@ export const select = <T = any>(
   indexIterator: Iterator<number> | AsyncIterator<number>
 ) =>
   createOperator<T, T>("select", function (this: Operator, source) {
-    function toAsyncIterator(
-      iter: Iterator<number> | AsyncIterator<number>
-    ): AsyncIterableIterator<number> {
-      if (typeof (iter as any)[Symbol.asyncIterator] === "function") {
-        return iter as AsyncIterableIterator<number>;
-      }
-      const syncIter = iter as Iterator<number>;
-      return {
-        async next() {
-          return syncIter.next();
-        },
-        [Symbol.asyncIterator]() {
-          return this;
-        }
-      };
+    let closed = false;
+    let closing: Promise<void> | undefined;
+    const pending = new Set<() => void>();
+    function close(): Promise<void> {
+      closed = true;
+      return closing ??= Promise.resolve().then(async () => {
+        await source.return?.();
+      });
     }
-
-    const asyncIndexIterator = toAsyncIterator(indexIterator);
 
     async function* generator() {
       let currentIndex = 0;
-      let nextTargetIndex$ = asyncIndexIterator.next();
+      try {
+        let target = indexIterator.next();
+        while (!closed) {
+          if (!isPromiseLike(target) && target.done) break;
+          // Start the source pull synchronously so a hot atom is subscribed
+          // before the consumer can write more values in the same turn.
+          const result = await source.next();
+          if (closed || result.done) break;
+          const index = await target;
+          if (closed || index.done) break;
 
-      while (true) {
-        const result: IteratorResult<T> = await source.next();
-        if (result.done) break;
-
-        const targetIndexResult = await nextTargetIndex$;
-        
-        if (targetIndexResult.done) return;
-
-        const nextTargetIndex = targetIndexResult.value;
-
-        if (currentIndex === nextTargetIndex) {
-          yield result.value;
-
-          // fetch next target index
-          nextTargetIndex$ = asyncIndexIterator.next();
+          if (currentIndex++ === index.value) {
+            yield result.value;
+            if (!closed) target = indexIterator.next();
+          }
         }
-
-        currentIndex++;
+      } finally {
+        await close();
       }
     }
 
-    // Return the async iterator directly - operators work with AsyncIterator<T>
-    return generator();
+    const iterator = generator();
+    return {
+      next() {
+        if (closed) return Promise.resolve(DONE);
+        const pull = Promise.withResolvers<IteratorResult<T>>();
+        const cancel = () => pull.resolve(DONE);
+        pending.add(cancel);
+        void iterator.next().then(pull.resolve, pull.reject).finally(() => pending.delete(cancel));
+        return pull.promise;
+      },
+      throw: error => iterator.throw(error),
+      async return(value?: unknown) {
+        for (const cancel of pending) cancel();
+        pending.clear();
+        const cleanup = close();
+        void iterator.return().catch(() => {});
+        await cleanup;
+        return { done: true, value };
+      },
+    };
   });

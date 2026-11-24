@@ -892,7 +892,10 @@ function angularFallbackForExpression(
   expression: string,
   dependencies: readonly string[] = [],
 ): string {
-  return `[${publicName}]=\"${pendingSafeExpression(expression, dependencies)}\"`;
+  const fallback = pendingSafeExpression(expression, dependencies)
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;');
+  return `[${publicName}]=\"${fallback}\"`;
 }
 
 function pendingSafeExpression(expression: string, dependencies: readonly string[]): string {

@@ -80,6 +80,12 @@ export interface SourceCapabilities<T> {
   hasBufferedEvents?(): boolean;
 
   /**
+   * Identify values already held locally. A pull of a captured value returns
+   * the same result object, even if newer values were appended in the meantime.
+   */
+  snapshotBufferedValues?(): WeakSet<IteratorYieldResult<T>>;
+
+  /**
    * Whether the source has stopped producing: completed, failed, or closed
    * through `return()`. Buffered values and errors may still drain;
    * {@link SourceCapabilities.hasBufferedEvents

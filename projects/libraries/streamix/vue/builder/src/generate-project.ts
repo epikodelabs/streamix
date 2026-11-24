@@ -238,22 +238,28 @@ export async function regenerateVueFiles(workspaceRoot: string, sourceRoot: stri
     } catch (error) { if (!['ENOENT', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   }
   const program = overlays.size ? createSourceProgram(workspaceRoot, sourceRoot, overlays) : undefined;
-  for (const path of changedPaths) await regenerateVueFileInternal(workspaceRoot, sourceRoot, path, introspection, program, inputs);
+  const changes: Array<() => Promise<void>> = [];
+  for (const path of changedPaths) {
+    const change = await prepareVueFileChange(workspaceRoot, sourceRoot, path, introspection, program, inputs);
+    if (change) changes.push(change);
+  }
+  // A compiler diagnostic must leave every previously published file intact.
+  for (const publish of changes) await publish();
 }
 
 export async function regenerateVueFile(workspaceRoot: string, sourceRoot: string, changedPath: string, introspection = false): Promise<void> {
   await regenerateVueFiles(workspaceRoot, sourceRoot, [changedPath], introspection);
 }
 
-/** Synchronizes one authored change into the delegated virtual project. */
-async function regenerateVueFileInternal(
+/** Prepare one authored source change for the delegated virtual project. */
+async function prepareVueFileChange(
   workspaceRoot: string,
   sourceRoot: string,
   changedPath: string,
   introspection: boolean,
   program: ts.Program | undefined,
   inputs: Map<string, Buffer>,
-): Promise<void> {
+): Promise<(() => Promise<void>) | undefined> {
   const originalRoot = validatedSourceDirectory(workspaceRoot, sourceRoot);
   const destRoot = join(workspaceRoot, '.angular', '.streamix', virtualRootOf(sourceRoot));
   const normalized = changedPath.replace(/\\/g, '/');
@@ -271,9 +277,10 @@ async function regenerateVueFileInternal(
     // events that follow and must not be treated as failed source files.
     if (code === 'EISDIR') return;
     if (code !== 'ENOENT') throw error;
-    await rm(destination, { force: true, recursive: true });
-    await rm(`${destination}.map`, { force: true });
-    return;
+    return async () => {
+      await rm(destination, { force: true, recursive: true });
+      await rm(`${destination}.map`, { force: true });
+    };
   }
 
   let output = content;
@@ -302,19 +309,21 @@ async function regenerateVueFileInternal(
     output = Buffer.from(injectIntrospectionActivation(output.toString('utf8'), origin));
   }
 
-  await mkdir(dirname(destination), { recursive: true });
-  // Write only after a successful transform: a watch failure never leaves a
-  // misleading, untransformed SFC in the delegated project. Identical output
-  // is left untouched so a no-content-change watch cycle does not wake the
-  // delegate's watcher.
-  await writeIfChanged(destination, output);
-  if (map !== undefined) {
-    await writeIfChanged(`${destination}.map`, map);
-  } else if (normalized.endsWith('.vue')) {
-    // The transform produced no map (an unchanged passthrough), so a map from
-    // an earlier generation would describe stale positions.
-    await rm(`${destination}.map`, { force: true });
-  }
+  return async () => {
+    await mkdir(dirname(destination), { recursive: true });
+    // Write only after a successful transform: a watch failure never leaves a
+    // misleading, untransformed SFC in the delegated project. Identical output
+    // is left untouched so a no-content-change watch cycle does not wake the
+    // delegate's watcher.
+    await writeIfChanged(destination, output);
+    if (map !== undefined) {
+      await writeIfChanged(`${destination}.map`, map);
+    } else if (normalized.endsWith('.vue')) {
+      // The transform produced no map (an unchanged passthrough), so a map from
+      // an earlier generation would describe stale positions.
+      await rm(`${destination}.map`, { force: true });
+    }
+  };
 }
 
 /**

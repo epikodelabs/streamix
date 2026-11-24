@@ -3,6 +3,22 @@ import { commit, flow, iterate } from '@epikodelabs/streamix';
 const sleep = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("commit", () => {
+  it('cancels backoff without starting another attempt', async () => {
+    const entered = Promise.withResolvers<void>();
+    const factory = jasmine.createSpy('attempt').and.callFake(() => {
+      entered.resolve();
+      throw new Error('retry');
+    });
+    const result = commit(factory, 2, 100);
+    const iterator = result[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    void pending.catch(() => {});
+    await entered.promise;
+    await result.dispose();
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect((await pending).done).toBeTrue();
+  });
+
   it("should discard values from a failed attempt and emit the successful retry", async () => {
     let attempt = 0;
     const factory = jasmine.createSpy("factory").and.callFake(() => {

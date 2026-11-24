@@ -28,11 +28,11 @@ export function commit<T = any>(
   maxRetries: number = 3,
   delay: number = 1000
 ): Readable<T> {
-  return flow<T>(async function* () {
+  return flow<T>(async function* (signal) {
     let retryCount = 0;
     let lastError: Error | null = null;
 
-    while (retryCount <= maxRetries) {
+    while (!signal?.aborted && retryCount <= maxRetries) {
       let iterator: AsyncIterator<T> | null = null;
 
       try {
@@ -49,26 +49,33 @@ export function commit<T = any>(
         // Buffer the entire attempt — only commit on full success
         const batch: T[] = [];
 
-        while (true) {
+        while (!signal?.aborted) {
           const next = await iterator.next();
           if (next.done) break;
 
           batch.push(next.value);
         }
 
+        if (signal?.aborted) return;
+
         // Attempt completed successfully — emit buffered values
         yield* batch;
         lastError = null;
         break;
       } catch (error) {
+        if (signal?.aborted) return;
         lastError = error instanceof Error ? error : new Error(String(error));
         retryCount++;
 
         if (retryCount <= maxRetries && delay !== undefined && delay > 0) {
-          await new Promise<void>((resolve) => {
-            setTimeout(() => {
+          await new Promise<void>(resolve => {
+            const finish = () => {
+              clearTimeout(timer);
+              signal?.removeEventListener('abort', finish);
               resolve();
-            }, delay);
+            };
+            const timer = setTimeout(finish, delay);
+            signal?.addEventListener('abort', finish, { once: true });
           });
         }
       } finally {
@@ -82,7 +89,7 @@ export function commit<T = any>(
       }
     }
 
-    if (lastError) {
+    if (lastError && !signal?.aborted) {
       throw lastError;
     }
   });

@@ -39,13 +39,7 @@ export function takeUntil<T = any, N = any>(
 
     let isDone = false;
 
-    const close = async () => {
-      isDone = true;
-      await runner.return?.();
-      return DONE;
-    };
-
-    const closeSync = () => {
+    const close = () => {
       isDone = true;
       runner.return?.().catch(() => {});
       return DONE;
@@ -66,7 +60,7 @@ export function takeUntil<T = any, N = any>(
           const event = result.value;
 
           if (event.type === 'error') {
-            await close();
+            close();
             throw normalizeError(event.error);
           }
 
@@ -86,22 +80,22 @@ export function takeUntil<T = any, N = any>(
         while (true) {
           const poll = runner.pollSync();
           if (poll.status === 'unavailable') break;
-          if (poll.result.done) return { status: "available", result: closeSync() };
+          if (poll.result.done) return { status: "available", result: close() };
 
           const event = poll.result.value;
 
           if (event.type === 'error') {
-            closeSync();
+            close();
             throw normalizeError(event.error);
           }
 
           if (event.type === 'complete') {
-            if (event.sourceIndex === SOURCE_INDEX) return { status: "available", result: closeSync() };
+            if (event.sourceIndex === SOURCE_INDEX) return { status: "available", result: close() };
             continue;
           }
 
           if (event.sourceIndex === SOURCE_INDEX) return { status: "available", result: NEXT(event.value as T) };
-          return { status: "available", result: closeSync() };
+          return { status: "available", result: close() };
         }
         
         return isDone ? { status: "available", result: DONE } : { status: "unavailable" };

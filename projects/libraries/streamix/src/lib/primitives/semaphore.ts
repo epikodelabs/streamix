@@ -55,9 +55,18 @@ export const createSemaphore = (initialCount: number): Semaphore => {
     }
   };
 
+  const releaseHandle = (): ReleaseFn => {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      release();
+    };
+  };
+
   const acquire = (): Promise<ReleaseFn> =>
     new Promise((resolve) => {
-      const resolverFn = () => resolve(() => release());
+      const resolverFn = () => resolve(releaseHandle());
 
       if (count > 0) {
         count--;
@@ -70,7 +79,7 @@ export const createSemaphore = (initialCount: number): Semaphore => {
   const tryAcquire = (): ReleaseFn | null => {
     if (count > 0) {
       count--;
-      return () => release();
+      return releaseHandle();
     }
     return null;
   };

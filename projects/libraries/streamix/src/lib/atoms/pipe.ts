@@ -1,6 +1,6 @@
 import { __streamixPipeline } from '../runtime/introspection-hooks';
 import { isAsyncIterable, isAtomLike, isIterable } from "../utils/helpers";
-import { flow, trackDependencies, type Readable } from "./atom";
+import { flow, NO_INITIAL_VALUE, trackDependencies, type Readable } from "./atom";
 import { getProducerCompletion } from "./delivery";
 import { isPromiseLike, type MaybePromise, type Operator } from "./operator";
 import { getCurrentScope, setCurrentScope } from "./scope";
@@ -68,7 +68,8 @@ function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncItera
     [Symbol.asyncIterator]() {
       const values = sources.map((s) => s.value);
       const queue: T[] = [];
-      let resolveNext: ((value: IteratorResult<T>) => void) | null = null;
+      const pulls: Array<(value: IteratorResult<T>) => void> = [];
+      let pending = values.filter(value => value === NO_INITIAL_VALUE).length;
       let done = false;
 
       const subs = sources.map((s, i) => {
@@ -77,13 +78,16 @@ function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncItera
         // synchronous subscription replay here and keep future emissions.
         let subscribing = true;
         const subscription = s.subscribe((v) => {
+          if (done) return;
+          if (values[i] === NO_INITIAL_VALUE && v !== NO_INITIAL_VALUE) pending--;
+          if (values[i] !== NO_INITIAL_VALUE && v === NO_INITIAL_VALUE) pending++;
           values[i] = v;
-          if (subscribing) return;
+          if (subscribing || pending > 0) return;
 
           const emitted = values.slice() as T;
+          const resolveNext = pulls.shift();
           if (resolveNext) {
             resolveNext({ value: emitted, done: false });
-            resolveNext = null;
           } else {
             queue.push(emitted);
           }
@@ -99,13 +103,15 @@ function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncItera
             return { value: queue.shift()!, done: false };
           }
           return new Promise<IteratorResult<T>>((resolve) => {
-            resolveNext = resolve;
+            pulls.push(resolve);
           });
         },
         return() {
+          if (done) return Promise.resolve({ value: undefined, done: true } as IteratorResult<T>);
           done = true;
-          subs.forEach((s) => s());
+          for (const resolve of pulls.splice(0)) resolve({ value: undefined, done: true });
           queue.length = 0;
+          subs.forEach((s) => s());
           return Promise.resolve({ value: undefined, done: true } as IteratorResult<T>);
         },
       };

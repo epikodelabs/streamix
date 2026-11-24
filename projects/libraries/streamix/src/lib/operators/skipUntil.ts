@@ -12,10 +12,6 @@ import type { SourceCapabilities, SyncPoll } from "../utils/source-protocol";
  * produces its first emission. After the notifier emits, subsequent source
  * values are forwarded normally.
  *
- * Values suppressed before the gate opens are yielded with `dropped: true` so
- * that backpressure is released and downstream operators can observe the
- * suppressed emissions.
- *
  * Important details:
  * - Notifier completion without emission: if the notifier completes without
  *   emitting, the operator remains closed and continues to drop source values.
@@ -32,16 +28,28 @@ export function skipUntil<T = any, N = any>(
 ): Operator<T, T> {
   return createOperator<T, T>("skipUntil", function (source: AsyncIterator<T>) {
     const notifierIt = from(notifier)[Symbol.asyncIterator]();
-    const runner = createAsyncCoordinator<T | N>([
-      source as AsyncIterator<T | N>,
-      notifierIt as AsyncIterator<T | N>
-    ]);
     const SOURCE_INDEX = 0;
     const NOTIFIER_INDEX = 1;
-
+    let captured = false;
+    let backlog: WeakSet<IteratorYieldResult<T>> | undefined;
+    const skipped = new WeakSet<object>();
     let gateOpened = false;
-    let droppingBacklog = false;
     let isDone = false;
+    const runner = createAsyncCoordinator<T | N>([
+      source as AsyncIterator<T | N>,
+      notifierIt as AsyncIterator<T | N>,
+    ], {
+      onValueQueued(event, result) {
+        if (event.sourceIndex === SOURCE_INDEX) {
+          if (backlog?.has(result as IteratorYieldResult<T>)) skipped.add(event);
+        } else if (!captured) {
+          // The coordinator already orders events it received before the notifier.
+          // Capture values still held by the source, including conflated sources.
+          backlog = asStreamixSource(source).snapshotBufferedValues?.();
+          captured = true;
+        }
+      },
+    });
 
     const close = () => {
       isDone = true;
@@ -67,23 +75,13 @@ export function skipUntil<T = any, N = any>(
         // Notifier emitted: open the gate
         if (!gateOpened) {
           gateOpened = true;
-          // Only values already held by the source count as backlog; the
-          // protocol's `hasBufferedEvents` deliberately excludes both the
-          // terminal state and lazily producible values.
-          droppingBacklog = asStreamixSource(source).hasBufferedEvents?.() ?? false;
           runner.removeSource(NOTIFIER_INDEX).catch(() => {});
         }
         return null;
       }
 
       // Source value
-      if (gateOpened && droppingBacklog) {
-        // Drop values that were already buffered before the gate opened.
-        droppingBacklog = asStreamixSource(source).hasBufferedEvents?.() ?? false;
-        return null;
-      }
-
-      if (gateOpened) {
+      if (gateOpened && !skipped.has(event)) {
         return NEXT(event.value as T);
       }
 

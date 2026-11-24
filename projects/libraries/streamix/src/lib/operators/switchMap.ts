@@ -5,7 +5,7 @@ import { from } from "../factories";
 import { createAsyncPushable } from "../utils";
 import { normalizeError } from "../atoms";
 import { SwitchingInnerExecution } from "../runtime/inner-execution";
-import { prepareProjection } from "../runtime/projected-inner";
+import { prepareProjection, projectedIterator } from "../runtime/projected-inner";
 import { isAsyncIterable } from "../utils/helpers";
 import { asStreamixSource, type SyncPoll } from "../utils/source-protocol";
 import { trackOperatorExecution } from "../runtime/introspection-hooks";
@@ -82,9 +82,9 @@ export function switchMap<T = any, R = any>(
       try {
         // Preserve a cancellable iterable's return() directly: wrapping it in an
         // async generator can defer cancellation until its pending next() settles.
-        iterator = isAsyncIterable(inner)
-          ? inner[Symbol.asyncIterator]()
-          : from<R>(inner)[Symbol.asyncIterator]();
+        iterator = projectedIterator(inner, value => isAsyncIterable(value)
+          ? value[Symbol.asyncIterator]()
+          : from<R>(value)[Symbol.asyncIterator]());
         __streamixOperatorExecution(this, iterator);
         iterator = trackOperatorExecution(iterator, `${this.name ?? 'switchMap'}.inner`);
       } catch (error) {

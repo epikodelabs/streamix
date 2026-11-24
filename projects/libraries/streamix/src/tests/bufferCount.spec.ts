@@ -179,27 +179,6 @@ describe("bufferCount", () => {
     expect(results).toEqual([[1, null, undefined], [2]]);
   });
 
-  it("should handle fractional buffer sizes", async () => {
-    const buffered = pipe(source, bufferCount(2.7));
-    const results: number[][] = [];
-
-    const completed = (async () => {
-      for await (const value of iterate(buffered)) {
-        results.push(value);
-      }
-    })();
-
-    source.next(1);
-    source.next(2);
-    source.next(3);
-    source.next(4);
-    source.dispose();
-    await waitTick();
-
-    await completed;
-    expect(results).toEqual([[1, 2, 3], [4]]);
-  });
-
   it("should handle completion immediately after creating buffer full", async () => {
     const buffered = pipe(source, bufferCount(2));
     const results: number[][] = [];
@@ -261,9 +240,10 @@ describe("bufferCount", () => {
     expect(result3.done).toBe(true);
   });
 
-  it('rejects non-positive and NaN buffer sizes at creation', () => {
+  it('rejects non-positive, fractional and NaN buffer sizes at creation', () => {
     expect(() => bufferCount(0)).toThrowError(/positive buffer size/);
     expect(() => bufferCount(-1)).toThrowError(/positive buffer size/);
+    expect(() => bufferCount(2.7)).toThrowError(/positive buffer size/);
     expect(() => bufferCount(Number.NaN)).toThrowError(/positive buffer size/);
   });
 

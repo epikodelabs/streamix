@@ -116,7 +116,7 @@ export const bufferUntil = <T = any, N = any>(notifier: PipeInput<N>) =>
               // Source completed: flush buffer if any, then finish
               if (event.sourceIndex === 0) {
                 sourceCompleted = true;
-                await closeAsync();
+                close();
                 if (buffer.length > 0) return flushBuffer();
                 return DONE;
               }
@@ -124,7 +124,7 @@ export const bufferUntil = <T = any, N = any>(notifier: PipeInput<N>) =>
 
             case "error":
               buffer = [];
-              await closeAsync();
+              close();
               throw normalizeError(event.error);
           }
         }

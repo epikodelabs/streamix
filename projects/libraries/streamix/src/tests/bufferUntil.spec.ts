@@ -4,6 +4,28 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const waitTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 describe("bufferUntil", () => {
+  it('delivers the final buffer before notifier cleanup settles', async () => {
+    const notifier = atom();
+    const cleanup = Promise.withResolvers<IteratorResult<unknown>>();
+    const started = Promise.withResolvers<void>();
+    Object.defineProperty(notifier, Symbol.asyncIterator, { value: () => ({
+      next: () => new Promise(() => {}),
+      return: () => { started.resolve(); return cleanup.promise; },
+    }) });
+    const result = pipe([7], bufferUntil(notifier));
+    const iterator = result[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    try {
+      await started.promise;
+      expect(await Promise.race([pending, sleep(100).then(() => 'pending')]))
+        .toEqual({ done: false, value: [7] });
+    } finally {
+      cleanup.resolve({ done: true, value: undefined });
+      await result.dispose();
+      await notifier.dispose();
+    }
+  });
+
   it("flushes buffered values whenever the notifier emits", async () => {
     const source = atom<number>();
     const notifier = atom<void>();

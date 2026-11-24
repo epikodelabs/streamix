@@ -14,6 +14,14 @@ const preArmNode = atom(987654321);
 
 describe('debug runtime introspection', () => {
   beforeAll(() => enableStreamixIntrospection());
+  it('does not discover nodes that were disposed before the first inspection', async () => {
+    if (typeof window === 'undefined') return;
+    const disposed = atom(1);
+    Object.defineProperty(disposed, 'name', { value: 'disposed-before-discovery' });
+    await disposed.dispose();
+    expect(streamixInspector.inspect({ name: 'disposed-before-discovery' })).toEqual([]);
+  });
+
   it('keeps optional subscription wrappers null-safe', () => {
     expect(__streamixSubscribe(undefined as { subscribe?: () => void } | undefined, metadata('missing'))).toBeUndefined();
     expect(__streamixSubscribe({ subscribe: undefined as (() => void) | undefined }, metadata('missing-method'))).toBeUndefined();
