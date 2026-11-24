@@ -1,5 +1,5 @@
 import {
-  atom, bufferCount, concatMap, createOperator, DONE, exhaustMap, mergeMap, NEXT,
+  atom, bufferCount, concatMap, createOperator, DONE, exhaustMap, fork, mergeMap, NEXT,
   pipe, select, switchMap, take, takeUntil,
 } from '@epikodelabs/streamix';
 
@@ -15,7 +15,13 @@ async function within<T>(promise: Promise<T>): Promise<T> {
 }
 
 describe('Streamix runtime audit regressions', () => {
-  for (const flatten of [switchMap, mergeMap, concatMap, exhaustMap]) {
+  const forkProjection = (project: (value: number) => Promise<AsyncIterable<number>>) =>
+    fork<number, number>({ on: () => true, handler: project });
+
+  for (const flatten of [
+    switchMap<number, number>, mergeMap<number, number>, concatMap<number, number>,
+    exhaustMap<number, number>, forkProjection,
+  ]) {
     it(`cancels ${flatten.name} before its projection settles and closes a late child`, async () => {
       const started = Promise.withResolvers<void>();
       const projection = Promise.withResolvers<AsyncIterable<number>>();
@@ -25,7 +31,7 @@ describe('Streamix runtime audit regressions', () => {
         next: jasmine.createSpy('outer next').and.returnValues(Promise.resolve(NEXT(1)), new Promise(() => {})),
         return: async () => DONE,
       };
-      const output = flatten<number, number>(() => {
+      const output = flatten(() => {
         started.resolve();
         return projection.promise;
       }).apply(input);
@@ -47,6 +53,29 @@ describe('Streamix runtime audit regressions', () => {
       expect(childPull).not.toHaveBeenCalled();
     });
   }
+
+  it('releases a fork read while a predicate is pending and skips its handler', async () => {
+    const started = Promise.withResolvers<void>();
+    const predicate = Promise.withResolvers<boolean>();
+    const handler = jasmine.createSpy('fork handler').and.returnValue([2]);
+    const close = jasmine.createSpy('source return').and.resolveTo(DONE);
+    const output = fork<number, number>({
+      on: () => { started.resolve(); return predicate.promise; },
+      handler,
+    }).apply({ next: async () => NEXT(1), return: close });
+
+    const pending = output.next();
+    await within(started.promise);
+    try {
+      await within(output.return!());
+      expect(await within(pending)).toEqual(DONE);
+    } finally {
+      predicate.resolve(true);
+    }
+    await predicate.promise;
+    expect(handler).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 
   it('disposes a switchMap flow after superseding an unresolved projection', async () => {
     const source = atom<number>();
