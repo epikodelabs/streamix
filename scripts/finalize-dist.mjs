@@ -156,6 +156,7 @@ export async function linkLocalPackage() {
 // ---------------------------------------------------------------------------
 
 const infrastructureEntries = [
+  'compiler',
   'angular-compiler',
   'angular-builder',
   'angular-editor',
