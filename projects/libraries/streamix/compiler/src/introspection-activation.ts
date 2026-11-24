@@ -20,21 +20,43 @@ export function injectIntrospectionActivation(code: string, fileName = 'entry.ts
   const head = first?.getStart(file) ?? code.length;
   const activations: ts.ImportDeclaration[] = [];
   const mounts = new Set<string>();
+  const namespaces = new Set<string>();
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
     if (statement.moduleSpecifier.text === activation && !statement.importClause) activations.push(statement);
     const bindings = statement.importClause?.namedBindings;
     if (statement.moduleSpecifier.text !== inspector || statement.importClause?.isTypeOnly ||
-        !bindings || !ts.isNamedImports(bindings)) continue;
+        !bindings) continue;
+    if (ts.isNamespaceImport(bindings)) {
+      namespaces.add(bindings.name.text);
+      continue;
+    }
     for (const item of bindings.elements) {
       if (!item.isTypeOnly && (item.propertyName ?? item.name).text === 'mountStreamixInspector') {
         mounts.add(item.name.text);
       }
     }
   }
+  const unwrap = (expression: ts.Expression): ts.Expression => {
+    while (ts.isParenthesizedExpression(expression) || ts.isAwaitExpression(expression) ||
+           ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) ||
+           ts.isNonNullExpression(expression)) {
+      expression = expression.expression;
+    }
+    return expression;
+  };
+  const callsMount = (expression: ts.Expression): boolean => {
+    const call = unwrap(expression);
+    if (!ts.isCallExpression(call)) return false;
+    const callee = unwrap(call.expression);
+    if (ts.isIdentifier(callee)) return mounts.has(callee.text);
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === 'mountStreamixInspector' &&
+      ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text);
+  };
   const hasMountCall = file.statements.some(statement =>
-    ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression) &&
-    ts.isIdentifier(statement.expression.expression) && mounts.has(statement.expression.expression.text));
+    (ts.isExpressionStatement(statement) && callsMount(statement.expression)) ||
+    (ts.isVariableStatement(statement) && statement.declarationList.declarations.some(declaration =>
+      declaration.initializer !== undefined && callsMount(declaration.initializer))));
   if (activations.length === 1 && activations[0] === first && hasMountCall) return code;
 
   let body = code.slice(head);

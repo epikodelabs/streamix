@@ -1,4 +1,5 @@
-import { RuntimeScheduling, type Scheduler } from '../lib/runtime/scheduling';
+import { RuntimeGraph } from '../lib/runtime/runtime';
+import { DefaultScheduler, RuntimeScheduling, type Scheduler } from '../lib/runtime/scheduling';
 
 describe('runtime transaction cleanup', () => {
   function setup() {
@@ -59,5 +60,35 @@ describe('runtime transaction cleanup', () => {
       scheduling.transaction(() => { throw callbackError; });
     })).toThrow(callbackError);
     expect(flush).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runtime queue and graph updates', () => {
+  it('preserves flush order when a removed node is queued again', () => {
+    const scheduler = new DefaultScheduler();
+    const order: string[] = [];
+    const first = { depth: 1, queued: false, flush: () => order.push('first') };
+    const second = { depth: 1, queued: false, flush: () => order.push('second') };
+
+    scheduler.queueFlush(first);
+    scheduler.queueFlush(second);
+    scheduler.remove(first);
+    scheduler.queueFlush(first);
+    scheduler.flush();
+
+    expect(order).toEqual(['second', 'first']);
+    expect(scheduler.pending).toBe(0);
+  });
+
+  it('rejects a cycle among several new dependencies without applying any edges', () => {
+    const graph = new RuntimeGraph();
+    const source = {};
+    const derived = {};
+    const independent = {};
+    graph.replace(derived, [source]);
+
+    expect(() => graph.replace(source, [independent, derived])).toThrowError(/cyclic reactive dependency/);
+    expect(graph.dependents(independent).size).toBe(0);
+    expect(graph.dependents(source).has(derived)).toBeTrue();
   });
 });
