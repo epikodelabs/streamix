@@ -363,27 +363,33 @@ export const createHttpClient = (
     parser: ParserFunction<T>,
     init: RequestInit = {},
   ): HttpStream<T> => {
-    const controller = new AbortController();
-    const signal = init.signal
-      ? combineSignals(init.signal, controller.signal)
-      : controller.signal;
-
-    const context: Context = {
+    // `stream.abort()` owns this controller; per-iteration controllers below
+    // are aborted by their own consumer. Sharing one controller across
+    // iterations would permanently poison every later fetch.
+    const streamController = new AbortController();
+    const createContext = (signal: AbortSignal): Context => ({
       url,
       init: { ...init, signal },
       fetch: defaultFetch,
-    };
+    });
 
     // Start the transport eagerly so abort/timeout wiring is live before the
     // first consumer attaches. Only the first iteration consumes this run;
     // re-iterations start a fresh fetch instead of sharing (and exhausting)
     // a single Response body.
-    let initialRun: Promise<HttpResult> | null = run(context);
+    let initialController: AbortController | null = new AbortController();
+    let initialRun: Promise<HttpResult> | null = run(createContext(
+      combineSignals(init.signal, streamController.signal, initialController.signal),
+    ));
     initialRun.catch(() => { /* avoid unhandled rejection when nobody iterates */ });
 
     const stream = flow<T>(async function* (consumerSignal) {
       // Tie consumer cancellation (for-await break, early return, or a
-      // flow restart) to the request so in-flight fetches are aborted.
+      // flow restart) to this iteration's request so in-flight fetches are
+      // aborted without affecting later iterations.
+      const controller = initialController ?? new AbortController();
+      initialController = null;
+      const requestSignal = combineSignals(init.signal, streamController.signal, controller.signal);
       const onConsumerAbort = () => controller.abort(abortError());
       consumerSignal?.addEventListener('abort', onConsumerAbort, { once: true });
 
@@ -427,7 +433,7 @@ export const createHttpClient = (
       };
 
       try {
-        const resultPromise = initialRun ?? run(context);
+        const resultPromise = initialRun ?? run(createContext(requestSignal));
         initialRun = null;
 
         const result = await resultPromise;
@@ -445,7 +451,7 @@ export const createHttpClient = (
       }
     }) as HttpStream<T>;
 
-    stream.abort = () => controller.abort(abortError());
+    stream.abort = () => streamController.abort(abortError());
     return stream;
   };
 
