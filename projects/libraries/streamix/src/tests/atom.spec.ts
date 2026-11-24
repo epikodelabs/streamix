@@ -321,6 +321,48 @@ describe('Atom System', () => {
       expect(d.value).toBe(4);
     });
 
+    it('does not recompute a failing dirty derived on repeated reads', () => {
+      let evals = 0;
+      const source = atom(1);
+      const d = derived(() => {
+        evals++;
+        throw new Error('zero');
+      });
+      d.subscribe(() => {});
+      try {
+        source.set(2); // marks the derived dirty
+        expect(() => d.value).toThrowError('zero');
+        const afterFirst = evals;
+        expect(() => d.value).toThrowError('zero');
+        expect(evals).toBe(afterFirst);
+      } finally {
+        d.dispose();
+        source.dispose();
+      }
+    });
+
+    it('does not recompute a transactional derived read again at commit', () => {
+      let evals = 0;
+      const source = atom(0);
+      const d = derived(() => {
+        evals++;
+        return source.value * 10;
+      });
+      d.subscribe(() => {});
+      try {
+        transaction(() => {
+          source.set(2);
+          expect(d.value).toBe(20);
+        });
+        // Initial subscribe + the transactional read; the commit must only
+        // broadcast, not recompute.
+        expect(evals).toBe(2);
+      } finally {
+        d.dispose();
+        source.dispose();
+      }
+    });
+
     it('should track dependencies read outside derived scopes', () => {
       const left = atom(2);
       const right = atom(3);

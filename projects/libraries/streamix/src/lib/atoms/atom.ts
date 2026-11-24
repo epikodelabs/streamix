@@ -236,14 +236,21 @@ export function getCurrentFormulaContext(): FormulaContext | null {
  */
 export function trackDependencies<T>(
   fn: () => T,
-  options?: { allowUnavailable?: boolean },
-): { result: T; dependencies: Set<DependencySource<any>> } {
+  options?: { allowUnavailable?: boolean; captureErrors?: boolean },
+): { result: T; dependencies: Set<DependencySource<any>>; error?: unknown } {
   const context = pushFormulaContext();
   try {
     return { result: fn(), dependencies: context.dependencies };
   } catch (error) {
     if (options?.allowUnavailable && error === UNAVAILABLE_DEPENDENCY) {
       return { result: NO_INITIAL_VALUE as T, dependencies: context.dependencies };
+    }
+    // Scope construction probes callbacks before their derived node exists.
+    // Returning the dependencies read before the failure lets the caller
+    // subscribe the surviving formula and surface the error as derived state
+    // instead of aborting construction.
+    if (options?.captureErrors) {
+      return { result: NO_INITIAL_VALUE as T, dependencies: context.dependencies, error };
     }
     throw error;
   } finally {
@@ -1824,8 +1831,11 @@ export function derived<T>(...args: any[]): Readable<T> {
           try {
             recompute();
           } catch (err) {
+            const enteredError = !isErrorState;
             errorValue = normalizeError(err);
             isErrorState = true;
+            setDirty(false);
+            if (enteredError) notifyChangeHandlers(instance);
             if (terminateOnError) instance.dispose();
           }
         } else {
@@ -1954,6 +1964,7 @@ export function derived<T>(...args: any[]): Readable<T> {
           const enteredError = !isErrorState;
           errorValue = normalizeError(err);
           isErrorState = true;
+          setDirty(false);
           if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
           for (const h of errorHandlers) try { h(errorValue); } catch {}
           if (terminateOnError) {
@@ -1964,11 +1975,15 @@ export function derived<T>(...args: any[]): Readable<T> {
       } else if (dirty) {
         try {
           recompute();
-          if (notifyPending && subs.size > 0) instance[MARK_DIRTY]();
+          // The pending subscriber notification is already queued by
+          // commitValue(). Marking the node dirty again would recompute it a
+          // second time when the transaction commits.
+          if (notifyPending && subs.size > 0) getScheduler().queueFlush(node);
         } catch (err) {
           const enteredError = !isErrorState;
           errorValue = normalizeError(err);
           isErrorState = true;
+          setDirty(false);
           if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
           for (const h of errorHandlers) try { h(errorValue); } catch {}
           if (terminateOnError) {
