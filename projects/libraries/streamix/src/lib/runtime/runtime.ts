@@ -459,10 +459,11 @@ export class RuntimeGraph {
     this.register(node);
     const next = new Set(sources);
     if (next.has(node)) throw new Error("Streamix: self-dependency detected");
-    for (const source of next) {
-      if (this.reaches(node, source)) throw new Error("Streamix: cyclic reactive dependency");
-    }
     const previous = this.upstream.get(node)!;
+    const added = new Set([...next].filter(source => !previous.has(source)));
+    if (added.size && this.reachesAny(node, added)) {
+      throw new Error("Streamix: cyclic reactive dependency");
+    }
     for (const source of previous) {
       if (!next.has(source)) {
         const users = this.downstream.get(source);
@@ -480,12 +481,12 @@ export class RuntimeGraph {
     this.upstream.set(node, next);
   }
 
-  private reaches(start: RuntimeNode, target: RuntimeNode): boolean {
+  private reachesAny(start: RuntimeNode, targets: ReadonlySet<RuntimeNode>): boolean {
     const seen = new Set<RuntimeNode>();
     const pending = [start];
     while (pending.length) {
       const node = pending.pop()!;
-      if (node === target) return true;
+      if (targets.has(node)) return true;
       if (seen.has(node)) continue;
       seen.add(node);
       for (const dependent of this.downstream.get(node) ?? []) pending.push(dependent);

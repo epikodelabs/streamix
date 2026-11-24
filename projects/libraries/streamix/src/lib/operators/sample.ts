@@ -5,10 +5,6 @@ import { normalizeError } from "../atoms";
  * Creates a stream operator that emits the most recent value from the source stream
  * at a fixed periodic interval.
  *
- * Values that arrive between sample ticks and are not emitted are forwarded with
- * `dropped: true` so that backpressure is released without surfacing them as real
- * emissions.
- *
  * @template T The type of the values in the source and output streams.
  * @param period The time in milliseconds between each emission.
  * @returns An Operator instance for use in a stream's `pipe` method.

@@ -3,8 +3,6 @@ import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Oper
 /**
  * Creates a stream operator that skips values from the source stream while a predicate returns true.
  *
- * Values skipped while the predicate holds are yielded with `dropped: true` so that
- * backpressure is released and downstream operators can observe suppressed emissions.
  * As soon as the predicate returns `false` for the first time, this operator emits
  * that value and all subsequent values normally.
  *
