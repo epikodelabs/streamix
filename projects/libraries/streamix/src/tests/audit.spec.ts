@@ -28,6 +28,16 @@ describe('audit', () => {
     expect(receivedValues).toEqual([2, 4, 5]);
   });
 
+  it('does not flush a buffered value after the consumer cancels', async () => {
+    const source = atom<number>();
+    const iterator = pipe(source, audit(50))[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    source.next(1);
+    await iterator.return!();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    await source.dispose();
+  });
+
   it('should complete the stream immediately after input completes with no buffered value', async () => {
     const auditedAtom = pipe(input, audit(100));
     const receivedValues: number[] = [];

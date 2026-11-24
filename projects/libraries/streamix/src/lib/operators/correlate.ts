@@ -153,6 +153,7 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
             const response = early.get(key) as A;
             early.delete(key);
             output.push({ request: item.value, response });
+            responsesLifetime?.output();
             continue;
           }
           if (responsesDone) throw new Error('Response source completed with outstanding requests');

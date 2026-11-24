@@ -19,9 +19,10 @@ export const audit = <T = any>(duration: number) =>
     let timerId: ReturnType<typeof setTimeout> | undefined;
     let resolvedDuration: number | undefined;
     let completed = false;
+    let aborted = false;
 
     const flush = () => {
-      if (!bufferedResult) return;
+      if (aborted || !bufferedResult) return;
 
       // Flush can also run on completion while the timer is still scheduled;
       // cancel it so no stray timer outlives the stream.
@@ -67,6 +68,10 @@ export const audit = <T = any>(duration: number) =>
     })();
 
     return () => {
+      // Cancellation must not flush the buffered value on the eventual
+      // done read; only natural completion does.
+      aborted = true;
+      bufferedResult = undefined;
       if (timerId) { clearTimeout(timerId); timerId = undefined; }
     };
   });
