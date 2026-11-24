@@ -427,6 +427,7 @@ function componentScopeCreations(
 
   const aliases = streamixMemberHelperAliases(file);
   const namespaces = streamixNamespaceAliases(file);
+  const checker = program.getTypeChecker();
   const creations: ComponentScopeCreation[] = [];
 
   const scopeCall = (expression: ts.Expression | undefined): ts.CallExpression | undefined => {
@@ -448,10 +449,25 @@ function componentScopeCreations(
     (ts.getModifiers(node)?.some(modifier => modifier.kind === ts.SyntaxKind.StaticKeyword) ?? false);
 
   const collectFromBody = (body: ts.Node, beforeView: boolean): void => {
-    // Locals that currently hold a scope. Name-based tracking is deliberate:
-    // a false positive only adds a field to the destroy-time read, where the
-    // runtime skips anything without a disposer.
-    const scopeLocals = new Map<string, ts.CallExpression>();
+    const scopeLocals = new Map<ts.Symbol, { call: ts.CallExpression; block?: ts.Block }>();
+
+    const assignLocal = (name: ts.Identifier, call: ts.CallExpression | undefined, statement: ts.Node): void => {
+      const symbol = checker.getSymbolAtLocation(name);
+      if (!symbol) return;
+      const straightLine = ts.isVariableStatement(statement) || ts.isExpressionStatement(statement);
+      const block = straightLine && ts.isBlock(statement.parent) ? statement.parent : undefined;
+      if (call) scopeLocals.set(symbol, { call, block });
+      // An intervening write in the same statement list invalidates the alias.
+      // Keep it conservatively when the replacement is conditional.
+      else if (block && scopeLocals.get(symbol)?.block === block) scopeLocals.delete(symbol);
+    };
+    const scopeValue = (expression: ts.Expression): ts.CallExpression | undefined => {
+      const direct = scopeCall(expression);
+      if (direct) return direct;
+      const value = unwrapReactiveInitializer(expression);
+      const symbol = ts.isIdentifier(value) ? checker.getSymbolAtLocation(value) : undefined;
+      return symbol && scopeLocals.get(symbol)?.call;
+    };
 
     const visit = (node: ts.Node): void => {
       // `this` inside a plain function or nested class is not the component.
@@ -459,26 +475,18 @@ function componentScopeCreations(
       if (node !== body && (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) ||
           ts.isClassLike(node) || ts.isMethodDeclaration(node))) return;
 
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-        const call = scopeCall(node.initializer);
-        if (call) scopeLocals.set(node.name.text, call);
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+        assignLocal(node.name, scopeValue(node.initializer), node.parent.parent);
       }
 
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        const right = unwrapReactiveInitializer(node.right);
-        const created = scopeCall(node.right) ??
-          (ts.isIdentifier(right) ? scopeLocals.get(right.text) : undefined);
-
-        if (created) {
-          if (ts.isIdentifier(node.left)) {
-            scopeLocals.set(node.left.text, created);
-          } else if (
-            ts.isPropertyAccessExpression(node.left) &&
-            node.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
-            ts.isIdentifier(node.left.name)
-          ) {
-            creations.push({ field: node.left.name.text, call: created, beforeView });
-          }
+        const created = scopeValue(node.right);
+        const target = unwrapReactiveInitializer(node.left);
+        if (ts.isIdentifier(target)) {
+          assignLocal(target, created, node.parent);
+        } else if (created && ts.isPropertyAccessExpression(target) &&
+                   target.expression.kind === ts.SyntaxKind.ThisKeyword && ts.isIdentifier(target.name)) {
+          creations.push({ field: target.name.text, call: created, beforeView });
         }
       }
 
@@ -862,6 +870,11 @@ async function prepareAngularFileChange(workspaceRoot: string, sourceRoot: strin
   const normalized = changedPath.replace(/\\/g, '/');
   if (!normalized || isAbsolute(normalized) || win32.isAbsolute(normalized) ||
       normalized.split('/').some(part => part === '..' || part === '.')) return;
+  if (normalized.endsWith('.html')) {
+    // Edits and deletions can affect every component that references the
+    // template. Failed staged regeneration preserves the published copy.
+    return 'regenerate';
+  }
   const origin = join(sourceDirectory, normalized);
   const destination = join(outputDirectory, normalized);
   let content: Buffer;
@@ -876,11 +889,6 @@ async function prepareAngularFileChange(workspaceRoot: string, sourceRoot: strin
       await rm(destination, { force: true, recursive: true });
       await rm(`${destination}.map`, { force: true });
     };
-  }
-  if (normalized.endsWith('.html')) {
-    // A template edit can affect every component that references it through
-    // templateUrl; the cheap safe route is a full staged regeneration.
-    return 'regenerate';
   }
   if (!/\.[jt]sx?$/i.test(normalized) || /\.(?:d|spec|test)\.[jt]sx?$/i.test(normalized)) {
     // Assets and spec files are mirrored verbatim, like the staged copy.

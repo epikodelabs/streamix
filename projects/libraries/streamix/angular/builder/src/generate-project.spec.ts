@@ -273,7 +273,7 @@ describe('external Angular component templates', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  it('owns constructor-created scopes and maps their template members', async () => {
+  it('tracks scope aliases and straight-line reassignments before view installation', async () => {
     const { mkdtemp, mkdir, readFile, writeFile, rm } = await import('node:fs/promises');
     const { join } = await import('node:path');
     const { tmpdir } = await import('node:os');
@@ -293,15 +293,25 @@ describe('external Angular component templates', () => {
       await writeFile(join(src, 'panel.ts'), `
         import { scope } from '@epikodelabs/streamix';
         declare function Component(meta: object): ClassDecorator;
-        @Component({ template: '<output>{{ model.title }}</output><p>{{ aliased.body }}</p>' })
+        @Component({ template: '<output>{{ model.title }}</output><p>{{ aliased.body }}</p><p>{{ plain.body }}</p><p>{{ replaced.newTitle }}</p>' })
         export class Panel {
           model: any;
           aliased: any;
+          plain: any;
+          replaced: any;
 
           constructor() {
             this.model = scope({ title: 'ready' });
-            const local = scope({ body: 'draft' });
+            let local = scope({ body: 'draft' });
             this.aliased = local;
+            local = { body: 'plain' };
+            this.plain = local;
+          }
+
+          ngOnInit() {
+            let local = scope({ oldTitle: 'old' });
+            local = scope({ newTitle: 'new' });
+            this.replaced = local;
           }
         }
       `);
@@ -311,7 +321,10 @@ describe('external Angular component templates', () => {
       // component-owned, including scopes passed through a local variable.
       expect(generated).toContain("model.get('title')");
       expect(generated).toContain("aliased.get('body')");
-      expect(generated).toContain('ownedScopes: () => [this.model, this.aliased]');
+      expect(generated).toContain("replaced.get('newTitle')");
+      expect(generated).toContain('{{ plain.body }}');
+      expect(generated).not.toContain('plain.get(');
+      expect(generated).toContain('ownedScopes: () => [this.model, this.aliased, this.replaced]');
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
@@ -868,6 +881,41 @@ describe('Angular builder watch recovery and work', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('preserves the virtual tree when a referenced template is deleted and recovers on recreation', async () => {
+    const { join } = await import('node:path');
+    const { writeFile, readFile, rm } = await import('node:fs/promises');
+    const { root, sourceRoot, source, generateProject, regenerateAngularFile } = await workspace();
+    const template = join(source, 'counter.html');
+    const output = join(root, '.angular/.streamix/demo/src');
+    try {
+      await writeFile(join(source, 'globals.d.ts'), `
+        declare module '@epikodelabs/streamix' {
+          export function atom<T>(value: T): { type: 'atom'; value: T; subscribe(): void };
+        }
+      `);
+      const component = join(source, 'counter.ts');
+      const original = await readFile(component, 'utf8');
+      await writeFile(component, original.replace("template: '<output>{{ count.value }}</output>'", "templateUrl: './counter.html'"));
+      await writeFile(template, '<output>{{ count.value }}</output>');
+      await generateProject({ workspaceRoot: root, sourceRoot });
+      const originalVirtual = await readFile(join(output, 'counter.ts'), 'utf8');
+      const originalTemplate = await readFile(join(output, 'counter.html'), 'utf8');
+
+      await rm(template);
+      await expectAsync(regenerateAngularFile(root, sourceRoot, 'counter.html'))
+        .toBeRejectedWithError(/could not read templateUrl.*counter\.html/);
+      expect(await readFile(join(output, 'counter.ts'), 'utf8')).toBe(originalVirtual);
+      expect(await readFile(join(output, 'counter.html'), 'utf8')).toBe(originalTemplate);
+
+      await writeFile(template, '<output>restored {{ count.value }}</output>');
+      await regenerateAngularFile(root, sourceRoot, 'counter.html');
+      expect(await readFile(join(output, 'counter.ts'), 'utf8')).toContain('restored');
+      expect(await readFile(join(output, 'counter.html'), 'utf8')).toContain('restored');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('mirrors binary assets byte for byte during watch regeneration', async () => {
     const { join } = await import('node:path');
