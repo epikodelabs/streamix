@@ -4,6 +4,23 @@ import { concat, DONE, flow, from, iterate, NEXT } from '@epikodelabs/streamix';
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
 
 describe('concat', () => {
+  it('cancels promptly while a source read is pending', async () => {
+    let closed = false;
+    const pending: AsyncIterable<number> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => new Promise<IteratorResult<number>>(() => {}),
+        return: async () => { closed = true; return DONE; },
+      }),
+    };
+    const stream = concat(pending, from([1]));
+    const iterator = stream[Symbol.asyncIterator]();
+    const pull = iterator.next();
+    await delay(0);
+    await iterator.return!();
+    expect(await pull).toEqual(DONE);
+    expect(closed).toBeTrue();
+  });
+
   it('should emit values from each source in sequence', async () => {
     const sources = [
       from(['source1_value1', 'source1_value2']),

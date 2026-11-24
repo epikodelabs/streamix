@@ -1,5 +1,6 @@
 import { flow, type Readable } from "../atoms/atom";
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { raceNext } from '../utils/coordinator';
 
 /**
  * Concatenates sources sequentially.
@@ -21,13 +22,16 @@ import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
  */
 
 export function concat<T = any>(...sources: PipeInput<T>[]): Readable<T> {
-  return flow<T>(async function* () {
+  return flow<T>(async function* (signal) {
     for (const source of sources) {
+      if (signal.aborted) return;
       const iterator = toAsyncIterable(source)[Symbol.asyncIterator]() as AsyncIterator<T>;
 
       try {
-        while (true) {
-          const result = await iterator.next();
+        while (!signal.aborted) {
+          // A generator parked in next() cannot observe disposal until the
+          // read settles; race it with the abort signal so teardown is prompt.
+          const result = await raceNext(iterator, signal);
           if (result.done) break;
           yield result.value;
         }
