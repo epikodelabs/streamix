@@ -1,6 +1,43 @@
 import { atom, derived, NO_INITIAL_VALUE, fromIterator } from '../lib/atoms/atom';
 
 describe('runtime value availability and dynamic dependencies', () => {
+  it('tracks valueOr across pending, ready, failed and recovered states', () => {
+    const input = atom<number | undefined>();
+    const display = derived(() => input.valueOr('waiting'));
+    try {
+      expect(display.value).toBe('waiting');
+      input.set(undefined);
+      expect(display.value).toBeUndefined();
+      input.set(7);
+      expect(display.value).toBe(7);
+      input.fail(new Error('temporarily unavailable'));
+      expect(display.value).toBe('waiting');
+      expect(input.peek()).toBe(7);
+      input.recover?.();
+      expect(display.value).toBe(7);
+    } finally {
+      display.dispose();
+      input.dispose();
+    }
+  });
+
+  it('evaluates a lazy derived through valueOr and leaves cache probes inert', () => {
+    const calculate = jasmine.createSpy('calculate').and.returnValue(3);
+    const result = derived<number>(() => calculate());
+    try {
+      expect(result.hasValue).toBeFalse();
+      expect(result.peek()).toBeUndefined();
+      expect(calculate).not.toHaveBeenCalled();
+      expect(result.valueOr(0)).toBe(3);
+      expect(calculate).toHaveBeenCalledTimes(1);
+      expect(result.peek()).toBe(3);
+    } finally {
+      result.dispose();
+    }
+    expect(result.peek()).toBe(3);
+    expect(result.valueOr(0)).toBe(0);
+  });
+
   it('waits for each required atom without treating undefined as unavailable', () => {
     const a = atom<number>(NO_INITIAL_VALUE);
     const b = atom<number | undefined>(NO_INITIAL_VALUE);
