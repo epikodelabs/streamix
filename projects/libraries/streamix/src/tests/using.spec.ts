@@ -256,7 +256,7 @@ describe('using', () => {
       const reader = source[Symbol.asyncIterator]();
       const read = reader.next();
       await new Promise<void>(resolve => setTimeout(resolve, 0));
-      const reading = expectAsync(read).toBeRejectedWithError('Iterator returned');
+      const reading = expectAsync(read).toBeResolvedTo(DONE);
       await expectAsync(reader.return!()).toBeRejectedWith(failure);
       await reading;
       expect(await reader.next()).toEqual(DONE);
