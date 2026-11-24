@@ -7,3 +7,5 @@
  */
 export const SX_SOURCE_REFERENCES_FIELD = '__sxRefs';
 export const SX_VIEW_SOURCE_FIELD = '__sxViewSource';
+export const SX_TEMPLATE_READ_FIELD = '__sxRead';
+export const SX_TEMPLATE_WRITE_FIELD = '__sxWrite';

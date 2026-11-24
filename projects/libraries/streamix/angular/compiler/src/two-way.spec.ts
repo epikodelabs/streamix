@@ -79,7 +79,7 @@ describe('two-way bindings', () => {
       '<input [(value)]="model.label">',
       'inline.html',
       options,
-    )).toThrowError(/two-way binding is only supported/i);
+    )).toThrowError(/two-way binding/i);
   });
 
   it('rejects a two-way binding over a security-sensitive property', () => {
@@ -87,15 +87,17 @@ describe('two-way bindings', () => {
       '<div [(innerHTML)]="count"></div>',
       'inline.html',
       options,
-    )).toThrowError(/two-way binding is only supported/i);
+    )).toThrowError(/two-way binding/i);
   });
 
-  it('rejects a two-way binding on a component element', () => {
-    expect(() => transformAngularComponentTemplate(
+  it('uses the Angular input and output for a component two-way binding', () => {
+    const result = transformAngularComponentTemplate(
       '<app-field [(value)]="count"></app-field>',
       'inline.html',
       options,
-    )).toThrowError(/two-way binding is only supported/i);
+    );
+    expect(result.bindingCount).toBe(0);
+    expect(result.template).toBe('<app-field [value]="this.__sxRead(0, this.count)" (valueChange)="this.count.set($event)"></app-field>');
   });
 
   it('leaves a two-way binding over plain state to Angular', () => {

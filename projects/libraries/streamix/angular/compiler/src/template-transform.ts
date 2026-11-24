@@ -23,8 +23,9 @@ export function transformSxTemplate(
   template: string,
   templateUrl = 'inline-template.html',
   options: ParseSxTemplateOptions = {},
+  allowAngularReads = false,
 ): SxTemplateTransformResult {
-  const parsed = parseSxTemplate(template, templateUrl, options);
+  const parsed = parseSxTemplate(template, templateUrl, options, allowAngularReads);
 
   if (parsed.bindingEdits.length === 0) {
     return { template, parsed };

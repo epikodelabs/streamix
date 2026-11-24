@@ -5,7 +5,7 @@ import {
   emitComponentFieldInitializers,
   emitLifecycleInitializer,
 } from './emit-component-module';
-import { SX_SOURCE_REFERENCES_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
+import { SX_SOURCE_REFERENCES_FIELD, SX_TEMPLATE_READ_FIELD, SX_TEMPLATE_WRITE_FIELD, SX_VIEW_SOURCE_FIELD } from './generated-names';
 
 export interface SxComponentSourceTransformOptions {
   /**
@@ -16,6 +16,8 @@ export interface SxComponentSourceTransformOptions {
   readonly setupName?: string;
   readonly runtimeImport?: string;
   readonly sourceReferenceFields?: readonly string[];
+  readonly angularSourceFields?: readonly string[];
+  readonly usesTemplateWriter?: boolean;
   /** Component-owned `scope(...)` class fields disposed with the component. */
   readonly ownedScopeFields?: readonly string[];
 }
@@ -44,13 +46,15 @@ export function installSxLifecycleIntoComponentSource(
   const runtimeImport =
     options.runtimeImport ?? '@epikodelabs/streamix/angular';
   const sourceReferences = options.sourceReferenceFields ?? [];
+  const angularSourceFields = options.angularSourceFields ?? [];
+  const observesSources = sourceReferences.length > 0 || angularSourceFields.length > 0;
   const ownedScopes = options.ownedScopeFields ?? [];
   const hasSetup = !!options.inlineSetup;
   // A component whose only Streamix ownership is scope fields still needs
   // the install call so the scopes are disposed with the component.
   const installsView = hasSetup || ownedScopes.length > 0;
 
-  if (!installsView && sourceReferences.length === 0) {
+  if (!installsView && !observesSources && !options.usesTemplateWriter) {
     return { source, changed: false };
   }
 
@@ -90,7 +94,7 @@ export function installSxLifecycleIntoComponentSource(
   }
 
   if (
-    sourceReferences.length > 0 &&
+    observesSources &&
     declaredMembers.has(SX_SOURCE_REFERENCES_FIELD)
   ) {
     throw new Error(
@@ -98,18 +102,31 @@ export function installSxLifecycleIntoComponentSource(
     );
   }
 
+  if (angularSourceFields.length > 0 && declaredMembers.has(SX_TEMPLATE_READ_FIELD)) {
+    throw new Error(`Unable to install sx lifecycle: component member ${SX_TEMPLATE_READ_FIELD} is reserved for Angular-owned template reads.`);
+  }
+
+  if (options.usesTemplateWriter && declaredMembers.has(SX_TEMPLATE_WRITE_FIELD)) {
+    throw new Error(`Unable to install sx lifecycle: component member ${SX_TEMPLATE_WRITE_FIELD} is reserved for template writes.`);
+  }
+
   const runtimeSymbols = [
     ...(installsView ? ['ɵinstallSxCompiledView'] : []),
-    ...(sourceReferences.length > 0 ? ['ɵinstallSxSourceReferences', 'ɵsxViewSource'] : []),
+    ...(observesSources ? ['ɵinstallSxSourceReferences'] : []),
+    ...(sourceReferences.length > 0 ? ['ɵsxViewSource'] : []),
+    ...(angularSourceFields.length > 0 ? ['ɵinstallSxTemplateReader'] : []),
+    ...(options.usesTemplateWriter ? ['ɵsxWriteValue'] : []),
     ...(hasSetup ? runtimeSymbolsForSetup(options.inlineSetup!) : []),
   ];
 
   const generated = installsView
     ? emitLifecycleInitializer(hasSetup ? setupName : undefined, {
       sourceReferences,
+      angularSourceFields,
+      usesTemplateWriter: options.usesTemplateWriter,
       ownedScopes,
     })
-    : emitComponentFieldInitializers({ sourceReferences });
+    : emitComponentFieldInitializers({ sourceReferences, angularSourceFields, usesTemplateWriter: options.usesTemplateWriter });
 
   const members = [...classNode.members];
 

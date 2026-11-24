@@ -412,8 +412,9 @@ export function rewriteDependencyReads(
  * read into `source.value` before one of them would read the wrong API
  * (`source.value.set(...)`) or unwrap twice (`source.value.safeValue`).
  */
-const SOURCE_API_MEMBERS = new Set([
+export const SOURCE_API_MEMBERS: ReadonlySet<string> = new Set([
   'value', 'safeValue', 'previous', 'disposed', 'dirty', 'error',
+  'hasValue', 'peek', 'valueOr',
   'subscriberCount', 'subscribe', 'onError', 'dispose',
   'next', 'set', 'fail', 'recover', 'clearError',
 ]);

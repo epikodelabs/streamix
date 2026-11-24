@@ -4,8 +4,7 @@ import {
 
 /**
  * Auto-lowering must never take ownership of a binding whose value normally
- * passes through Angular's sanitizer. The compiler refuses the reactive read
- * instead of rendering it once and never updating it.
+ * passes through Angular's sanitizer. Angular evaluates these reactive reads.
  */
 describe('security-sensitive binding refusals', () => {
   const resolveReactiveSource = (path: string) => ({
@@ -34,16 +33,18 @@ describe('security-sensitive binding refusals', () => {
   ];
 
   for (const sink of sinks) {
-    it(`refuses a source-transparent read in ${sink}`, () => {
-      expect(() => transformAngularComponentTemplate(
+    it(`keeps a source-transparent read in ${sink} under Angular`, () => {
+      const result = transformAngularComponentTemplate(
         `<div ${sink}></div>`,
         'inline.html',
         { resolveReactiveSource },
-      )).toThrowError(/cannot bind/);
+      );
+      expect(result.bindingCount).toBe(0);
+      expect(result.template).toBe(`<div ${sink.replace(/="(\w+)"/, '="this.__sxRead(0, this.$1)"')}></div>`);
     });
   }
 
-  it('rejects a reactive read after a nested call in an Angular-owned block header', () => {
+  it('tracks a reactive read after a nested call in an Angular-owned block header', () => {
     // The header scan must run to the balancing parenthesis: stopping at the
     // first `)` truncates `match(value` and the `model.count` read after the
     // call would be left Angular-owned, rendering once and never updating.
@@ -51,11 +52,13 @@ describe('security-sensitive binding refusals', () => {
     const resolveReactiveSource = (path: string) =>
       ({ 'model.count': 'model.get("count")' })[path];
 
-    expect(() => transformAngularComponentTemplate(
+    const result = transformAngularComponentTemplate(
       '@if (match(value) && model.count > 0) { <p>static body</p> }',
       'inline.html',
       { resolveReactiveSource },
-    )).toThrowError(/"model.count".*Angular evaluates this/);
+    );
+    expect(result.template).toContain('@if (match(value) && this.__sxRead(0, this.model.get("count")) > 0)');
+    expect(result.bindingCount).toBe(0);
   });
 
   it('leaves the explicit .value form to Angular sanitization', () => {
@@ -66,7 +69,7 @@ describe('security-sensitive binding refusals', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe(template);
+    expect(result.template).toBe('<a [href]="this.__sxRead(0, this.url)">link</a>');
     expect(result.setup).not.toContain('ɵsxProperty');
   });
 
