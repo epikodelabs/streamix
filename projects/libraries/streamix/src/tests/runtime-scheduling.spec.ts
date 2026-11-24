@@ -1,5 +1,6 @@
+import { atom, derived, transaction } from '@epikodelabs/streamix';
 import { RuntimeGraph } from '../lib/runtime/runtime';
-import { DefaultScheduler, RuntimeScheduling, type Scheduler } from '../lib/runtime/scheduling';
+import { DefaultScheduler, getScheduler, RuntimeScheduling, setScheduler, type SchedulableNode, type Scheduler } from '../lib/runtime/scheduling';
 
 describe('runtime transaction cleanup', () => {
   function setup() {
@@ -90,5 +91,82 @@ describe('runtime queue and graph updates', () => {
     expect(() => graph.replace(source, [independent, derived])).toThrowError(/cyclic reactive dependency/);
     expect(graph.dependents(independent).size).toBe(0);
     expect(graph.dependents(source).has(derived)).toBeTrue();
+  });
+});
+
+describe('scheduler reentrancy and replacement', () => {
+  it('retains a self-requeue during a reentrant targeted flush', async () => {
+    const scheduler = new DefaultScheduler();
+    const order: string[] = [];
+    const node: SchedulableNode = {
+      depth: 1, queued: false,
+      flush() {
+        order.push('node');
+        if (order.length !== 1) return;
+        node.flushing = true;
+        try {
+          scheduler.queueFlush(node);
+          scheduler.flush();
+        } finally {
+          node.flushing = false;
+        }
+      },
+    };
+    scheduler.queueFlush(node);
+    scheduler.queueFlush({ depth: 0, queued: false, flush: () => { order.push('other'); } });
+    scheduler.flushImmediately(node);
+
+    await Promise.resolve();
+    expect(order).toEqual(['node', 'other', 'node']);
+    expect(node.queued).toBeFalse();
+    expect(scheduler.pending).toBe(0);
+  });
+
+  it('rejects a replacement mid-transaction without stranding derived subscribers', () => {
+    const previous = getScheduler();
+    const pending = new Set<SchedulableNode>();
+    const manual: Scheduler = {
+      get isDirty() { return pending.size > 0; },
+      queueFlush(node) { node.queued = true; pending.add(node); },
+      remove(node) { pending.delete(node); node.queued = false; },
+      flush() {
+        for (const node of pending) {
+          this.remove(node);
+          node.flush();
+        }
+      },
+    };
+    const replacement = new DefaultScheduler();
+    setScheduler(manual);
+    const source = atom(1);
+    const doubled = derived(() => source.value * 2);
+    const values: number[] = [];
+    const unsubscribe = doubled.subscribe(value => { values.push(value); });
+    try {
+      transaction(() => {
+        source.set(2);
+        expect(() => setScheduler(replacement)).toThrowError(/Cannot replace the scheduler/);
+        expect(getScheduler()).toBe(manual);
+      });
+      expect(pending.size).toBe(0);
+      setScheduler(replacement);
+      source.set(3);
+      expect(values).toEqual([2, 4, 6]);
+    } finally {
+      unsubscribe();
+      doubled.dispose();
+      source.dispose();
+      getScheduler().flush();
+      setScheduler(previous);
+    }
+  });
+
+  it('observes a rejected async callback before reporting the synchronous TypeError', async () => {
+    const scheduling = new RuntimeScheduling();
+    const callback = async () => { throw new Error('async transaction failed'); };
+    expect(() => scheduling.transaction(callback as () => never))
+      .toThrowError(TypeError, 'transaction() callback must be synchronous');
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(scheduling.transactionDepth).toBe(0);
   });
 });
