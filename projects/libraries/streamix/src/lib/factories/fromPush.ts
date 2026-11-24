@@ -277,15 +277,20 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
     void stopSession(session);
   };
 
+  /** The first emission has no prior value; expose it as its own previous. */
+  const previousOf = (value: T): T =>
+    (state.previous as unknown) === NO_INITIAL_VALUE ? value : state.previous;
+
   /** Publishes a dequeued value to the atom and callback subscribers. */
   const deliver = (value: T): Promise<unknown>[] => {
     state.next(value);
     hasCurrent = true;
+    const previous = previousOf(value);
     const pending: Promise<unknown>[] = [];
     for (const listener of listeners) {
       if (!listener.callback) continue;
       // Replays and event delivery are serialized per listener.
-      const invoke = () => listener.callback!(value, value);
+      const invoke = () => listener.callback!(value, previous);
       if (listener.replay) {
         const chained = listener.replay.then(invoke).catch(() => {});
         listener.replay = Promise.resolve(chained).then(() => {});
@@ -441,7 +446,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
   instance.subscribe = callback => {
     if (closed || completed) {
       if (callback && hasCurrent && !failed) {
-        try { void Promise.resolve(callback(state.safeValue, state.safeValue)).catch(() => {}); } catch {}
+        try { void Promise.resolve(callback(state.safeValue, previousOf(state.safeValue))).catch(() => {}); } catch {}
       }
       return createSubscription();
     }
@@ -454,7 +459,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
 
     if (callback && hasCurrent && !failed) {
       try {
-        const replay = callback(state.safeValue, state.safeValue);
+        const replay = callback(state.safeValue, previousOf(state.safeValue));
         if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
           listener.replay = Promise.resolve(replay).then(() => {}, () => {});
         }
@@ -498,7 +503,8 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
         if (it.closed) return DONE;
         it.closed = true;
         it.queue.abort();
-        for (const waiter of it.waiters.splice(0)) waiter.reject(new Error('Iterator returned'));
+        // Iterator cancellation is completion, not failure.
+        for (const waiter of it.waiters.splice(0)) waiter.resolve(DONE);
         releaseIteratorSpace(it);
         if (consumer === it) consumer = null;
         await endIfIdle();
