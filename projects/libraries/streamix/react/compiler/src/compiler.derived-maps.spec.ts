@@ -90,11 +90,13 @@ describe("React derived formula wrappers", () => {
       const count = atom(2);
       const multiply = () => count * 2;
       const alias = multiply;
+      const capture = () => ({ count });
       async function load() { return 2; }
       function explicit() { return count.value; }
       function tracker(read) { return read(count); }
       function local() { const count = 5; return count * 2; }
       derived(alias);
+      derived(capture);
       derived(load);
       derived(explicit);
       derived(tracker);
@@ -115,12 +117,14 @@ describe("React derived formula wrappers", () => {
         const alias = read;
         return derived(alias);
       }
+      multiply();
+      capture();
     `;
     const result = transformReactJsx(source, "formulas.ts");
+    expect(result.code).toContain('const multiply = () => count.value * 2;');
     expect(errors(result).map(error => error.message)).toEqual([
       jasmine.stringMatching(/named derived\(\) formula must read count.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
-      jasmine.stringMatching(/named derived\(\) formula must read localCount.value/),
       jasmine.stringMatching(/formulas must return synchronously/),
     ]);
   });

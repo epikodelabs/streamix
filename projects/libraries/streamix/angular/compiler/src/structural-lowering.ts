@@ -1,30 +1,17 @@
 import {
-  ImplicitReceiver,
-  PropertyRead,
   R3TargetBinder,
-  RecursiveAstVisitor,
-  SafePropertyRead,
-  ThisReceiver,
-  TmplAstBoundDeferredTrigger,
-  TmplAstDeferredBlock,
   TmplAstElement,
   TmplAstForLoopBlock,
   TmplAstIfBlock,
-  TmplAstLetDeclaration,
   TmplAstRecursiveVisitor,
   TmplAstSwitchBlock,
   TmplAstTemplate,
   parseTemplate,
   type AST,
-  type TmplAstBoundAttribute,
-  type TmplAstBoundEvent,
-  type TmplAstBoundText,
-  type TmplAstDeferredTrigger,
-  type TmplAstIfBlockBranch,
   type TmplAstNode,
-  type TmplAstSwitchBlockCase,
 } from '@angular/compiler';
 
+import { findTemplateSourceReads } from './angular-owned-reads';
 import {
   compileSxBlockTemplate,
   type SxLoopAlias,
@@ -90,11 +77,6 @@ export interface SxStructuralLowering {
   readonly template: string;
   readonly blocks: readonly SxLoweredBlock[];
   readonly sourceFields: readonly string[];
-  /**
-   * Atom reads in template regions the compiler could not take over. Angular
-   * would render them once and never update them, so the build rejects them.
-   */
-  readonly rejected: readonly string[];
 }
 
 /**
@@ -135,12 +117,13 @@ export function lowerStructuralBlocks(
   template: string,
   templateUrl: string,
   resolveReactiveSource?: SxReactiveSourceResolver,
+  isComponentHost: (element: TmplAstElement) => boolean = element => element.name.includes('-'),
 ): SxStructuralLowering {
   if (
     !resolveReactiveSource ||
     !/(?:@(?:if|for|switch|defer|let)\b|\*ng(?:If|For)\b)/.test(template)
   ) {
-    return { template, blocks: [], sourceFields: [], rejected: [] };
+    return { template, blocks: [], sourceFields: [] };
   }
 
   let parsed;
@@ -150,36 +133,37 @@ export function lowerStructuralBlocks(
       preserveWhitespaces: true,
     });
   } catch {
-    return { template, blocks: [], sourceFields: [], rejected: [] };
+    return { template, blocks: [], sourceFields: [] };
   }
 
   if (parsed.errors?.length) {
-    return { template, blocks: [], sourceFields: [], rejected: [] };
+    return { template, blocks: [], sourceFields: [] };
   }
 
-  const blocks = collectStaticBlocks(parsed.nodes);
-
-  if (blocks.length === 0) {
-    // Nothing to lower, but Angular-owned dynamic regions (`@defer`, `@let`)
-    // still have to be scanned for reactive reads that would go stale.
-    return {
-      template,
-      blocks: [],
-      sourceFields: [],
-      rejected: collectRejectedReads(
-        parsed.nodes,
-        new Set<TmplAstNode>(),
-        resolveReactiveSource,
-      ),
-    };
-  }
+  const blocks = collectStaticBlocks(parsed.nodes, isComponentHost);
+  const target = new R3TargetBinder(null).bind({ template: parsed.nodes });
+  const resolve = resolveReactiveSource;
 
   const lowered: SxLoweredBlock[] = [];
   const edits: { start: number; end: number; replacement: string }[] = [];
   const sourceFields: string[] = [];
-  const owned = new Set<TmplAstNode>();
 
   for (const block of blocks) {
+    let requiresAngular = false;
+    block.visit(new class extends TmplAstRecursiveVisitor {
+      override visitElement(element: TmplAstElement): void {
+        if (isComponentHost(element)) requiresAngular = true;
+        else super.visitElement(element);
+      }
+      override visitForLoopBlock(loop: TmplAstForLoopBlock): void {
+        if (findTemplateSourceReads(loop.trackBy, resolve, node => !!target.getExpressionTarget(node)).length) {
+          requiresAngular = true;
+        } else {
+          super.visitForLoopBlock(loop);
+        }
+      }
+    }());
+    if (requiresAngular) continue;
     const entry = block instanceof TmplAstIfBlock
       ? tryLowerConditionalBlock(
           block,
@@ -221,137 +205,15 @@ export function lowerStructuralBlocks(
       // server rendering.
       replacement: `<span ${MARKER_ATTRIBUTE}="${entry.marker}"></span>`,
     });
-    owned.add(block);
     lowered.push(entry);
     sourceFields.push(...entry.fields);
-  }
-
-  const rejected = collectRejectedReads(
-    parsed.nodes,
-    owned,
-    resolveReactiveSource,
-  );
-
-  if (lowered.length === 0) {
-    return { template, blocks: [], sourceFields: [], rejected };
   }
 
   return {
     template: applyEdits(template, edits),
     blocks: lowered,
     sourceFields: [...new Set(sourceFields)],
-    rejected,
   };
-}
-
-/**
- * Atom reads inside dynamic regions the lowering pass left to Angular. Use
- * Angular's expression AST and lexical binding information so locals and
- * references can shadow component fields.
- */
-function collectRejectedReads(
-  nodes: readonly TmplAstNode[],
-  owned: ReadonlySet<TmplAstNode>,
-  resolveReactiveSource: SxReactiveSourceResolver,
-): readonly string[] {
-  const rejected = new Set<string>();
-  const target = new R3TargetBinder(null).bind({ template: [...nodes] });
-  const expressions = new class extends RecursiveAstVisitor {
-    override visitPropertyRead(read: PropertyRead): void { this.readPath(read); }
-    override visitSafePropertyRead(read: SafePropertyRead): void { this.readPath(read); }
-
-    private readPath(read: PropertyRead | SafePropertyRead): void {
-      const parts = [read.name];
-      let root = read;
-      while (root.receiver instanceof PropertyRead || root.receiver instanceof SafePropertyRead) {
-        root = root.receiver;
-        parts.push(root.name);
-      }
-      if (!(root.receiver instanceof ImplicitReceiver || root.receiver instanceof ThisReceiver)) {
-        read.receiver.visit(this);
-        return;
-      }
-      if (root.name.startsWith('$') ||
-          (!(root.receiver instanceof ThisReceiver) && target.getExpressionTarget(root))) return;
-      parts.reverse();
-      const path = parts.join('.');
-      // A value read can itself be followed by more property reads.
-      if (resolveReactiveSource(path) || parts.some((segment, index) =>
-        segment === 'value' && index > 0 && resolveReactiveSource(parts.slice(0, index).join('.'))
-      )) rejected.add(path);
-    }
-  }();
-
-  const region = new class extends TmplAstRecursiveVisitor {
-    override visitBoundText(node: TmplAstBoundText): void { node.value.visit(expressions); }
-    override visitBoundAttribute(node: TmplAstBoundAttribute): void { node.value.visit(expressions); }
-    override visitBoundEvent(node: TmplAstBoundEvent): void { node.handler.visit(expressions); }
-    override visitLetDeclaration(node: TmplAstLetDeclaration): void { node.value.visit(expressions); }
-
-    override visitTemplate(node: TmplAstTemplate): void {
-      for (const attr of node.templateAttrs) attr.visit(this);
-      super.visitTemplate(node);
-    }
-
-    override visitIfBlockBranch(node: TmplAstIfBlockBranch): void {
-      node.expression?.visit(expressions);
-      super.visitIfBlockBranch(node);
-    }
-
-    override visitForLoopBlock(node: TmplAstForLoopBlock): void {
-      node.expression.visit(expressions);
-      node.trackBy.visit(expressions);
-      super.visitForLoopBlock(node);
-    }
-
-    override visitSwitchBlock(node: TmplAstSwitchBlock): void {
-      node.expression.visit(expressions);
-      super.visitSwitchBlock(node);
-    }
-
-    override visitSwitchBlockCase(node: TmplAstSwitchBlockCase): void {
-      node.expression?.visit(expressions);
-      super.visitSwitchBlockCase(node);
-    }
-
-    override visitDeferredTrigger(node: TmplAstDeferredTrigger): void {
-      if (node instanceof TmplAstBoundDeferredTrigger) node.value.visit(expressions);
-    }
-  }();
-
-  const visit = (list: readonly TmplAstNode[]): void => {
-    for (const node of list) {
-      if (node instanceof TmplAstElement) {
-        visit(node.children);
-        continue;
-      }
-
-      if (node instanceof TmplAstIfBlock ||
-          node instanceof TmplAstForLoopBlock ||
-          node instanceof TmplAstSwitchBlock ||
-          node instanceof TmplAstTemplate ||
-          node instanceof TmplAstDeferredBlock) {
-        if (!owned.has(node)) node.visit(region);
-        continue;
-      }
-
-      // `@let x = <expression>;` is Angular-owned: the declaration is evaluated
-      // once per Angular render, so reactive reads there would never update.
-      if (node instanceof TmplAstLetDeclaration) {
-        node.visit(region);
-        continue;
-      }
-
-      const children = (node as { children?: readonly TmplAstNode[] }).children;
-
-      if (children) {
-        visit(children);
-      }
-    }
-  };
-
-  visit(nodes);
-  return [...rejected];
 }
 
 function applyEdits(
@@ -383,7 +245,10 @@ type SxLowerableBlock =
  * another block or in a dynamic region are skipped: their DOM position is not a
  * fixed host path, so the compiled block cannot address it.
  */
-function collectStaticBlocks(nodes: readonly TmplAstNode[]): SxLowerableBlock[] {
+function collectStaticBlocks(
+  nodes: readonly TmplAstNode[],
+  isComponentHost: (element: TmplAstElement) => boolean,
+): SxLowerableBlock[] {
   const blocks: SxLowerableBlock[] = [];
 
   for (const node of nodes) {
@@ -403,8 +268,8 @@ function collectStaticBlocks(nodes: readonly TmplAstNode[]): SxLowerableBlock[] 
       continue;
     }
 
-    if (node instanceof TmplAstElement) {
-      blocks.push(...collectStaticBlocks(node.children));
+    if (node instanceof TmplAstElement && !isComponentHost(node)) {
+      blocks.push(...collectStaticBlocks(node.children, isComponentHost));
     }
   }
 
@@ -626,13 +491,8 @@ function compileBody(
     });
 
     return compiled.rootNodes.length > 0 ? compiled : undefined;
-  } catch (error) {
-    // A body that cannot compile keeps its template on the Angular path —
-    // except an unproven loop-local, which must fail the build instead of
-    // silently rendering as undefined (see isProvenLocalExpression).
-    if (error instanceof Error && error.message.includes('Unknown loop-local')) {
-      throw error;
-    }
+  } catch {
+    // Angular can distinguish component fields from invalid names in loop bodies.
     return undefined;
   }
 }

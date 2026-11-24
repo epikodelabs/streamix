@@ -127,10 +127,14 @@ describe('Angular interpolation combinations', () => {
   });
 
   it('retains sanitizer boundaries for interpolated URLs', () => {
-    expect(() => compile('<a href="{{ count }}">link</a>')).toThrowError(/sanitization/);
+    const result = compile('<a href="{{ count }}">link</a>');
+    expect(result.template).toBe('<a href="{{ this.__sxRead(0, this.count) }}">link</a>');
+    expect(result.bindingCount).toBe(0);
   });
 
-  it('refuses Angular pipes even in a separate plain interpolation run', () => {
-    expect(() => compile('<p>{{ count }} {{ label | uppercase }}</p>')).toThrow();
+  it('tracks atoms alongside plain piped expressions', () => {
+    const result = compile('<p>{{ count }} {{ label | uppercase }}</p>');
+    expect(result.template).toBe('<p>{{ this.__sxRead(0, this.count) }} {{ label | uppercase }}</p>');
+    expect(result.bindingCount).toBe(0);
   });
 });

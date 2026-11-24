@@ -89,9 +89,10 @@ describe('framework handler write parity', () => {
     } finally { stop(); source.dispose(); }
   });
 
-  it('Angular rejects implicit source replacement rather than targeting a snapshot', () => {
-    expect(() => transformAngularComponentTemplate('<button (click)="count = 5">Set</button>', 'handler.html', {
+  it('Angular lowers implicit source replacement into a setter call', () => {
+    const result = transformAngularComponentTemplate('<button (click)="count = 5">Set</button>', 'handler.html', {
       resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
-    })).toThrowError(/Cannot assign to Streamix source/);
+    });
+    expect(result.setup).toContain('.set(5)');
   });
 });

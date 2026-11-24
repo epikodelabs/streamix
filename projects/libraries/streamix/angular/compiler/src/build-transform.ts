@@ -1,12 +1,13 @@
 import {
   emitComponentSetup,
 } from './emit-component-setup';
-import type { ParseSxTemplateOptions } from './angular-template-parser';
-import type { SxBindingPlan } from './binding-plan';
 import {
-  angularOwnedReadError,
-  lowerStructuralBlocks,
-} from './structural-lowering';
+  createComponentHostCheck,
+  lowerTemplateEventWrites,
+  type ParseSxTemplateOptions,
+} from './angular-template-parser';
+import type { SxBindingPlan } from './binding-plan';
+import { lowerStructuralBlocks } from './structural-lowering';
 import {
   transformSxTemplate,
 } from './template-transform';
@@ -20,6 +21,8 @@ export interface SxBuildTransformResult {
    * Streamix bindings or compiler-linked Angular control-flow blocks.
    */
   readonly sourceReferenceFields: readonly string[];
+  readonly angularSourceFields: readonly string[];
+  readonly usesTemplateWriter: boolean;
   /**
    * Number of compiler-owned control-flow blocks. A component can consist
    * entirely of structural blocks, in which case there are no binding-table
@@ -47,19 +50,22 @@ export function transformAngularComponentTemplate(
     );
   }
 
+  // Compiler-owned structural blocks compile their event handlers directly,
+  // so atom writes must be in `.set(...)` form before block lowering runs.
+  let usesTemplateWriter = false;
+  const authored = lowerTemplateEventWrites(template, options, () => { usesTemplateWriter = true; });
   const lowering = lowerStructuralBlocks(
-    template,
+    authored,
     templateUrl,
     options.resolveReactiveSource,
+    createComponentHostCheck(options.componentSelectors),
   );
-  if (lowering.rejected.length > 0) {
-    throw new Error(angularOwnedReadError(lowering.rejected[0]));
-  }
 
   const transformed = transformSxTemplate(
     lowering.template,
     templateUrl,
     options,
+    true,
   );
 
   return {
@@ -74,6 +80,8 @@ export function transformAngularComponentTemplate(
       collectSourceReferenceFields(transformed.parsed.plan),
       lowering.sourceFields,
     ),
+    angularSourceFields: transformed.parsed.angularSourceFields ?? [],
+    usesTemplateWriter,
     structuralBlockCount: lowering.blocks.length,
   };
 }
