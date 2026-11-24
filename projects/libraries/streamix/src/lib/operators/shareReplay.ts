@@ -178,6 +178,10 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
       const upstream = sourceIterator;
       if (subscribers.size === 0 && upstream) {
         queue.run(() => disconnect(upstream));
+      } else if (subscribers.size === 0 && !initialized) {
+        // Returned before the first next(): connectSource never ran, but the
+        // upstream iterator was already acquired by pipe().
+        queue.run(() => closeSource(source));
       }
     });
 
