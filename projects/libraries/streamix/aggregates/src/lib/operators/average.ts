@@ -1,4 +1,4 @@
-import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT } from "@epikodelabs/streamix";
+import { createOperator, DONE, isPromiseLike, type MaybePromise, NEXT, type Operator } from "@epikodelabs/streamix";
 import { assertNumeric } from "./numeric";
 
 /**
@@ -21,7 +21,7 @@ import { assertNumeric } from "./numeric";
 export const average = <T = any>(
   selector?: (value: T, index: number) => MaybePromise<number>
 ) =>
-  createOperator<T, number>("average", function (source) {
+  createOperator<T, number>("average", function (this: Operator, source) {
     let total = 0;
     let count = 0;
     let index = 0;

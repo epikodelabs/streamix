@@ -115,7 +115,7 @@ describe('Angular virtual tsconfig ownership', () => {
         import { atom } from '@epikodelabs/streamix';
         import { Cards } from './cards';
         function resolveCards() { return Cards as unknown; }
-        const imports = [forwardRef(resolveCards)];
+        const imports = [forwardRef((resolveCards as () => unknown))];
         @Component({ selector: 'fixture-app', imports, template: '<div ${attribute}>@if (ready) { <p>yes</p> }</div>' })
         export class App { readonly ready = atom(true); }
       `;

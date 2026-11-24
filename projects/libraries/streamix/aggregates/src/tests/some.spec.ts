@@ -96,11 +96,7 @@ describe('some', () => {
         subject.next(1);
         subject.next(2); // No value satisfies predicate, should emit false and complete
         subject.dispose();
-        try {
-            await completion;
-            expect(results).toEqual([false]);
-        } finally {
-            subject.dispose();
-        }
+        await completion;
+        expect(results).toEqual([false]);
     });
 });

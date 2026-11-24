@@ -71,11 +71,16 @@ export function runBenchmark(
     Math.floor(ordered.length / 2)
   ];
 
+  let opsPerSecond = 0;
+  if (options.iterations > 0) {
+    opsPerSecond = medianMs === 0 ? Number.POSITIVE_INFINITY : (options.iterations / medianMs) * 1000;
+  }
+
   return {
     name: benchmark.name,
     iterations: options.iterations,
     samples: timings,
     medianMs,
-    opsPerSecond: options.iterations === 0 ? 0 : (options.iterations / medianMs) * 1000,
+    opsPerSecond,
   };
 }

@@ -2,6 +2,12 @@ import { atom, from, pipe } from '@epikodelabs/streamix';
 import { mode } from '@epikodelabs/streamix/aggregates';
 const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
 describe('mode', () => {
+    let subject: ReturnType<typeof atom<number>>;
+    let source: ReturnType<typeof atom<number>>;
+    beforeEach(() => {
+        subject = atom<number>();
+        source = subject;
+    });
     it('passes the zero-based source index to async key selectors', async () => {
         const result = [];
         const indices: number[] = [];
@@ -11,12 +17,6 @@ describe('mode', () => {
         }))) result.push(value);
         expect(indices).toEqual([0, 1, 2]);
         expect(result).toEqual([[10]]);
-    });
-    let subject: ReturnType<typeof atom<number>>;
-    let source: ReturnType<typeof atom<number>>;
-    beforeEach(() => {
-        subject = atom<number>();
-        source = subject;
     });
     it('should emit the most frequently occurring value', async () => {
         const modeResult = pipe(source, mode());
