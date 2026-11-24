@@ -1,4 +1,4 @@
-import { atom, filter, from, iterate, map, pipe, type AtomValue } from '@epikodelabs/streamix';
+import { atom, createOperator, DONE, filter, from, iterate, map, pipe, type AtomValue } from '@epikodelabs/streamix';
 
 function assertType<_T extends true>(): void {}
 
@@ -54,5 +54,71 @@ describe('pipe', () => {
             ['Bob', 31, true],
             ['Bob', 31, false],
         ]);
+    });
+
+    it('rejects pending tuple pulls when a source fails', async () => {
+        const a = atom<number>();
+        const b = atom(10);
+        let input!: AsyncIterator<number[]>;
+        const capture = createOperator<number[], number[]>('capture', source => {
+            input = source;
+            return { next: () => source.next() };
+        });
+        const tuple = pipe([a, b], capture);
+        try {
+            const pull = input.next();
+            a.fail(new Error('fail-a'));
+            await expectAsync(pull).toBeRejectedWithError('fail-a');
+            await expectAsync(input.next()).toBeRejectedWithError('fail-a');
+        } finally {
+            await input.return?.();
+            await tuple.dispose();
+            await a.dispose();
+            await b.dispose();
+        }
+    });
+
+    it('completes pending tuple pulls when a source terminates without a value', async () => {
+        const a = atom<number>();
+        const b = atom(10);
+        let input!: AsyncIterator<number[]>;
+        const capture = createOperator<number[], number[]>('capture', source => {
+            input = source;
+            return { next: () => source.next() };
+        });
+        const tuple = pipe([a, b], capture);
+        try {
+            const pull = input.next();
+            await a.dispose();
+            expect(await pull).toEqual(DONE);
+        } finally {
+            await input.return?.();
+            await tuple.dispose();
+            await b.dispose();
+        }
+    });
+
+    it('closes the upstream iterator when an operator cannot be installed', async () => {
+        let returned = false;
+        const source: AsyncIterable<number> = {
+            [Symbol.asyncIterator]: () => ({
+                next: async () => ({ value: 1, done: false }),
+                return: async () => {
+                    returned = true;
+                    return { value: undefined, done: true };
+                },
+            }),
+        };
+        const dependency = atom(1);
+        const stateful = createOperator<number, number>('stateful', upstream => {
+            void dependency.value;
+            return upstream;
+        });
+        try {
+            expect(() => pipe(source, stateful)).toThrowError(/stateful/i);
+            expect(returned).toBeTrue();
+        } finally {
+            dependency.dispose();
+        }
     });
 });

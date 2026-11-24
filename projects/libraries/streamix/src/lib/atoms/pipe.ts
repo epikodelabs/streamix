@@ -1,6 +1,6 @@
 import { __streamixPipeline } from '../runtime/introspection-hooks';
 import { isAsyncIterable, isAtomLike, isIterable } from "../utils/helpers";
-import { flow, NO_INITIAL_VALUE, trackDependencies, type Readable } from "./atom";
+import { flow, NO_INITIAL_VALUE, normalizeError, trackDependencies, type Readable } from "./atom";
 import { getProducerCompletion } from "./delivery";
 import { isPromiseLike, type MaybePromise, type Operator } from "./operator";
 import { getCurrentScope, setCurrentScope } from "./scope";
@@ -66,52 +66,134 @@ export function toAsyncIterable<T>(source: PipeInput<T>): AsyncIterable<T> {
 function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncIterable<T> {
   return {
     [Symbol.asyncIterator]() {
-      const values = sources.map((s) => s.value);
+      const values: any[] = new Array(sources.length);
+      const initialized: boolean[] = new Array(sources.length).fill(false);
       const queue: T[] = [];
-      const pulls: Array<(value: IteratorResult<T>) => void> = [];
-      let pending = values.filter(value => value === NO_INITIAL_VALUE).length;
+      const pulls: Array<{
+        resolve(value: IteratorResult<T>): void;
+        reject(error: unknown): void;
+      }> = [];
+      let pending = sources.length;
       let done = false;
+      let failure: Error | undefined;
+      const teardowns: Array<() => void> = [];
 
-      const subs = sources.map((s, i) => {
-        // `values` already snapshots every source synchronously. Readable
-        // subscriptions replay that same current value, so suppress only the
-        // synchronous subscription replay here and keep future emissions.
-        let subscribing = true;
-        const subscription = s.subscribe((v) => {
-          if (done) return;
-          if (values[i] === NO_INITIAL_VALUE && v !== NO_INITIAL_VALUE) pending--;
-          if (values[i] !== NO_INITIAL_VALUE && v === NO_INITIAL_VALUE) pending++;
-          values[i] = v;
-          if (subscribing || pending > 0) return;
+      const release = () => {
+        for (const teardown of teardowns.splice(0)) {
+          try { teardown(); } catch { /* Teardown failure cannot reopen the iterator. */ }
+        }
+      };
+      const fail = (error: unknown) => {
+        if (done) return;
+        failure = normalizeError(error);
+        done = true;
+        queue.length = 0;
+        for (const pull of pulls.splice(0)) pull.reject(failure);
+        release();
+      };
+      const finish = () => {
+        if (done) return;
+        done = true;
+        queue.length = 0;
+        for (const pull of pulls.splice(0)) pull.resolve({ value: undefined, done: true });
+        release();
+      };
+      const failIfErrored = (source: Readable<any>): boolean => {
+        const error = (source as { error?: unknown }).error;
+        if (error === undefined) return false;
+        fail(error);
+        return true;
+      };
+      // A source that terminates without ever producing a value makes a full
+      // tuple impossible; complete instead of leaving pending pulls hanging.
+      const watchTermination = (source: Readable<any>, index: number) => {
+        const completion = getProducerCompletion(source);
+        const terminated = () => {
+          if (!initialized[index]) finish();
+        };
+        if (((source as { disposed?: unknown }).disposed === true)) {
+          terminated();
+          return;
+        }
+        teardowns.push(completion?.onComplete(terminated) ?? (() => {}));
+        teardowns.push(completion?.onDispose?.(terminated) ?? (() => {}));
+      };
 
-          const emitted = values.slice() as T;
-          const resolveNext = pulls.shift();
-          if (resolveNext) {
-            resolveNext({ value: emitted, done: false });
-          } else {
-            queue.push(emitted);
+      for (let index = 0; index < sources.length && !done; index += 1) {
+        const source = sources[index];
+        if (failIfErrored(source)) break;
+        if ((source as { disposed?: unknown }).disposed === true) {
+          const retained = (source as { safeValue?: unknown }).safeValue;
+          if (retained !== undefined && retained !== NO_INITIAL_VALUE) {
+            values[index] = retained;
+            initialized[index] = true;
+            pending--;
           }
-        });
-        subscribing = false;
-        return subscription;
-      });
+          watchTermination(source, index);
+          continue;
+        }
+        try {
+          const current = source.value;
+          if (current !== NO_INITIAL_VALUE) {
+            values[index] = current;
+            initialized[index] = true;
+            pending--;
+          }
+        } catch (error) {
+          fail(error);
+          break;
+        }
+        watchTermination(source, index);
+      }
+
+      if (!done) {
+        for (let index = 0; index < sources.length && !done; index += 1) {
+          const source = sources[index];
+          // `values` already snapshots every source synchronously. Readable
+          // subscriptions replay that same current value, so suppress only the
+          // synchronous subscription replay here and keep future emissions.
+          let subscribing = true;
+          const subscription = source.subscribe((value) => {
+            if (done) return;
+            if (!initialized[index] && value !== NO_INITIAL_VALUE) {
+              initialized[index] = true;
+              pending--;
+            }
+            values[index] = value;
+            if (subscribing || pending > 0) return;
+
+            const emitted = values.slice() as T;
+            const pull = pulls.shift();
+            if (pull) {
+              pull.resolve({ value: emitted, done: false });
+            } else {
+              queue.push(emitted);
+            }
+          });
+          subscribing = false;
+          teardowns.push(subscription);
+          const onError = (source as { onError?: unknown }).onError;
+          if (typeof onError === "function") {
+            const errorSubscription = (onError as (handler: (error: unknown) => void) => () => void)
+              .call(source, error => fail(error));
+            teardowns.push(errorSubscription);
+          }
+        }
+      }
 
       return {
         async next() {
+          if (failure) throw failure;
           if (done) return { value: undefined, done: true } as IteratorResult<T>;
           if (queue.length > 0) {
             return { value: queue.shift()!, done: false };
           }
-          return new Promise<IteratorResult<T>>((resolve) => {
-            pulls.push(resolve);
+          return new Promise<IteratorResult<T>>((resolve, reject) => {
+            pulls.push({ resolve, reject });
           });
         },
         return() {
-          if (done) return Promise.resolve({ value: undefined, done: true } as IteratorResult<T>);
-          done = true;
-          for (const resolve of pulls.splice(0)) resolve({ value: undefined, done: true });
-          queue.length = 0;
-          subs.forEach((s) => s());
+          finish();
           return Promise.resolve({ value: undefined, done: true } as IteratorResult<T>);
         },
       };
@@ -180,15 +262,22 @@ export function pipe(
 
     let iterator: AsyncIterator<any> = iterable[Symbol.asyncIterator]();
 
-    for (const op of ops) {
-      let newIterator: AsyncIterator<any>;
-      const { dependencies } = trackDependencies(() => {
-        newIterator = op.apply(iterator);
-      });
-      if (dependencies.size > 0) {
-        throw new Error("Operators cannot be stateful and depend on other atoms.");
+    try {
+      for (const op of ops) {
+        let newIterator: AsyncIterator<any>;
+        const { dependencies } = trackDependencies(() => {
+          newIterator = op.apply(iterator);
+        });
+        if (dependencies.size > 0) {
+          throw new Error("Operators cannot be stateful and depend on other atoms.");
+        }
+        iterator = newIterator!;
       }
-      iterator = newIterator!;
+    } catch (error) {
+      // A rejected operator must not strand an already-opened upstream
+      // iterator or the resources its constructor acquired.
+      void Promise.resolve(iterator.return?.()).catch(() => {});
+      throw error;
     }
 
     const resultIterable: AsyncIterable<any> = {
