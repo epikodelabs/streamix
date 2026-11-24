@@ -1,4 +1,4 @@
-import { flow, debounce, from, interval, iterate, pipe, take } from '@epikodelabs/streamix';
+import { atom, flow, debounce, from, interval, iterate, pipe, take } from '@epikodelabs/streamix';
 
 const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -13,6 +13,16 @@ describe('debounce', () => {
     }
 
     expect(emittedValues).toEqual([5]);
+  });
+
+  it('does not flush a pending value after the consumer cancels', async () => {
+    const source = atom<number>();
+    const iterator = pipe(source, debounce(50))[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    source.next(1);
+    await iterator.return!();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    await source.dispose();
   });
 
   it('should debounce values from an interval stream', async () => {

@@ -87,13 +87,19 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
       controlFinished = true;
       controlLifetime?.finish(state);
     };
-    const close = () => {
-      if (stopped) return;
+    let closePromise: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      if (stopped) return closePromise ?? Promise.resolve();
       stopped = true;
       pending = [];
       finishControl('cancel');
-      void Promise.resolve().then(() => source.return?.()).catch(() => {});
-      void Promise.resolve().then(() => controlIt.return?.()).catch(() => {});
+      // Iterator cleanup is a barrier: await both upstream returns so a
+      // caller observing cancellation knows the source was released.
+      closePromise = Promise.allSettled([
+        Promise.resolve().then(() => source.return?.()),
+        Promise.resolve().then(() => controlIt.return?.()),
+      ]).then(() => undefined);
+      return closePromise;
     };
     const fail = (err: unknown) => { if (!stopped) { close(); output.fail(normalizeError(err)); } };
     const emit = (value: T) => { if (!stopped) output.push(value); };
@@ -130,18 +136,23 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
     );
 
     void (async () => {
-      const never = new Promise<never>(() => {});
-
       try {
         let controlPull: Promise<StreamEvent> | undefined = readControl();
         let sourcePull: Promise<StreamEvent> | undefined = readSource();
         while (!stopped) {
           // One coordinator observes both pulls. Whichever resolves first is
           // applied first, which makes same-tick admission deterministic.
-          const winner = await Promise.race([
-            controlPull ?? never,
-            sourcePull ?? never,
-          ]);
+          // Racing against a shared never-settling promise would attach a new
+          // reaction to it on every source emission once control completes.
+          let winner: StreamEvent;
+          if (!controlPull) {
+            if (!sourcePull) break;
+            winner = await sourcePull;
+          } else if (!sourcePull) {
+            winner = await controlPull;
+          } else {
+            winner = await Promise.race([controlPull, sourcePull]);
+          }
           if (stopped) break;
 
           if (winner.stream === 'control') {
@@ -206,7 +217,7 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
     })();
     return {
       next: () => output.next(),
-      async return() { close(); output.dispose(); return DONE; },
+      async return() { await close(); output.dispose(); return DONE; },
       async throw(error: unknown) { fail(error); throw normalizeError(error); },
     };
   });
