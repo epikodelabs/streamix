@@ -22,6 +22,16 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
+/** The opt-in inspector entry is imported lazily; wait for its mount. */
+async function waitForElement(host: HTMLElement, selector: string): Promise<Element | null> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const element = host.querySelector(selector);
+    if (element) return element;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+  return null;
+}
+
 idescribe('Angular devtools', () => {
   useAngularTestEnvironment();
   afterEach(() => {
@@ -62,7 +72,11 @@ idescribe('Angular devtools', () => {
       { name: 'inspector.lazy', kind: 'derived', file: 'src/panel.ts', line: 2, column: 1 });
     const fixture = TestBed.createComponent(StreamixDevtools);
     try {
-      const panel = (fixture.nativeElement as HTMLElement).querySelector('[data-streamix-inspector]')!;
+      const panel = await waitForElement(
+        fixture.nativeElement as HTMLElement,
+        '[data-streamix-inspector]',
+      ) as HTMLElement;
+      expect(panel).not.toBeNull();
       // The overlay mounts collapsed by default; this spec asserts the panel body.
       (panel.querySelector('.sx-collapse') as HTMLButtonElement).click();
       Array.from(panel.querySelectorAll('button')).find(button => button.textContent === 'Atoms')!.click();
@@ -107,8 +121,9 @@ idescribe('Angular devtools', () => {
     // The template is empty; the panel DOM is built imperatively in the
     // constructor, so this detectChanges pass is only Angular bookkeeping.
     fixture.detectChanges();
-
-    const panel = (fixture.nativeElement as HTMLElement).querySelector('[data-streamix-devtools]');
+    // The opt-in inspector entry is loaded asynchronously to keep it out of
+    // the Angular consumer bundle graph.
+    const panel = await waitForElement(fixture.nativeElement as HTMLElement, '[data-streamix-devtools]');
     expect(panel).not.toBeNull();
     if (typeof window !== 'undefined' && window.__streamix) {
       const trace = Array.from(panel!.querySelectorAll('button')).find(button => button.textContent === 'Trace');
