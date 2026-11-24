@@ -15,6 +15,18 @@ describe('React and Vue SSR snapshot parity', () => {
       }
     });
 
+    it(`captures a __proto__ atom name as an own data property in ${framework}`, async () => {
+      const source = atom(1);
+      try {
+        const snapshot = adapter.createAtomSnapshot({ ['__proto__']: source });
+        expect(Object.getPrototypeOf(snapshot)).toBe(Object.prototype);
+        expect(Object.prototype.hasOwnProperty.call(snapshot, '__proto__')).toBeTrue();
+        expect(Object.getOwnPropertyDescriptor(snapshot, '__proto__')?.value).toBe(1);
+      } finally {
+        await source.dispose();
+      }
+    });
+
     it(`validates snapshot keys before writing in ${framework}`, async () => {
       const known = atom(0);
       try {
