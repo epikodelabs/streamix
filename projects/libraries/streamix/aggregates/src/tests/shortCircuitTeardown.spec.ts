@@ -58,4 +58,18 @@ describe('short-circuit aggregates close the source', () => {
     expect(await collect(stream)).toEqual([false]);
     expect(finalized).toBe(true);
   });
+
+  for (const [name, aggregate] of Object.entries({ every, some, none })) {
+    it(`${name}() closes the source on async predicate rejection`, async () => {
+      const error = new Error('predicate failed');
+      const finalized = jasmine.createSpy('finalized');
+      const stream = pipe(
+        trackingSource([1, 2, 3], finalized),
+        aggregate(async () => { throw error; }),
+      );
+
+      await expectAsync(collect(stream)).toBeRejectedWith(jasmine.is(error));
+      expect(finalized).toHaveBeenCalledTimes(1);
+    });
+  }
 });
