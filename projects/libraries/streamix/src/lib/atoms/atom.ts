@@ -1906,12 +1906,7 @@ export function derived<T>(...args: any[]): Readable<T> {
           try {
             recompute();
           } catch (err) {
-            const enteredError = !isErrorState;
-            errorValue = normalizeError(err);
-            isErrorState = true;
-            setDirty(false);
-            if (enteredError) notifyChangeHandlers(instance);
-            if (terminateOnError) instance.dispose();
+            reportError(err);
           }
         } else {
           instance[MARK_DIRTY]();
@@ -1976,6 +1971,20 @@ export function derived<T>(...args: any[]): Readable<T> {
     commitValue(next);
   };
 
+  const reportError = (reason: unknown) => {
+    const enteredError = !isErrorState;
+    const error = normalizeError(reason);
+    errorValue = error;
+    isErrorState = true;
+    setDirty(false);
+    notifyPending = false;
+    if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
+    // Deliver failures through the error channel without rebroadcasting the last value.
+    for (const handler of errorHandlers) try { handler(error); } catch {}
+    if (terminateOnError) instance.dispose();
+    return error;
+  };
+
   const flushInternal = () => {
     if ((!dirty && !notifyPending) || disposed || node.flushing) return;
     node.flushing = true;
@@ -1986,19 +1995,7 @@ export function derived<T>(...args: any[]): Readable<T> {
         notifyPending = false;
       }
     } catch (err) {
-      const enteredError = !isErrorState;
-      errorValue = normalizeError(err);
-      isErrorState = true;
-      setDirty(false);
-      notifyPending = false;
-      if (terminateOnError) {
-        instance.dispose();
-      } else {
-        if (enteredError) notifyChangeHandlers(instance);
-        // Report the error through the error channel instead of re-broadcasting
-        // the stale last value, which would surface as a duplicate emission.
-        for (const h of errorHandlers) try { h(errorValue); } catch {}
-      }
+      reportError(err);
     } finally {
       node.flushing = false;
     }
@@ -2036,16 +2033,8 @@ export function derived<T>(...args: any[]): Readable<T> {
           }
         } catch (err) {
           initialized = true;
-          const enteredError = !isErrorState;
-          errorValue = normalizeError(err);
-          isErrorState = true;
-          setDirty(false);
-          if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
-          for (const h of errorHandlers) try { h(errorValue); } catch {}
-          if (terminateOnError) {
-            instance.dispose();
-            throw errorValue;
-          }
+          const error = reportError(err);
+          if (terminateOnError) throw error;
         }
       } else if (dirty) {
         try {
@@ -2055,16 +2044,8 @@ export function derived<T>(...args: any[]): Readable<T> {
           // second time when the transaction commits.
           if (notifyPending && subs.size > 0) getScheduler().queueFlush(node);
         } catch (err) {
-          const enteredError = !isErrorState;
-          errorValue = normalizeError(err);
-          isErrorState = true;
-          setDirty(false);
-          if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
-          for (const h of errorHandlers) try { h(errorValue); } catch {}
-          if (terminateOnError) {
-            instance.dispose();
-            throw errorValue;
-          }
+          const error = reportError(err);
+          if (terminateOnError) throw error;
         }
       }
 
