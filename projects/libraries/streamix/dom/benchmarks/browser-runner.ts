@@ -26,8 +26,9 @@ function writeRun(run: BenchmarkRun | { error: string }): void {
     output.textContent = JSON.stringify(run, null, 2);
   }
 
-  // Release the load-event barrier so --dump-dom can read the results.
-  void fetch('/benchmark-done');
+  (globalThis as typeof globalThis & {
+    __SX_BENCHMARK_RESULTS__?: BenchmarkRun | { error: string };
+  }).__SX_BENCHMARK_RESULTS__ = run;
 }
 
 async function main(): Promise<void> {
