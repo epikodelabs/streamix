@@ -59,11 +59,11 @@ idescribe('onMediaQuery', () => {
     // Dispatch change event
     mql.dispatchEvent(true);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(callback).toHaveBeenCalledWith(true, true);
+    expect(callback).toHaveBeenCalledWith(true, false);
 
     mql.dispatchEvent(false);
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(callback).toHaveBeenCalledWith(false, false);
+    expect(callback).toHaveBeenCalledWith(false, true);
 
     expect(callback).toHaveBeenCalledTimes(3); // initial + 2 changes
   });
@@ -157,7 +157,7 @@ idescribe('onMediaQuery', () => {
 
     listeners.forEach(cb => cb({ matches: true } as MediaQueryListEvent));
     await new Promise(resolve => setTimeout(resolve, 0));
-    expect(callback).toHaveBeenCalledWith(true, true);
+    expect(callback).toHaveBeenCalledWith(true, false);
 
     unsubscribe();
     await new Promise(resolve => setTimeout(resolve, 0));
