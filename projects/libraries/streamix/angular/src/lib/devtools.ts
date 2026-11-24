@@ -12,7 +12,6 @@ import {
   subscribeStreamixDevtools,
   type StreamixDevtoolsEvent,
 } from '@epikodelabs/streamix';
-import { mountStreamixInspector } from '@epikodelabs/streamix/introspection';
 
 /**
  * Test-only override for the bundler-provided development flag. Production
@@ -53,7 +52,8 @@ export class StreamixDevtools {
   private renderQueued = false;
 
   constructor() {
-    inject(DestroyRef).onDestroy(() => {
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => {
       this.unsubscribe?.();
       this.stopInspector?.();
       this.panel?.remove();
@@ -65,7 +65,15 @@ export class StreamixDevtools {
     }
 
     if (typeof window !== 'undefined' && window.__streamix) {
-      this.stopInspector = mountStreamixInspector(inject<ElementRef<HTMLElement>>(ElementRef).nativeElement);
+      const host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
+      let destroyed = false;
+      destroyRef.onDestroy(() => { destroyed = true; });
+      // Load the inspector only for this opt-in branch. A static import gives
+      // every Angular consumer a bundle edge to the side-effectful
+      // introspection entry, defeating tree shaking.
+      void import('@epikodelabs/streamix/introspection').then(({ mountStreamixInspector }) => {
+        if (!destroyed) this.stopInspector = mountStreamixInspector(host);
+      });
       return;
     }
 
