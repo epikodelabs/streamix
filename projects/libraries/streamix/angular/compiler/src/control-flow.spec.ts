@@ -24,8 +24,8 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[disabled]="($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value)) : undefined"');
-    expect(result.template).toContain('{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value)) : undefined }}');
+    expect(result.template).toContain('[disabled]="__sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined"');
+    expect(result.template).toContain('{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined }}');
     expect(result.setup).toContain('ɵsxProperty');
     expect(result.setup).toContain('ɵsxTextNode');
   });
@@ -120,7 +120,7 @@ describe('standard Angular atom templates', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(valueMethod.template).toContain('(items.disposed ? items.safeValue : items.value).length');
+    expect(valueMethod.template).toContain('__sxViewSource.read(items).length');
     expect(valueMethod.template).not.toContain('items.value.value');
   });
 
@@ -134,8 +134,8 @@ describe('standard Angular atom templates', () => {
       },
     );
     expect(result.bindingCount).toBe(1);
-    expect(result.template).toContain('(form.disposed ? form.safeValue : form.value).error');
-    expect(result.template).toContain('(form.disposed ? form.safeValue : form.value)["previous"]');
+    expect(result.template).toContain('__sxViewSource.read(form).error');
+    expect(result.template).toContain('__sxViewSource.read(form)["previous"]');
   });
 
   it('lowers a pure @switch block with literal cases and a default', () => {
@@ -448,7 +448,7 @@ describe('standard Angular atom templates', () => {
 
     expect(result.template).toBe('<span data-sx-block="0"></span>');
     expect(result.setup).toContain('source: { sources: [ctx.count]');
-    expect(result.setup).toContain('read: () => ctx.count.value > 3');
+    expect(result.setup).toContain('read: () => ɵsxViewSource.read(ctx.count) > 3');
     expect(result.setup).toContain('source: null');
   });
 
@@ -461,7 +461,7 @@ describe('standard Angular atom templates', () => {
 
     expect(result.setup).toContain('source: { sources: [ctx.count, ctx.total]');
     expect(result.setup).toContain(
-      'read: () => ctx.count.value + ctx.total.value > 10',
+      'read: () => ɵsxViewSource.read(ctx.count) + ɵsxViewSource.read(ctx.total) > 10',
     );
   });
 
@@ -486,7 +486,7 @@ describe('standard Angular atom templates', () => {
     expect(result.template).toBe('<span data-sx-block="0"></span>');
     expect(result.setup).toContain('sources: [ctx.items, ctx.more]');
     expect(result.setup).toContain(
-      'read: () => ctx.items.value.concat(ctx.more.value)',
+      'read: () => ɵsxViewSource.read(ctx.items).concat(ɵsxViewSource.read(ctx.more))',
     );
   });
 
@@ -497,9 +497,9 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[class.active]="($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value) > 3) : undefined"');
+    expect(result.template).toContain('[class.active]="__sxViewSource.ready([count]) ? (__sxViewSource.read(count) > 3) : undefined"');
     expect(result.setup).toContain(
-      'ɵsxClassExpression(table, 0, node0, "active", [ctx.count], () => ctx.count.value > 3)',
+      'ɵsxClassExpression(table, 0, node0, "active", [ctx.count], () => ɵsxViewSource.read(ctx.count) > 3)',
     );
   });
 
@@ -511,9 +511,9 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.setup).toContain('ɵsxClass(table, 0, node0, "active", ctx.count');
-    expect(result.setup).toContain('ctx.widths.value[0]');
+    expect(result.setup).toContain('ɵsxViewSource.read(ctx.widths)[0]');
     expect(result.template).toContain('[style.height.px]="nativeHeight"');
-    expect(result.template).toContain('(count.disposed ? count.safeValue : count.value) &amp;&amp; (widths.disposed ? widths.safeValue : widths.value)[0]');
+    expect(result.template).toContain('__sxViewSource.read(count) &amp;&amp; __sxViewSource.read(widths)[0]');
   });
 
   it('compiles a compound native attribute binding', () => {
@@ -524,7 +524,7 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.template).toContain(
-      '[attr.aria-label]="($any(count.hasValue) &amp;&amp; $any(total.hasValue)) ? ((count.disposed ? count.safeValue : count.value) + (total.disposed ? total.safeValue : total.value)) : undefined"',
+      '[attr.aria-label]="__sxViewSource.ready([count, total]) ? (__sxViewSource.read(count) + __sxViewSource.read(total)) : undefined"',
     );
     expect(result.setup).toContain('ɵsxAttributeExpression');
   });
@@ -537,7 +537,7 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.setup).toContain(
-      'ɵsxTextExpressionNode(table, 0, node0, [ctx.model.get(\'total\')], () => ctx.model.get(\'total\').value * 2)',
+      'ɵsxTextExpressionNode(table, 0, node0, [ctx.model.get(\'total\')], () => ɵsxViewSource.read(ctx.model.get(\'total\')) * 2)',
     );
   });
 
@@ -549,7 +549,7 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.setup).toContain(
-      "ɵsxTextExpression(blockTable, 0, text1, [ctx.model.get('total')], () => ctx.model.get('total').value * 2)",
+      "ɵsxTextExpression(blockTable, 0, text1, [ctx.model.get('total')], () => ɵsxViewSource.read(ctx.model.get('total')) * 2)",
     );
   });
 
@@ -582,7 +582,7 @@ describe('standard Angular atom templates', () => {
       result.setup.match(/ɵcreateSxConditionalBlock\(/g)?.length,
     ).toBe(2);
     expect(result.setup).toContain('sources: [ctx.count]');
-    expect(result.setup).toContain('read: () => ctx.count.value > 3');
+    expect(result.setup).toContain('read: () => ɵsxViewSource.read(ctx.count) > 3');
   });
 
   it('inlines @let declarations into the expressions that read them', () => {

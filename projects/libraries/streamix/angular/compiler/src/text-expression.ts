@@ -41,7 +41,7 @@ const VALUE_READ_AT_START =
  * must recognize it as a read rather than as a call on component state.
  */
 const SCOPE_VALUE_READ_AT_START =
-  /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.get\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")\s*\))\.value\b/;
+  /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*(?:\.get\(\s*(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")\s*\))+)\.value\b/;
 
 const PATH_AT_START =
   /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/;
@@ -388,6 +388,23 @@ export function rewriteSxTextExpression(
 
   rewritten += expression.slice(cursor);
   return rewritten;
+}
+
+/** Formats the recognized source reads without touching literals or ordinary properties. */
+export function rewriteDependencyReads(
+  expression: string,
+  dependencies: readonly string[],
+  formatRead: (source: string) => string,
+): string {
+  const sources = new Set(dependencies);
+  let rewritten = '';
+  let cursor = 0;
+  for (const read of findDependencyReads(expression)) {
+    if (!sources.has(read.source)) continue;
+    rewritten += expression.slice(cursor, read.start) + formatRead(read.text.slice(0, -'.value'.length));
+    cursor = read.end;
+  }
+  return rewritten + expression.slice(cursor);
 }
 
 /**

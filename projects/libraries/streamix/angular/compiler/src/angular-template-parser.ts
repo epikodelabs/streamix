@@ -28,10 +28,12 @@ import {
   type SxSourceSpan,
 } from './binding-plan';
 import { parseNativeEventBinding } from './event-binding';
+import { SX_VIEW_SOURCE_FIELD } from './generated-names';
 import {
   analyzeSxExpression,
   extractComponentSourcePath,
   extractDirectValueSource,
+  rewriteDependencyReads,
   stripAnyCasts,
 } from './text-expression';
 import {
@@ -914,56 +916,11 @@ function angularFallbackForExpression(
   return `[${publicName}]=\"${fallback}\"`;
 }
 
-/**
- * A completed flow disposes its backing atom and `.value` then throws. Read
- * the retained emission from `safeValue` for disposed sources so SSR and
- * hydration keep rendering the final value instead of failing.
- */
-function pendingSafeSourceRead(source: string): string {
-  return `(${source}.disposed ? ${source}.safeValue : ${source}.value)`;
-}
-
-/** Replaces only whole-path `${source}.value` reads, not identifier suffixes. */
-function rewriteGuardedReads(expression: string, source: string): string {
-  const needle = `${source}.value`;
-  // `before` must not continue a longer path (`foo.items.value`); `after` may
-  // be `.`/`[` because that accesses the *value*, but not an identifier
-  // continuation (`items.valueCount`).
-  const isPathContinuation = (char: string | undefined): boolean => !!char && /[A-Za-z0-9_$.]/.test(char);
-  const isIdentifierChar = (char: string | undefined): boolean => !!char && /[A-Za-z0-9_$]/.test(char);
-  let rewritten = '';
-  let cursor = 0;
-  while (true) {
-    const found = expression.indexOf(needle, cursor);
-    if (found < 0) {
-      rewritten += expression.slice(cursor);
-      return rewritten;
-    }
-    const before = expression[found - 1];
-    const after = expression[found + needle.length];
-    if (isPathContinuation(before) || isIdentifierChar(after)) {
-      rewritten += expression.slice(cursor, found + 1);
-      cursor = found + 1;
-      continue;
-    }
-    rewritten += expression.slice(cursor, found) + pendingSafeSourceRead(source);
-    cursor = found + needle.length;
-  }
-}
-
 function pendingSafeExpression(expression: string, dependencies: readonly string[]): string {
   if (dependencies.length === 0) return expression;
   const sources = [...new Set(dependencies)];
-  let guardedExpression = expression;
-  for (const source of sources) {
-    guardedExpression = rewriteGuardedReads(guardedExpression, source);
-  }
-  // Readiness is the non-throwing state probe: a pending atom's `.value`
-  // fails fast, and the guard must not evaluate the expression in that case.
-  const ready = sources
-    .map(source => `$any(${source}.hasValue)`)
-    .join(' && ');
-  return `(${ready}) ? (${guardedExpression}) : undefined`;
+  const guarded = rewriteDependencyReads(expression, sources, source => `${SX_VIEW_SOURCE_FIELD}.read(${source})`);
+  return `${SX_VIEW_SOURCE_FIELD}.ready([${sources.join(', ')}]) ? (${guarded}) : undefined`;
 }
 
 

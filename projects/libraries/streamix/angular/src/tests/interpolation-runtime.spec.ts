@@ -2,12 +2,8 @@ import ts from 'typescript';
 import { atom, scope, type Writable } from '@epikodelabs/streamix';
 import { transformAngularComponentTemplate } from '../../compiler/src/build-transform';
 import type { SxReactiveSourceResolver } from '../../compiler/src/source-resolution';
-import * as instructions from '../lib/binding-table';
-import * as blockInstructions from '../lib/structural-block';
-import { ɵsxInstallErrorDelivery } from '../lib/error-delivery';
-import { ɵsxFindTarget } from '../lib/compiled-block-helpers';
-import { ɵdestroySxResources } from '../lib/block-construction';
-import { rendererScheduler } from '../lib/render-scheduler';
+import * as angularRuntime from '../lib';
+import { rendererScheduler } from '../lib';
 import { idescribe } from '../../../src/tests/env.spec';
 
 function install(template: string, host: Element, context: object, resolve?: SxReactiveSourceResolver) {
@@ -20,17 +16,43 @@ function install(template: string, host: Element, context: object, resolve?: SxR
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
   const setup = new Function(
-    ...Object.keys(instructions), ...Object.keys(blockInstructions),
-    'ɵsxInstallErrorDelivery', 'ɵsxFindTarget', 'ɵdestroySxResources',
+    ...Object.keys(angularRuntime),
     javascript + '\nreturn ɵsetupSxBindings;',
-  )(
-    ...Object.values(instructions), ...Object.values(blockInstructions),
-    ɵsxInstallErrorDelivery, ɵsxFindTarget, ɵdestroySxResources,
-  );
+  )(...Object.values(angularRuntime));
   return setup(host, context) as { destroy(): void };
 }
 
 idescribe('compiled interpolation DOM updates', () => {
+  it('combines retained values and live values in native and structural bindings', async () => {
+    const count = atom(2);
+    const other = atom(3);
+    const template = '<output [attr.data-total]="count + other">{{ count + other }}</output>' +
+      '@if (count > 0 && other > 0) { <b>active</b> }' +
+      '@for (item of [count, other]; track $index) { <span>{{ item }}</span> }';
+    const resolve = (path: string) => ['count', 'other'].includes(path) ? path : undefined;
+    const host = document.createElement('div');
+    host.innerHTML = transformAngularComponentTemplate(template, 'test.html', { resolveReactiveSource: resolve }).template;
+    host.querySelector('output')!.textContent = 'server';
+    await count.dispose();
+    const binding = install(template, host, { count, other }, resolve);
+    try {
+      const output = host.querySelector('output')!;
+      expect(output.getAttribute('data-total')).toBe('5');
+      expect(output.textContent).toBe('5');
+      expect(host.querySelector('b')?.textContent).toBe('active');
+      expect(Array.from(host.querySelectorAll('span'), node => node.textContent)).toEqual(['2', '3']);
+      other.next(-1);
+      rendererScheduler.flushNow();
+      expect(output.getAttribute('data-total')).toBe('1');
+      expect(output.textContent).toBe('1');
+      expect(host.querySelector('b')).toBeNull();
+      expect(Array.from(host.querySelectorAll('span'), node => node.textContent)).toEqual(['2', '-1']);
+    } finally {
+      binding.destroy();
+      await other.dispose();
+    }
+  });
+
   it('updates object value fields that share names with source APIs', () => {
     const form = atom({ error: 'bad' });
     const host = document.createElement('div');

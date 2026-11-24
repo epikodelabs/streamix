@@ -10,4 +10,4 @@ export * from './binding-table';
 export * from './direct-binding';
 export * from './render-scheduler';
 export * from './angular-zone';
-export { ɵsxNoInitialValue } from './view-value';
+export { ɵsxNoInitialValue, ɵsxViewSource } from './view-value';
