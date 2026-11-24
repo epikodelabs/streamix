@@ -1,4 +1,6 @@
 import { __streamixBeginLifetime, type StreamixLifetimeSpan } from '../runtime/introspection-hooks';
+import { prepareProjection, projectedIterator } from '../runtime/projected-inner';
+import { raceNext } from '../utils/coordinator';
 import { SerialInnerExecution } from '../runtime/serial-inner-execution';
 import { createOperator, DONE, isPromiseLike, NEXT, type MaybePromise, type Operator } from "../atoms";
 import type { Readable } from "../atoms/atom";
@@ -14,7 +16,8 @@ type ForkHandlerResult<R> =
   | Readable<R>
   | AsyncIterable<R>
   | Iterable<R>
-  | MaybePromise<R>;
+  | MaybePromise<R>
+  | Promise<Readable<R> | AsyncIterable<R> | Iterable<R>>;
 
 /**
  * Represents a conditional branch for the `fork` operator.
@@ -80,9 +83,14 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
     const inner = new SerialInnerExecution<R>();
     let lifetime: StreamixLifetimeSpan | undefined;
     const operator = this;
+    const controller = new AbortController();
+    const close = () => {
+      controller.abort();
+      return inner.close(source);
+    };
 
-    const iterator: AsyncIterator<R> = {
-      next: async () => {
+    const reader: AsyncIterator<R> = {
+      next: () => inner.pull(async () => {
         try {
           while (true) {
             if (inner.stopped) return DONE;
@@ -114,8 +122,12 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
                 throw new Error(`No handler found for value: ${String(outerValue)}`);
               }
 
-              const innerStream = from(matched.handler(outerValue));
-              inner.attach(innerStream[Symbol.asyncIterator]() as AsyncIterator<R>);
+              const { handler } = matched;
+              prepareProjection(inner.disposal, () => handler.call(matched, outerValue), projected => {
+                if (inner.stopped) return false;
+                inner.attach(projectedIterator(projected, value => from<R>(value)[Symbol.asyncIterator]()));
+                return true;
+              });
             }
 
             // Pull next inner value
@@ -130,32 +142,27 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
             return NEXT(innerResult.value);
           }
         } catch (error) {
+          if (inner.stopped) return DONE;
           lifetime?.finish('error');
-          void inner.close();
+          void inner.close(source);
           throw error;
         }
-      },
+      }),
+    };
+
+    const iterator: AsyncIterator<R> = {
+      next: () => raceNext(reader, controller.signal),
 
       async return(_value?: any) {
         lifetime?.finish('cancel');
-        try {
-          await inner.close();
-        } catch {}
-        try {
-          await source.return?.();
-        } catch {}
+        await close();
         return DONE;
       },
 
       async throw(err: any) {
         lifetime?.finish('error');
         const error = normalizeError(err);
-        try {
-          await inner.close();
-        } catch {}
-        try {
-          await source.return?.();
-        } catch {}
+        await close();
         throw error;
       }
     };
