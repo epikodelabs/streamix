@@ -24,6 +24,15 @@ export const takeWhile = <T = any>(
   createOperator<T, T>("takeWhile", function (this: Operator, source) {
     let active = true;
     let index = 0;
+    let closing: Promise<IteratorResult<T>> | undefined;
+
+    const close = (value?: unknown) => {
+      active = false;
+      return closing ??= Promise.resolve().then(async () => {
+        const result = await source.return?.(value);
+        return result?.done ? result : { done: true, value };
+      });
+    };
 
     return {
       next: async (): Promise<IteratorResult<T>> => {
@@ -32,18 +41,20 @@ export const takeWhile = <T = any>(
         }
 
         const result = await source.next();
-        if (result.done) {
+        if (!active || result.done) {
+          active = false;
           return DONE;
         }
 
         const predicateResult = predicate(result.value, index++);
         const pass = isPromiseLike(predicateResult) ? await predicateResult : predicateResult;
         if (!pass) {
-          active = false;
+          await close();
           return DONE;
         }
 
-        return NEXT(result.value);
+        return active ? NEXT(result.value) : DONE;
       },
+      return: close,
     };
   });

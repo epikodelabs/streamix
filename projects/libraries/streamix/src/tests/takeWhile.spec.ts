@@ -1,6 +1,18 @@
-import {from, iterate, pipe, takeWhile} from '@epikodelabs/streamix';
+import {DONE, from, iterate, pipe, takeWhile} from '@epikodelabs/streamix';
 
 describe('takeWhile', () => {
+  it('closes upstream when the predicate first returns false', async () => {
+    const close = jasmine.createSpy('close').and.resolveTo(DONE);
+    const iterator = takeWhile<number>(value => value < 2).apply({
+      next: async () => ({ done: false, value: 2 }),
+      return: close,
+    });
+    expect(await iterator.next()).toEqual(DONE);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(await iterator.next()).toEqual(DONE);
+    await iterator.return?.();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
   it('should take emissions while predicate returns true', async () => {
     const atom = pipe(
       from([1, 2, 3, 4, 5]),

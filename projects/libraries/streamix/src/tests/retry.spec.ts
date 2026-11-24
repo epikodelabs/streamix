@@ -1,8 +1,32 @@
-import { flow, iterate, retry } from '@epikodelabs/streamix';
+import { DONE, flow, iterate, retry } from '@epikodelabs/streamix';
 
 const sleep = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('retry', () => {
+  it('returns an upstream iterator blocked in next when disposed', async () => {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<IteratorResult<number>>();
+    const close = jasmine.createSpy('close').and.callFake(async () => {
+      pending.resolve(DONE);
+      return DONE;
+    });
+    let attemptSignal: AbortSignal | undefined;
+    const source = retry<number>(signal => {
+      attemptSignal = signal;
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: () => { started.resolve(); return pending.promise; },
+          return: close,
+        }),
+      };
+    });
+    const pull = source[Symbol.asyncIterator]().next();
+    await started.promise;
+    await source.dispose();
+    expect(attemptSignal?.aborted).toBeTrue();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(await pull).toEqual(DONE);
+  });
   it('should retry the stream once and preserve values already emitted by the failed attempt', async () => {
     let attempt = 0;
     const factory = jasmine.createSpy('factory').and.callFake(() => {

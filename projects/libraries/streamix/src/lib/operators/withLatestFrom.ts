@@ -148,7 +148,7 @@ export function withLatestFrom<T = any, R extends readonly unknown[] = readonly 
           // Case A: Event originates from the primary source stream
           if (ev.sourceIndex === sourceIndex) {
             // Only emit if all auxiliary streams have recorded at least one historical value
-            if (hasValue.length > 0 && hasValue.every(Boolean)) {
+            if (hasValue.every(Boolean)) {
               output.push([ev.value, ...latestValues] as [T, ...R]);
             }
             continue;

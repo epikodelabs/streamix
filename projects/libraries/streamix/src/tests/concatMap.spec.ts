@@ -1,6 +1,30 @@
 import { concatMap, exhaustMap, DONE, NEXT, flow, from, iterate, atom as makeAtom, pipe, type Readable, type Writable } from '@epikodelabs/streamix';
+import { projectedIterator } from '../lib/runtime/projected-inner';
 
 describe('sequential flattening pull ownership', () => {
+  it('does not open a wrapper for an unpulled projection and awaits cleanup if it has resolved', async () => {
+    const release = Promise.withResolvers<void>();
+    const closeStarted = Promise.withResolvers<void>();
+    const close = jasmine.createSpy('close projected iterable').and.callFake(async () => {
+      closeStarted.resolve();
+      await release.promise;
+      return DONE;
+    });
+    const ready = Promise.resolve<AsyncIterable<number>>({
+      [Symbol.asyncIterator]: () => ({ next: async () => DONE, return: close }),
+    });
+    const open = jasmine.createSpy('open wrapper');
+    const iterator = projectedIterator<number>(ready, open);
+    await ready;
+    let settled = false;
+    const closing = iterator.return!().then(result => { settled = true; return result; });
+    await closeStarted.promise;
+    expect(open).not.toHaveBeenCalled();
+    expect(settled).toBeFalse();
+    release.resolve();
+    expect(await closing).toEqual(DONE);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
   for (const [name, factory] of [['concatMap', concatMap], ['exhaustMap', exhaustMap]] as const) {
     it(name + ' rejects overlapping pulls before acquiring a projected iterator', async () => {
       const pending = Promise.withResolvers<IteratorResult<number>>();

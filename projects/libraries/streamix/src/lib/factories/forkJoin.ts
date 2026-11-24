@@ -82,7 +82,9 @@ export function forkJoin<R extends readonly unknown[] = any[]>(
         }
       }
 
-      yield results as unknown as R;
+      if (!signal.aborted && completedCount === iterators.length) {
+        yield results as unknown as R;
+      }
     } finally {
       await coordinator.return?.();
     }
