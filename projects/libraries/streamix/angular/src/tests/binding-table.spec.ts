@@ -17,6 +17,7 @@ import {
   type CancelRender,
   type RenderScheduler,
 } from '../lib/render-scheduler';
+import { setSxRenderErrorSink } from '../lib/error-delivery';
 
 class ManualFrameScheduler implements RenderScheduler {
   callback?: () => void;
@@ -164,6 +165,47 @@ idescribe('SxBindingTable', () => {
     table.destroy();
     expect(suffix.subscriberCount).toBe(0);
     expect(() => table.refreshExpression(0)).toThrowError(/destroyed/);
+  });
+
+  it('binds the retained emission of a source disposed before setup', async () => {
+    const table = createBindingTable(1);
+    const completed = atom('final');
+    await completed.dispose();
+    expect(completed.disposed).toBeTrue();
+    try {
+      const text = document.createTextNode('');
+      ɵsxText(table, 0, text, completed);
+      expect(text.textContent).toBe('final');
+    } finally {
+      table.destroy();
+    }
+  });
+
+  it('recovers an expression slot after a failed dependency emits a valid value', () => {
+    const frame = new ManualFrameScheduler();
+    const scheduler = new RendererScheduler(frame);
+    const errors: unknown[] = [];
+    setSxRenderErrorSink(error => { errors.push(error); });
+    const table = createBindingTable(1, scheduler);
+    const source = atom(1);
+    try {
+      let latest: number | undefined;
+      table.bindExpression(0, [source], () => source.value * 2, value => { latest = value; });
+      expect(latest).toBe(2);
+
+      source.fail(new Error('boom'));
+      frame.flush();
+      expect(errors.length).toBe(1);
+
+      // A healthy emission clears the stored slot failure and re-renders.
+      source.next(5);
+      frame.flush();
+      expect(latest).toBe(10);
+      expect(errors.length).toBe(1);
+    } finally {
+      table.destroy();
+      setSxRenderErrorSink(undefined);
+    }
   });
 
   it('rejects manual refresh of non-expression slots', () => {
