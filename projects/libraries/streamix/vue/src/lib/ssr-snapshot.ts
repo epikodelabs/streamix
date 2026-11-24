@@ -55,7 +55,14 @@ export function createAtomSnapshot(
   for (const [name, source] of Object.entries(sources)) {
     const value = captureSourceValue(source);
     if (value === NO_INITIAL_VALUE) continue;
-    snapshot[name] = value;
+    // An atom named `__proto__` must become an own data property instead of
+    // invoking the prototype setter (React parity).
+    Object.defineProperty(snapshot, name, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return snapshot;
 }
