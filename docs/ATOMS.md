@@ -129,7 +129,15 @@ const fullName = derived(self => `${self(firstName)} ${self(lastName)}`);
 
 Outside compiled value expressions, atom variables remain source objects.
 Use `.value` for explicit runtime snapshots; passing an atom to `pipe()`,
-`subscribe()`, or another source-consuming API keeps the source itself.
+`subscribe()`, or another source-consuming API keeps the source itself. The
+framework compilers apply the same distinction inside compiled formulas and
+handlers: value positions such as arithmetic and rendered text read the atom's
+value, while arguments of source APIs (`pipe()`, `useWritable()`, `atomRef()`,
+…) keep the atom. When the compiler can resolve types, a parameter typed as a
+Streamix source (`Readable`, `Writable`, `DependencySource`) also keeps the
+atom. At an untyped template boundary, use the framework's `atomRef(source)`
+helper as the default explicit atom transport; bare template reads, `read()`,
+and `.value` read values.
 
 `derived()` is intentionally synchronous — the type signature rejects promise-returning callbacks. For sequencing, a generator form may yield atoms or promises before returning the computed value; for full `await`, cancellation, or restart semantics, move that work into `flow()`.
 
@@ -185,7 +193,7 @@ const clicks = flow(clickEvents(), { mode: "discrete" });       // every event m
 
 ## 2. Composing Atoms
 
-`pipe()` combines one source with operators into a new atom, and a factory layer builds multi-source topologies. Operators are plain functions: `map`, `filter`, `scan`, `debounce`, `distinctUntilChanged`, `takeUntil`, `switchMap`, `withLatestFrom`, `catchError`, `retry`, and dozens more.
+`pipe()` combines one source with operators into a new atom, and a factory layer builds multi-source topologies. Operators are plain functions: `map`, `filter`, `scan`, `debounce`, `distinctUntilChanged`, `takeUntil`, `switchMap`, `withLatestFrom`, `catchError`, and dozens more. `retry()` is a standalone flow factory.
 
 Returning a `concatMap`, `exhaustMap`, `mergeMap`, or `switchMap` iterator stops delivery and waits for in-flight projection promises so it can close any async iterator they produce. Make sure those promises can settle during shutdown. A `switchMap` replacement can start delivering while the previous projection is still cleaning up.
 
