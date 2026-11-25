@@ -1,5 +1,21 @@
 import ts from 'typescript';
 
+/** @internal A static field path rooted at a local identifier. */
+export function staticFieldPath(expression: ts.Expression):
+  { root: ts.Identifier; fields: readonly string[] } | undefined {
+  const fields: string[] = [];
+  let node = expression;
+  while (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+    if (node.questionDotToken) return undefined;
+    if (ts.isPropertyAccessExpression(node)) fields.unshift(node.name.text);
+    else if (ts.isStringLiteralLike(node.argumentExpression) && !node.argumentExpression.text.includes('.')) {
+      fields.unshift(node.argumentExpression.text);
+    } else return undefined;
+    node = node.expression;
+  }
+  return ts.isIdentifier(node) && fields.length ? { root: node, fields } : undefined;
+}
+
 /** Statically named members of an authored object value. */
 export function objectValueMembers(expression: ts.Expression | undefined): ReadonlySet<string> | undefined {
   while (expression && (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) ||
