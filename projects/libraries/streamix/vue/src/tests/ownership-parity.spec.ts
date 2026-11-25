@@ -1,4 +1,4 @@
-import { atom, createSubscription, DONE, fromIterator, scope, waitForDisposal, type Scope } from '@epikodelabs/streamix';
+import { atom, createSubscription, derived, DONE, fromIterator, scope, transaction, waitForDisposal, type Scope } from '@epikodelabs/streamix';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { effectScope } from 'vue';
@@ -8,6 +8,7 @@ import { createStreamixLifetime, StreamixLifetimeProvider, useStreamixSource } f
 import { createBindingTable } from '../../../angular/src/lib/binding-table';
 import { RendererScheduler } from '../../../angular/src/lib/render-scheduler';
 
+import { finalizeAfterTransaction } from '../../../src/lib/runtime/scheduling';
 import { idescribe } from './env.spec';
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -130,6 +131,46 @@ describe('framework ownership cleanup parity', () => {
 });
 
 idescribe('framework ownership cleanup parity (browser)', () => {
+  it('publishes the final transaction state across Angular, React, and Vue', async () => {
+    const left = atom(0);
+    const right = atom(0);
+    const sum = derived(() => left.value + right.value);
+    const values: number[] = [];
+    const stop = sum.subscribe(value => { values.push(value); });
+    const scheduler = new RendererScheduler({ schedule: () => () => {} });
+    const table = createBindingTable(1, scheduler);
+    const vueOwner = effectScope();
+    const vue = vueOwner.run(() => useIterable(sum, -1))!;
+    const angular = jasmine.createSpy('Angular binding');
+    table.bind(0, sum, angular);
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    function Row() { return createElement('span', null, useStreamixSource(sum)); }
+    try {
+      await act(async () => { root.render(createElement(Row)); });
+      expect(host.textContent).toBe('0');
+      angular.calls.reset();
+
+      await act(async () => {
+        transaction(() => {
+          finalizeAfterTransaction(() => transaction(() => { left.set(1); }));
+          finalizeAfterTransaction(() => { right.set(2); });
+        });
+      });
+      scheduler.flushNow();
+      expect(values).toEqual([0, 3]);
+      expect(angular).toHaveBeenCalledOnceWith(3);
+      expect(vue.value).toBe(3);
+      expect(host.textContent).toBe('3');
+    } finally {
+      await act(async () => { root.unmount(); });
+      vueOwner.stop();
+      await table.destroy();
+      await stop();
+      await Promise.all([sum.dispose(), left.dispose(), right.dispose()]);
+    }
+  });
+
   it('awaits the final external subscription cleanup through the React provider', async () => {
     const source = atom(1);
     const lifetime = createStreamixLifetime();

@@ -1,4 +1,5 @@
 import { atom, derived, transaction } from '@epikodelabs/streamix';
+import { WeakKeyMap } from '../lib/runtime/weak-key-map';
 import { RuntimeGraph } from '../lib/runtime/runtime';
 import { DefaultScheduler, getScheduler, RuntimeScheduling, setScheduler, type SchedulableNode, type Scheduler } from '../lib/runtime/scheduling';
 
@@ -53,6 +54,30 @@ describe('runtime transaction cleanup', () => {
     expect(flush).toHaveBeenCalledTimes(1);
   });
 
+  it('defers targeted flushing until outer and nested finalizers finish', () => {
+    const scheduling = new RuntimeScheduling();
+    const order: string[] = [];
+    const node = { depth: 0, queued: false, flush: () => { order.push('flush'); } };
+    const scheduler = scheduling.scheduler;
+
+    scheduling.transaction(() => {
+      scheduler.flushImmediately!(node);
+      scheduling.finalizeAfterTransaction(() => scheduling.transaction(() => {
+        order.push('nested transaction');
+        scheduling.finalizeAfterTransaction(() => { order.push('nested finalizer'); });
+        scheduler.flush();
+        scheduler.flushImmediately!(node);
+        expect(order).toEqual(['nested transaction']);
+      }));
+      scheduling.finalizeAfterTransaction(() => { order.push('outer finalizer'); });
+      expect(order).toEqual([]);
+    });
+
+    expect(order).toEqual(['nested transaction', 'outer finalizer', 'nested finalizer', 'flush']);
+    expect(scheduling.transactionDepth).toBe(0);
+    expect(scheduling.transactionFinalizers.size).toBe(0);
+  });
+
   it('preserves nested callback errors through failing outer finalizers', () => {
     const { scheduling, flush } = setup();
     const callbackError = new Error('nested');
@@ -79,6 +104,49 @@ describe('runtime queue and graph updates', () => {
 
     expect(order).toEqual(['second', 'first']);
     expect(scheduler.pending).toBe(0);
+  });
+
+  it('bounds the physical heap during repeated cancellation inside a transaction', () => {
+    const scheduling = new RuntimeScheduling();
+    const scheduler = new DefaultScheduler(() => scheduling.isTransactionActive());
+    scheduling.scheduler = scheduler;
+    const observed: string[] = [];
+    const first = { depth: 1, queued: false, flush: () => { observed.push('first'); } };
+    const second = { depth: 1, queued: false, flush: () => { observed.push('second'); } };
+    const cancelled = { depth: 0, queued: false, flush: jasmine.createSpy('cancelled flush') };
+    let peakSize = 0;
+
+    scheduling.transaction(() => {
+      scheduler.queueFlush(first);
+      for (let i = 0; i < 100_000; i++) {
+        scheduler.queueFlush(cancelled);
+        scheduler.remove(cancelled);
+        peakSize = Math.max(peakSize, scheduler['heap'].length);
+      }
+      scheduler.queueFlush(second);
+      expect(scheduler.pending).toBe(2);
+    });
+
+    expect(peakSize).toBeLessThanOrEqual(64);
+    expect(observed).toEqual(['first', 'second']);
+    expect(cancelled.flush).not.toHaveBeenCalled();
+    expect(scheduler['heap']).toHaveSize(0);
+  });
+
+  it('skips removed weak-map keys while preserving entries with undefined values', () => {
+    const removed = {}, present = {};
+    class DeletingMap extends WeakKeyMap<number | undefined> {
+      override *keys() {
+        for (const key of super.keys()) {
+          if (key === removed) this.delete(key);
+          yield key;
+        }
+      }
+    }
+    const map = new DeletingMap();
+    map.set(removed, 1);
+    map.set(present, undefined);
+    expect([...map.entries()]).toEqual([[present, undefined]]);
   });
 
   it('rejects a cycle among several new dependencies without applying any edges', () => {
