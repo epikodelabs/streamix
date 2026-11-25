@@ -146,13 +146,39 @@ export function findCallbackLogArguments(
     }
     ts.forEachChild(node, collectLogs);
   };
+  const callbacksOf = (argument: ts.Expression): readonly ts.FunctionLikeDeclaration[] => {
+    const callback = ts.isIdentifier(argument)
+      ? resolveNamedFormula(argument, unwrapExpression, checker)
+      : argument;
+    if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ||
+        ts.isFunctionDeclaration(callback))) {
+      return [callback];
+    }
+    // Angular's afterNextRender also accepts a phase object such as
+    // `{ read: () => ..., write: () => ... }`. Its function properties run in
+    // the same framework callback context.
+    if (moduleName === '@angular/core' && ts.isObjectLiteralExpression(argument)) {
+      const callbacks: ts.FunctionLikeDeclaration[] = [];
+      for (const property of argument.properties) {
+        if (!ts.isPropertyAssignment(property)) continue;
+        const value = unwrapExpression(property.initializer);
+        const resolved = ts.isIdentifier(value)
+          ? resolveNamedFormula(value, unwrapExpression, checker)
+          : value;
+        if (resolved && (ts.isArrowFunction(resolved) || ts.isFunctionExpression(resolved) ||
+            ts.isFunctionDeclaration(resolved))) {
+          callbacks.push(resolved);
+        }
+      }
+      return callbacks;
+    }
+    return [];
+  };
   const visited = new Set<ts.Node>();
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node) && node.arguments[0] && isFrameworkApi(node.expression)) {
-      const argument = unwrapExpression(node.arguments[0]);
-      const callback = ts.isIdentifier(argument) ? resolveNamedFormula(argument, unwrapExpression, checker) : argument;
-      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback)) &&
-          callback.body && !visited.has(callback)) {
+      for (const callback of callbacksOf(unwrapExpression(node.arguments[0]))) {
+        if (!callback.body || visited.has(callback)) continue;
         visited.add(callback);
         collectLogs(callback.body);
       }
