@@ -112,6 +112,10 @@ writable `count` field and a component method `run`, the second button stores
 <button (click)="run(count = 2)">Set count</button>
 ```
 
+A field assignment such as `(click)="form.contact.name = 'Ada'"` publishes a
+new value of the writable `form` atom. The compiler copies the plain objects
+along the path, keeps untouched fields, and returns the assigned value.
+
 ## 4. Group fields with a scope
 
 Use a scope for related writable fields. Template reads see field values and
@@ -220,6 +224,7 @@ Assume `count` is a writable atom and `total` is a derived atom.
 | --- | --- | --- |
 | `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
 | `(click)="total = 2"` or `[(value)]="total"` | `total` gets its value from a formula. Both expressions attempt a write, and a derived atom has no setter. | Update a writable atom that `total` depends on. |
+| `(click)="form.value.name = 'Ada'"` | Writing through `.value` would mutate the current snapshot without publishing a replacement. | Use `(click)="form.name = 'Ada'"` for a writable plain-object atom. |
 | `<div [(innerHTML)]="count"></div>` | A native `div` has an `innerHTML` property but emits no `innerHTMLChange` event for Angular's write-back binding. | Use a one-way binding for the displayed content and a separate input event to update the atom. |
 
 ## SSR and editor support

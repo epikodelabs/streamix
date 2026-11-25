@@ -67,9 +67,9 @@ function execute(body: string) {
 describe("React non-JSX callback boundaries", () => {
   it("reports bare atom reads inside useMemo, useEffect, and useCallback", () => {
     const cases = [
-      { hook: "useMemo", body: `const value = useMemo(() => count * 2, []);` },
+      { hook: "useMemo", body: `const value = useMemo(() => consume(count), []);` },
       { hook: "useEffect", body: `useEffect(() => { console.log(count); });` },
-      { hook: "useCallback", body: `const read = useCallback(() => count * 2, []);` },
+      { hook: "useCallback", body: `const read = useCallback(() => consume(count), []);` },
     ];
     for (const test of cases) {
       const found = errors(test.body);
@@ -81,7 +81,7 @@ describe("React non-JSX callback boundaries", () => {
   });
 
   it("reports named callbacks referenced by hooks without duplicating diagnostics", () => {
-    const found = errors(`const read = () => count * 2; useMemo(read, []); useEffect(read);`);
+    const found = errors(`const read = () => consume(count); useMemo(read, []); useEffect(read);`);
     expect(found.length).toBe(1);
     expect(found[0].message).toContain(`"count"`);
   });
@@ -123,13 +123,13 @@ describe("React non-JSX callback boundaries", () => {
 
   it("recognizes aliased and namespaced hook imports", () => {
     const aliased = errors(
-      `const value = memo(() => count * 2, []);`,
+      `const value = memo(() => consume(count), []);`,
       `import { useMemo as memo } from "react";\n`,
     );
     expect(aliased.length).toBe(1);
     expect(aliased[0].message).toContain("useMemo");
     const namespaced = errors(
-      `const value = React.useCallback(() => count * 2, []);`,
+      `const value = React.useCallback(() => consume(count), []);`,
       `import React from "react";\n`,
     );
     expect(namespaced.length).toBe(1);
@@ -153,15 +153,29 @@ describe("React non-JSX callback boundaries", () => {
         return <output>{count}</output>;
       }
     `, 'hook-callbacks.tsx');
-    expect(result.diagnostics.filter(diagnostic => diagnostic.category === 'error').length).toBe(1);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('const handler = () => count.value * 2;');
   });
 
-  it("reports atom-map reads without rejecting their explicit .value form", () => {
+  it("lowers arithmetic on statically known atom-map entries", () => {
     const map = `const choices = { count: count };`;
-    const read = errors(`${map} const value = useMemo(() => choices.count * 2, []);`);
-    expect(read.length).toBe(1);
-    expect(read[0].message).toContain(`"count"`);
+    const result = transform(`${map} const value = useMemo(() => choices.count * 2, []);`);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('useMemo(() => choices.count.value * 2, [])');
     expect(errors(`${map} const value = useMemo(() => choices.count.value * 2, []);`)).toEqual([]);
+  });
+
+  it("reads the latest atom value when an arithmetic callback runs", () => {
+    const { result, exports } = execute(`
+      const read = useCallback(() => (count) * 2, []);
+      return <button onClick={read}>go</button>;
+    `);
+    expect(result.diagnostics).toEqual([]);
+    const callback = exports.App().props.onClick;
+    expect(callback()).toBe(0);
+    exports.count.set(3);
+    expect(callback()).toBe(6);
+    exports.count.dispose();
   });
 
   it("executes a lowered mixed read/write effect callback", () => {

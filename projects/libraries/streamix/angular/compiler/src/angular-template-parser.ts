@@ -4,6 +4,8 @@ import {
   Chain,
   CssSelector,
   ImplicitReceiver,
+  KeyedRead,
+  LiteralPrimitive,
   PropertyRead,
   R3TargetBinder,
   RecursiveAstVisitor,
@@ -24,7 +26,7 @@ import {
   type TmplAstNode,
 } from '@angular/compiler';
 
-import { collectAngularOwnedReads, htmlSourceOffsets, TWO_WAY_NATIVE } from './angular-owned-reads';
+import { collectAngularOwnedReads, findTemplateSourceReads, htmlSourceOffsets, TWO_WAY_NATIVE } from './angular-owned-reads';
 import { jsStringLiteral } from './codegen';
 import {
   createBindingPlan,
@@ -39,6 +41,7 @@ import {
   extractComponentSourcePath,
   extractDirectValueSource,
   rewriteDependencyReads,
+  SOURCE_API_MEMBERS,
   stripAnyCasts,
 } from './text-expression';
 import {
@@ -940,19 +943,73 @@ function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): S
       const firstNestedEdit = edits.length;
       super.visitBinary(expression, context);
       if (Binary.isAssignmentOperation(expression.operation)) {
-        const parts: string[] = [];
+        const parts: (string | undefined)[] = [];
         let target = expression.left;
         let rootRead: PropertyRead | undefined;
-        while (target instanceof PropertyRead) {
-          parts.push(target.name);
-          rootRead = target;
+        while (target instanceof PropertyRead || target instanceof KeyedRead) {
+          if (target instanceof PropertyRead) {
+            parts.push(target.name);
+            rootRead = target;
+          } else {
+            parts.push(target.key instanceof LiteralPrimitive && typeof target.key.value === 'string' &&
+              !target.key.value.includes('.') ? target.key.value : undefined);
+          }
           target = target.receiver;
         }
-        const path = rootRead && (target instanceof ThisReceiver ||
-          (target instanceof ImplicitReceiver && !state.isTemplateLocal?.(rootRead)))
-          ? parts.reverse().join('.')
-          : undefined;
+        if (!rootRead || !(target instanceof ThisReceiver ||
+            (target instanceof ImplicitReceiver && !state.isTemplateLocal?.(rootRead)))) return;
+        parts.reverse();
+        const path = parts.every(part => part !== undefined) ? parts.join('.') : undefined;
         const source = path ? resolveSource(path) : undefined;
+        const argument = '\0';
+        const replaceAssignment = (replacement: string, readValues = false): void => {
+          const rightStart = offset(expression.right.sourceSpan.start);
+          const rightEnd = offset(expression.right.sourceSpan.end);
+          let right = state.template.slice(rightStart, rightEnd);
+          const rightEdits = edits.splice(firstNestedEdit);
+          if (readValues) {
+            for (const read of findTemplateSourceReads(expression.right, resolveSource,
+              node => node instanceof PropertyRead && !!state.isTemplateLocal?.(node))) {
+              const start = offset(read.start);
+              const end = offset(read.last.nameSpan.end);
+              if (rightEdits.some(edit => edit.start < end && start < edit.end)) continue;
+              let text = `this.${read.source}.value`;
+              if (quote === '"') text = text.replaceAll('"', '&quot;');
+              if (quote === "'") text = text.replaceAll("'", '&#39;');
+              rightEdits.push({ start, end, replacement: text });
+            }
+          }
+          for (const edit of rightEdits.sort((left, right) => right.start - left.start)) {
+            right = right.slice(0, edit.start - rightStart) + edit.replacement + right.slice(edit.end - rightStart);
+          }
+          if (quote === '"') replacement = replacement.replaceAll('"', '&quot;');
+          if (quote === "'") replacement = replacement.replaceAll("'", '&#39;');
+          edits.push({
+            start: offset(expression.sourceSpan.start),
+            end: offset(expression.sourceSpan.end),
+            replacement: replacement.replace(argument, () => right),
+          });
+        };
+        if (!source) {
+          let prefix = '';
+          for (let index = 0; index < parts.length - 1; index++) {
+            const part = parts[index];
+            if (part === undefined) break;
+            prefix = prefix ? `${prefix}.${part}` : part;
+            const owner = resolveSource(prefix);
+            if (!owner) continue;
+            const writable = state.resolveReactiveWritable?.(prefix);
+            const fields = parts.slice(index + 1);
+            if (expression.operation === '=' && path && !SOURCE_API_MEMBERS.has(fields[0]!) && !isScopeBackingSource(owner) &&
+                (writable || !state.resolveReactiveWritable)) {
+              state.useTemplateWriter?.();
+              replaceAssignment(`this.${SX_TEMPLATE_WRITE_FIELD}.field(this.${writable?.source ?? prefix}, ${JSON.stringify(fields)}, ${argument})`, true);
+              return;
+            }
+            throw new Error(`Cannot assign to a member of Streamix source ${JSON.stringify(prefix)} in an Angular event expression. ` +
+              'Replace the whole value with set(...), or model the fields with scope().');
+          }
+        }
 
         if (path && source) {
           // When the integration exposes writability metadata, reject
@@ -969,13 +1026,6 @@ function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): S
           if (writable || !isScopeBackingSource(source)) {
             const returnsValue = !statements.has(expression);
             const atom = `${returnsValue ? 'this.' : ''}${writable?.source ?? path}`;
-            const rightStart = offset(expression.right.sourceSpan.start);
-            const rightEnd = offset(expression.right.sourceSpan.end);
-            let right = state.template.slice(rightStart, rightEnd);
-            for (const edit of edits.splice(firstNestedEdit).sort((left, right) => right.start - left.start)) {
-              right = right.slice(0, edit.start - rightStart) + edit.replacement + right.slice(edit.end - rightStart);
-            }
-            const argument = '\0';
             const operator = expression.operation.slice(0, -1);
             const logical = operator === '&&' || operator === '||' || operator === '??';
             const value = !operator || logical
@@ -991,13 +1041,7 @@ function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): S
               replacement = writable ? writable.write(value).replace(/^ctx\./, '') : `${path}.set(${value})`;
             }
             if (logical) replacement = `(${atom}.value) ${operator} ${replacement}`;
-            if (quote === '"') replacement = replacement.replaceAll('"', '&quot;');
-            if (quote === "'") replacement = replacement.replaceAll("'", '&#39;');
-            edits.push({
-              start: offset(expression.sourceSpan.start),
-              end: offset(expression.sourceSpan.end),
-              replacement: replacement.replace(argument, () => right),
-            });
+            replaceAssignment(replacement);
           }
         }
       }

@@ -101,7 +101,7 @@ describe("React compiler atom-map writes with unresolvable keys", () => {
   it("lowers statically resolvable property writes onto the resolved atom", () => {
     const compiled = compileHandler("model.count = 5;");
     expect(compiled.result.diagnostics).toEqual([]);
-    expect(compiled.result.code).toContain("count.next(5)");
+    expect(compiled.result.code).toContain("model.count.next(5)");
     expect(compiled.result.code).not.toContain("model.count.value");
     compiled.App({ field: "count" }).props.onClick();
     expect(compiled.count.value).toBe(5);
@@ -111,7 +111,7 @@ describe("React compiler atom-map writes with unresolvable keys", () => {
   it("lowers statically resolvable bracket writes onto the resolved atom", () => {
     const compiled = compileHandler(`model['total'] = 7;`);
     expect(compiled.result.diagnostics).toEqual([]);
-    expect(compiled.result.code).toContain("total.next(7)");
+    expect(compiled.result.code).toContain("model['total'].next(7)");
     compiled.App({ field: "total" }).props.onClick();
     expect(compiled.total.value).toBe(7);
     compiled.total.dispose();

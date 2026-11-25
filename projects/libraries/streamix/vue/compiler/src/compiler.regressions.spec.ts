@@ -34,6 +34,38 @@ function mountCompiled(result: ReturnType<typeof compile>, source?: ReturnType<t
 }
 
 idescribe('Vue compiled object value fields', () => {
+  it('publishes root and nested atom field assignments from events', async () => {
+    const initial = { name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } };
+    const form = atom(initial);
+    const result = compile(`
+      import { atom } from '@epikodelabs/streamix';
+      const form = atom({ name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } });
+      let received = '';
+      let evaluations = 0;
+      function nextName() { evaluations++; return 'Ada'; }
+      function run(value: string) { received = value; }
+    `, `<button @click="run(form.name = 'Saved')">{{ form.name }}</button>
+      <button @click="run(form.contact.name = nextName())">{{ form.contact.name }}</button>
+      <output>{{ received }}:{{ evaluations }}</output>`);
+    const { app, host } = mountCompiled(result, form);
+    try {
+      const [save, rename] = host.querySelectorAll('button');
+      save.click();
+      await Vue.nextTick();
+      expect(form.value.name).toBe('Saved');
+      expect(form.value.contact).toBe(initial.contact);
+      rename.click();
+      await Vue.nextTick();
+      expect(rename.textContent).toBe('Ada');
+      expect(form.value.contact).not.toBe(initial.contact);
+      expect(form.value.settings).toBe(initial.settings);
+      expect(initial.contact.name).toBe('Grace');
+      expect(host.querySelector('output')?.textContent).toBe('Ada:1');
+    } finally {
+      app.unmount();
+      await form.dispose();
+    }
+  });
   it('refreshes native class and style bindings when the same value is emitted', async () => {
     const view = { classes: { active: false }, styles: { color: 'red' } };
     const source = atom(view);

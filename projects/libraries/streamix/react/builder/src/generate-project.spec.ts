@@ -135,8 +135,8 @@ describe("React Angular-hosted source generation", () => {
       const entry = join(source, "main.ts");
       const ignoredPath = join(source, "feature.ignored.tsx");
       const authoredIgnored = `
-        import { atom } from '@epikodelabs/streamix';
-        const count = atom(0);
+        import { derived } from '@epikodelabs/streamix';
+        const count = derived(() => 0);
         export function Feature() { return <button onClick={() => count = 1}>{count}</button>; }
       `;
       await writeFile(entry, "export const label = 'app';");
@@ -152,7 +152,7 @@ describe("React Angular-hosted source generation", () => {
       await writeFile(entry, "export { Feature } from './feature.ignored';");
       await expectAsync(regenerateReactFile(root, sourceRoot, "main.ts")).toBeRejectedWithError(/read-only atom binding/);
       expect(await readFile(join(virtualRoot, "main.ts"), "utf8")).toContain("export const label");
-      await writeFile(ignoredPath, authoredIgnored.replace('count = 1', 'count.next(1)'));
+      await writeFile(ignoredPath, authoredIgnored.replace('count = 1', 'count.value'));
       await regenerateReactFile(root, sourceRoot, "feature.ignored.tsx");
       expect(await readFile(virtualIgnored, "utf8")).toContain("useStreamixSource");
       expect(await readFile(join(virtualRoot, "main.ts"), "utf8")).toContain("export { Feature }");
@@ -219,8 +219,8 @@ describe("React Angular-hosted source generation", () => {
       await generateReactProject(root, sourceRoot);
       const before = await snapshotTree(join(root, ".angular"));
       await writeFile(join(source, "Broken.tsx"), `
-        import { atom } from '@epikodelabs/streamix';
-        const count = atom(0);
+        import { derived } from '@epikodelabs/streamix';
+        const count = derived(() => 0);
         export function Broken() { return <button onClick={() => count = 1}>{count}</button>; }
       `);
       await expectAsync(generateReactProject(root, sourceRoot)).toBeRejectedWithError(/read-only atom binding/);
@@ -244,8 +244,8 @@ describe("React Angular-hosted source generation", () => {
         include: ["projects/apps/demo/src/**/*.ts", "projects/apps/demo/src/**/*.tsx"],
       }));
       const broken = (name: string) => `
-        import { atom } from '@epikodelabs/streamix';
-        const locked = atom(0);
+        import { derived } from '@epikodelabs/streamix';
+        const locked = derived(() => 0);
         export function ${name}() { locked = 1; return <output>{locked}</output>; }
       `;
       await writeFile(join(source, "First.tsx"), broken("First"));
@@ -328,8 +328,8 @@ describe("React Angular-hosted source generation", () => {
       `);
       await generateReactProject(root, sourceRoot);
       await writeFile(join(source, "Broken.tsx"), `
-        import { atom } from '@epikodelabs/streamix';
-        const count = atom(0);
+        import { derived } from '@epikodelabs/streamix';
+        const count = derived(() => 0);
         export function Broken() { return <button onClick={() => count = 1}>{count}</button>; }
       `);
 
@@ -386,8 +386,8 @@ describe("React Angular-hosted source generation", () => {
       await rename(join(appDir, "src"), join(appDir, ".src-sx-backup-11111111-2222-3333-4444-555555555555"));
       await mkdir(join(appDir, ".src-sx-stage-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), { recursive: true });
       await writeFile(join(source, "Broken.tsx"), `
-        import { atom } from '@epikodelabs/streamix';
-        const count = atom(0);
+        import { derived } from '@epikodelabs/streamix';
+        const count = derived(() => 0);
         export function Broken() { return <button onClick={() => count = 1}>{count}</button>; }
       `);
       await expectAsync(generateReactProject(root, sourceRoot)).toBeRejectedWithError(/read-only atom binding/);
