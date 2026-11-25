@@ -23,6 +23,21 @@ describe('Streamix Vue language plugin', () => {
     expect(source).toContain('derived(() => price * quantity)');
   });
 
+  it('keeps atomRef arguments as sources in derived callbacks', () => {
+    const plugin = createPlugin({ modules: { typescript: ts } });
+    const source = `
+      import { atom, derived, pipe } from '@epikodelabs/streamix';
+      const count = atom(1);
+      const ref = derived(() => [count, atomRef(count), pipe(count)]);
+    `;
+
+    const virtual = plugin.compileSFCScript('ts', source);
+
+    expect(virtual?.text).toContain('[count.value, atomRef(count), pipe(count)]');
+    expect(virtual?.text).not.toContain('atomRef(count.value)');
+    expect(virtual?.text).not.toContain('pipe(count.value)');
+  });
+
   it('does not rewrite explicit value reads or non-Streamix functions', () => {
     const plugin = createPlugin({ modules: { typescript: ts } });
     const source = `
