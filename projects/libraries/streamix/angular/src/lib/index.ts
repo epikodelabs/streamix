@@ -1,3 +1,4 @@
+export * from './atom-ref';
 export * from './compiled-block-helpers';
 export * from './compiled-block';
 export * from './devtools';

@@ -6,7 +6,7 @@ import { transformAngularComponentTemplate } from '../../compiler/src/build-tran
 import { compileSxComponent } from '../../compiler/src/component-build-adapter';
 import { installSxLifecycleIntoComponentSource } from '../../compiler/src/install-lifecycle';
 import { createWritableSourcePathResolver } from '../../compiler/src/source-resolution';
-import { ɵinstallSxSourceReferences, ɵinstallSxTemplateReader, ɵsxWriteValue } from '../lib';
+import { atomRef, ɵinstallSxSourceReferences, ɵinstallSxTemplateReader, ɵsxViewSource, ɵsxWriteValue } from '../lib';
 import { useAngularTestEnvironment } from './angular-test-environment';
 import { idescribe } from './env.spec';
 
@@ -21,6 +21,78 @@ class AtomFieldComponent {
 
 idescribe('Streamix atom bindings in Angular templates', () => {
   useAngularTestEnvironment();
+
+  it('passes the atom itself through an atomRef template call', () => {
+    const compiled = compileSxComponent({
+      componentPath: 'atom-ref.ts',
+      template: '<button (click)="receive(atomRef(count))">Pass</button>',
+      reactiveSourcePaths: { count: 'count' },
+    });
+    expect(compiled.usesAtomRef).toBeTrue();
+    const installed = installSxLifecycleIntoComponentSource(
+      'export class HostComponent {}',
+      { usesAtomRef: compiled.usesAtomRef },
+    );
+    expect(installed.source).toContain('readonly atomRef = atomRef');
+
+    @Component({ template: '' })
+    class HostComponent {
+      readonly count = atom(0);
+      readonly atomRef = atomRef;
+      received: unknown;
+      receive(value: unknown): void { this.received = value; }
+    }
+
+    TestBed.overrideTemplate(HostComponent, compiled.transformedTemplate);
+    const fixture = TestBed.createComponent(HostComponent);
+    const host = fixture.componentInstance;
+    try {
+      fixture.detectChanges();
+      fixture.nativeElement.querySelector('button').click();
+      expect(host.received).toBe(host.count);
+      expect(atomRef(host.count)).toBe(host.count);
+    } finally {
+      fixture.destroy();
+      host.count.dispose();
+    }
+  });
+
+  it('writes object fields from events inside Angular-owned structural blocks', () => {
+    const compiled = compileSxComponent({
+      componentPath: 'block-field-write.ts',
+      template: `@if (visible) { <button (click)="form.name = 'Saved'">Save</button> }
+        <p>{{ form.name }}</p>`,
+      reactiveSourcePaths: { visible: 'visible', form: 'form' },
+      writableSourcePaths: ['form'],
+    });
+    expect(compiled.transformedTemplate).toContain('@if');
+    expect(compiled.setupCode ?? '').not.toContain('currentContext');
+
+    @Component({ template: '' })
+    class HostComponent {
+      readonly visible = atom(true);
+      readonly form = atom({ name: 'Draft' });
+      readonly __sxRefs = ɵinstallSxSourceReferences(this, compiled.angularSourceFields);
+      readonly __sxRead = ɵinstallSxTemplateReader(this, this.__sxRefs, compiled.angularSourceFields);
+      readonly __sxViewSource = ɵsxViewSource;
+      readonly __sxWrite = ɵsxWriteValue;
+    }
+
+    TestBed.overrideTemplate(HostComponent, compiled.transformedTemplate);
+    const fixture = TestBed.createComponent(HostComponent);
+    const host = fixture.componentInstance;
+    try {
+      fixture.detectChanges();
+      fixture.nativeElement.querySelector('button').click();
+      fixture.detectChanges();
+      expect(host.form.value.name).toBe('Saved');
+      expect(fixture.nativeElement.querySelector('p').textContent).toContain('Saved');
+    } finally {
+      fixture.destroy();
+      host.visible.dispose();
+      host.form.dispose();
+    }
+  });
 
   it('publishes root and nested atom field assignments from events', () => {
     const initial = { name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } };

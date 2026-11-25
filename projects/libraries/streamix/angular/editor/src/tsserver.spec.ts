@@ -24,6 +24,46 @@ describe("Streamix Angular tsserver plugin", () => {
     expect(document.code).toContain('(click)="count.next(count.value + (1))"');
   });
 
+  it("keeps atom references bare inside atomRef", () => {
+    const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
+      __streamixVirtualize(fileName: string, source: string): { code: string };
+    };
+    const source = [
+      'import { Component } from "@angular/core";',
+      'import { atom } from "@epikodelabs/streamix";',
+      '@Component({ template: `<app-child [source]="atomRef(count)"></app-child>',
+      '<button (click)="send(atomRef(count))">{{ count }}</button>',
+      '<i>{{ pipe(count) }}</i>` })',
+      'export class Counter { count = atom(1); }',
+    ].join("\n");
+    const document = plugin.__streamixVirtualize("counter.ts", source);
+    expect(document.code).toContain('atomRef(count)');
+    expect(document.code).not.toContain('atomRef(count.value)');
+    expect(document.code).toContain("{{ pipe(count) }}");
+    expect(document.code).not.toContain("pipe(count.value)");
+    // The build injects this member; the editor virtual file must match.
+    expect(document.code).toContain(
+      'readonly atomRef = <T>(source: T): T => source;',
+    );
+    // Value reads outside atomRef still virtualize.
+    expect(document.code).toContain("{{ count.value }}");
+  });
+
+  it("does not duplicate an authored atomRef member", () => {
+    const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
+      __streamixVirtualize(fileName: string, source: string): { code: string };
+    };
+    const source = [
+      'import { Component } from "@angular/core";',
+      'import { atomRef } from "@epikodelabs/streamix/angular";',
+      'import { atom } from "@epikodelabs/streamix";',
+      '@Component({ template: `<app-child [source]="atomRef(count)"></app-child>` })',
+      'export class Counter { count = atom(1); readonly atomRef = atomRef; }',
+    ].join("\n");
+    const document = plugin.__streamixVirtualize("counter.ts", source);
+    expect(document.code.match(/readonly atomRef =/g)?.length).toBe(1);
+  });
+
   it("virtualizes block headers, @let values, and two-way bindings", () => {
     const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
       __streamixVirtualize(fileName: string, source: string): { code: string };
@@ -72,6 +112,27 @@ describe("Streamix Angular tsserver plugin", () => {
 
     const document = plugin.__streamixVirtualize("counter.ts", source);
     expect(document.code).toContain('derived(() => this.price.value * this.quantity.value)');
+  });
+
+  it("keeps source arguments bare inside derived callbacks", () => {
+    const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {
+      __streamixVirtualize(fileName: string, source: string): { code: string };
+    };
+    const source = [
+      'import { Component } from "@angular/core";',
+      'import { atom, derived, pipe } from "@epikodelabs/streamix";',
+      '@Component({ template: `<p>{{ total }}</p>` })',
+      'export class Counter {',
+      '  price = atom(2);',
+      '  piped = derived(() => pipe(this.price));',
+      '  valued = derived(() => send(this.price));',
+      '}',
+    ].join("\n");
+
+    const document = plugin.__streamixVirtualize("counter.ts", source);
+    expect(document.code).toContain('pipe(this.price)');
+    expect(document.code).not.toContain('pipe(this.price.value)');
+    expect(document.code).toContain('send(this.price.value)');
   });
   it("lowers wrapped formulas while preserving explicit tracker arguments", () => {
     const plugin = createPlugin({ typescript: ts }) as ts.server.PluginModule & {

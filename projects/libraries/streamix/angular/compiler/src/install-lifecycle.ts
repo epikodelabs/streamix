@@ -18,6 +18,8 @@ export interface SxComponentSourceTransformOptions {
   readonly sourceReferenceFields?: readonly string[];
   readonly angularSourceFields?: readonly string[];
   readonly usesTemplateWriter?: boolean;
+  /** The template calls `atomRef(...)`, which Angular resolves on the class. */
+  readonly usesAtomRef?: boolean;
   /** Component-owned `scope(...)` class fields disposed with the component. */
   readonly ownedScopeFields?: readonly string[];
 }
@@ -54,7 +56,7 @@ export function installSxLifecycleIntoComponentSource(
   // the install call so the scopes are disposed with the component.
   const installsView = hasSetup || ownedScopes.length > 0;
 
-  if (!installsView && !observesSources && !options.usesTemplateWriter) {
+  if (!installsView && !observesSources && !options.usesTemplateWriter && !options.usesAtomRef) {
     return { source, changed: false };
   }
 
@@ -78,6 +80,13 @@ export function installSxLifecycleIntoComponentSource(
       .map(member => memberName(member))
       .filter((name): name is string => !!name),
   );
+  // An authored `atomRef` member is already visible to Angular templates, so
+  // the generated alias is only needed when the class does not declare one.
+  const usesAtomRef = !!options.usesAtomRef && !declaredMembers.has('atomRef');
+
+  if (!installsView && !observesSources && !options.usesTemplateWriter && !usesAtomRef) {
+    return { source, changed: false };
+  }
 
   if (
     declaredMembers.has(GENERATED_VIEW_FIELD) ||
@@ -116,6 +125,7 @@ export function installSxLifecycleIntoComponentSource(
     ...(sourceReferences.length > 0 ? ['ɵsxViewSource'] : []),
     ...(angularSourceFields.length > 0 ? ['ɵinstallSxTemplateReader'] : []),
     ...(options.usesTemplateWriter ? ['ɵsxWriteValue'] : []),
+    ...(usesAtomRef ? ['atomRef'] : []),
     ...(hasSetup ? runtimeSymbolsForSetup(options.inlineSetup!) : []),
   ];
 
@@ -124,9 +134,15 @@ export function installSxLifecycleIntoComponentSource(
       sourceReferences,
       angularSourceFields,
       usesTemplateWriter: options.usesTemplateWriter,
+      usesAtomRef,
       ownedScopes,
     })
-    : emitComponentFieldInitializers({ sourceReferences, angularSourceFields, usesTemplateWriter: options.usesTemplateWriter });
+    : emitComponentFieldInitializers({
+      sourceReferences,
+      angularSourceFields,
+      usesTemplateWriter: options.usesTemplateWriter,
+      usesAtomRef,
+    });
 
   const members = [...classNode.members];
 

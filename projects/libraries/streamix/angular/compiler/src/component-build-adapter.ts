@@ -78,6 +78,7 @@ export interface SxComponentBuildOutput {
   readonly sourceReferenceFields: readonly string[];
   readonly angularSourceFields: readonly string[];
   readonly usesTemplateWriter: boolean;
+  readonly usesAtomRef: boolean;
 }
 
 /**
@@ -134,6 +135,7 @@ export function compileSxComponent(
   const templateFields = {
     angularSourceFields: transformed.angularSourceFields,
     usesTemplateWriter: transformed.usesTemplateWriter,
+    usesAtomRef: transformed.usesAtomRef,
   };
 
   // A component whose only compiled content is a control-flow block has no

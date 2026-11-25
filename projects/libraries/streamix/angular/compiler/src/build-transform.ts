@@ -23,6 +23,8 @@ export interface SxBuildTransformResult {
   readonly sourceReferenceFields: readonly string[];
   readonly angularSourceFields: readonly string[];
   readonly usesTemplateWriter: boolean;
+  /** The template passes an atom by reference through `atomRef(...)`. */
+  readonly usesAtomRef: boolean;
   /**
    * Number of compiler-owned control-flow blocks. A component can consist
    * entirely of structural blocks, in which case there are no binding-table
@@ -82,6 +84,7 @@ export function transformAngularComponentTemplate(
     ),
     angularSourceFields: transformed.parsed.angularSourceFields ?? [],
     usesTemplateWriter,
+    usesAtomRef: transformed.parsed.usesAtomRef ?? false,
     structuralBlockCount: lowering.blocks.length,
   };
 }

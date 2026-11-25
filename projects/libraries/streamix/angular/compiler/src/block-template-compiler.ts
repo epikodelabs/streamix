@@ -413,6 +413,16 @@ function compileBlockEvent(
     );
   }
 
+  // The event-write pre-pass qualifies component reads with `this.` (for
+  // example the source object passed to the template writer). Compiled
+  // listeners run against `ctx`, where those argument paths cannot be
+  // resolved reliably, so leave the whole block to Angular instead.
+  if (/(^|[^\w$])this\s*\./.test(parsed.argumentText)) {
+    throw new Error(
+      `Unsupported this-qualified event argument on <${element.name}> inside a compiled block.`,
+    );
+  }
+
   const method = parsed.method.replace(/^this\./, '');
   if (!parsed.method.startsWith('this.') && state.localNames?.has(method.split('.')[0])) {
     throw new Error(`Unsupported loop-local event handler ${JSON.stringify(method)}. Pass the local to a component method instead.`);
