@@ -38,7 +38,10 @@ export class WeakKeyMap<V> {
   }
 
   *entries(): IterableIterator<[object, V]> {
-    for (const key of this.keys()) yield [key, this.entriesByKey.get(key)!.value];
+    for (const key of this.keys()) {
+      const entry = this.entriesByKey.get(key);
+      if (entry) yield [key, entry.value];
+    }
   }
 
   get size(): number { return this.refs.size; }
