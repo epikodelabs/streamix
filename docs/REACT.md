@@ -58,21 +58,9 @@ build time instead of becoming a raw atom in JSX. This includes block-local
 aliases of known sources and destructured atom-map members. Declare those
 aliases directly in the component body as well.
 
-### A shape the compiler rejects
-
-```tsx
-// Wrong: ownership would exist only for one branch.
-function Counter({ visible }: { visible: boolean }) {
-  if (visible) {
-    let count = atom(0);
-    return <button>{count}</button>;
-  }
-  return null;
-}
-```
-
-Move the source to component scope, or split the conditional branch into its
-own component:
+Keep the atom declaration at component scope when its output is conditional.
+If the atom should exist only while the branch is visible, give that branch its
+own component.
 
 ```tsx
 function Counter({ visible }: { visible: boolean }) {
@@ -213,22 +201,26 @@ capture `useAtomValue(count)` at component scope. Pass the source explicitly
 with `atomRef(count)` when its identity is needed.
 Writes such as `count = count + 1` are fully lowered and remain valid.
 
-### Supported and explicit cases
-
-| Use case | Use |
-| --- | --- |
-| JSX value or supported JSX write | Raw atom or scope field |
-| Derived dependency | `source` inside `derived` |
-| Capitalized React child prop | Pass the atom/scope reference |
-| Custom element or third-party prop | `atomRef(source)` |
-| Timer, callback, proxy, or dynamic path | `read`, `write`, or a React hook |
-| Conditional ownership | A separate component or an explicit hook |
-
 Class-component adapters subscribe through a generated wrapper. Their JSX
 reads use render snapshots, so atom writes must be explicit: use
 `count.next(value)` rather than `count = value` or `count++`. The compiler
 reports implicit class writes and leaves their targets intact. Function
 components continue to support assignment lowering.
+
+## Rejected at build time
+
+Assume `count` is a writable atom, `total` is a derived atom, and `form` is an
+atom holding an object with a `name` field.
+
+| Rejected code | Why it fails | Supported form |
+| --- | --- | --- |
+| `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
+| `<button onClick={() => total++}>Add</button>` | The increment tries to write to a derived atom, which has no setter. | Update a writable atom that `total` depends on. |
+| `onClick={() => count++}` with `const count = atom(0)` | React's assignment lowering respects the `const` binding even when the atom is writable. | Declare `let count = atom(0)` for assignment shorthand or call `count.set(count.value + 1)`. |
+| `if (visible) { const count = atom(0); return <span>{count}</span>; }` inside a component | The generated hooks would run only when the branch is taken. React requires a stable hook order. | Declare the atom before the conditional or move the branch into its own component. |
+| `onClick={() => form.name = 'Ada'}` | Changing a field inside the atom's object would bypass the write that publishes a new value. | Use `form.set({ ...form.value, name: 'Ada' })` or model the fields with `scope()`. |
+| `<div ref={count} />` | A native `ref` needs a React ref object or callback. | Pass a ref from `useRef()` or a callback ref. |
+| `useEffect(() => { console.log(count); }, [])` | A bare atom read in a React hook callback requires an explicit choice between the atom and its value. | Use `count.value` for a snapshot, `atomRef(count)` for the source, or subscribe with `useAtomValue(count)` at component scope. |
 
 ## DevTools
 
@@ -277,8 +269,8 @@ a source checkout, run `npm run build` before starting that builder.
 
 - JSX shows an atom object: confirm `sx()` runs before the React plugin and the
   file is included by the Vite plugin.
-- A component-local declaration is rejected: move it above the first possible
-  return, out of loops and conditionals, or give it an explicit boundary.
+- For a compiler error, check [Rejected at build time](#rejected-at-build-time)
+  for the supported form.
 - Architect cannot find the builder: run `npm run build` in this repository or
   install a package release containing `react/builder/package.json`.
 - The editor disagrees with a build: restart the TypeScript server, then trust

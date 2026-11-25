@@ -59,36 +59,24 @@ Use a scope for related fields. Scope-field reads, assignments, and supported
 import { scope } from '@epikodelabs/streamix';
 
 const profile = scope({ name: 'Ada', subscribed: true });
+
+function setSubscribed(event: Event) {
+  if (event.currentTarget instanceof HTMLInputElement) {
+    profile.set('subscribed', event.currentTarget.checked);
+  }
+}
 </script>
 
 <template>
   <input v-model="profile.name">
-  <label><input v-model="profile.subscribed" type="checkbox"> Subscribe</label>
+  <label>
+    <input type="checkbox" :checked="profile.subscribed" @change="setSubscribed">
+    Subscribe
+  </label>
 </template>
 ```
 
-Do not write `v-model="form.name"` when `form` is an object-valued atom. Vue
-would mutate its member without an atom emission, so the compiler rejects it.
-Use a scope or replace the whole atom value explicitly in script.
-
-### A rejected binding and its replacement
-
-```vue
-<!-- Wrong: form is atom({ name: '' }), not a scope. -->
-<input v-model="form.name">
-```
-
-For an editable form, model the members as a scope:
-
-```vue
-<script setup lang="ts">
-const form = scope({ name: '' });
-</script>
-
-<template><input v-model="form.name"></template>
-```
-
-If the object must remain one atom, replace it from script instead:
+If your form is stored in a single atom, replace the whole object from script.
 
 ```ts
 import { read, write } from '@epikodelabs/streamix/vue';
@@ -181,16 +169,19 @@ bridge.dispose();
 Use `read`, `write`, and `atomRef` in timers, third-party callbacks, dynamic
 paths, and other code outside Vue's tracked setup/render path.
 
-### Supported and explicit cases
+## Rejected at build time
 
-| Use case | Use |
-| --- | --- |
-| Template value, event, or supported `v-model` | Raw atom or scope field |
-| Derived dependency | `source` inside `derived` |
-| Editable object members | A `scope` or explicit whole-object atom update |
-| Plain `AsyncIterable` | `useIterable` in setup |
-| Outside a Vue effect scope | `createIterableBridge` and `dispose()` |
-| Timer, callback, or dynamic path | `read`, `write`, or `atomRef` |
+Assume `total` is a derived atom, `form` is an atom holding an object with a
+`name` field, and `profile` and `state` are scopes with writable fields.
+
+| Rejected code | Why it fails | Supported form |
+| --- | --- | --- |
+| `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
+| `<input v-model="total">` or `@click="total++"` | Both expressions try to write to a derived atom, which has no setter. | Update a writable atom that `total` depends on. |
+| `<input v-model="form.name">` | Editing `name` would mutate the atom's object without emitting a new value. | Make `name` a scope field or replace the whole object from an input handler. |
+| `<input type="checkbox" v-model="profile.subscribed">` | Streamix's native `v-model` lowering for scope fields has no checkbox mapping. | Bind `:checked="profile.subscribed"` and write the checked value in an `@change` handler. |
+| `<input v-model="profile.name" @input="onInput">` | The compiled scope binding already uses `@input` for write-back. | Use `v-model` on its own, or use `:value` and one `@input` handler that updates the scope. |
+| `@click="state.count = state.value = 1"` | The compiler cannot lower two scope writes in one chained assignment. | Call `state.set('value', 1)` followed by `state.set('count', 1)`. |
 
 ## DevTools
 
@@ -242,8 +233,8 @@ config.
   file is a compiled `.vue` SFC.
 - `useIterable` throws: call it in `setup()` / `effectScope().run()`, or use a
   manually owned `createIterableBridge`.
-- `v-model="form.name"` is rejected: make `name` a scope field or replace the
-  complete atom value from script.
+- For a compiler error, check [Rejected at build time](#rejected-at-build-time)
+  for the supported form.
 - Editor diagnostics differ from a build: restart Volar and trust the SFC
   compiler's output and diagnostics.
 
