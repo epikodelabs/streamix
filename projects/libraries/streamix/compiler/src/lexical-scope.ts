@@ -72,7 +72,8 @@ function unwrapExpression(expression: ts.Expression): ts.Expression {
   return expression;
 }
 
-function outerExpression(expression: ts.Expression): ts.Expression {
+/** @internal The outermost expression with the same runtime value after casts and parentheses. */
+export function outerExpression(expression: ts.Expression): ts.Expression {
   while (isTransparentExpression(expression.parent) && expression.parent.expression === expression) {
     expression = expression.parent;
   }

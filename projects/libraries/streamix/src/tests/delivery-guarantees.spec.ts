@@ -68,6 +68,67 @@ describe('subscriber delivery guarantees', () => {
     stop();
   });
 
+  it('preserves FIFO order across multiple subscribers on synchronous reentrant writes', () => {
+    const source = atom(0);
+    const seenA: number[] = [];
+    const seenB: number[] = [];
+    const stopA = source.subscribe(value => {
+      seenA.push(value);
+      if (value === 1) source.set(2);
+    });
+    const stopB = source.subscribe(value => seenB.push(value));
+    try {
+      source.set(1);
+      expect(seenA).toEqual([0, 1, 2]);
+      expect(seenB).toEqual([0, 1, 2]);
+    } finally {
+      stopA();
+      stopB();
+      source.dispose();
+    }
+  });
+
+  it('replays a queued value only once to a subscriber added after its write', () => {
+    const source = atom(0);
+    const seen: number[] = [];
+    source.subscribe(value => {
+      if (value !== 1) return;
+      source.set(2);
+      source.subscribe(current => { seen.push(current); });
+    });
+    try {
+      source.set(1);
+      source.set(3);
+      expect(seen).toEqual([2, 3]);
+    } finally {
+      source.dispose();
+    }
+  });
+
+  it('invalidates a derived chain when an errored source receives a new error', () => {
+    const source = atom(1);
+    const doubled = derived(() => source.value * 2);
+    const result = derived(() => doubled.value + 1);
+    const observed: unknown[] = [];
+    result.onError(error => { observed.push(error); });
+    const stop = result.subscribe();
+    const first = new Error('first');
+    const second = new Error('second');
+    try {
+      source.fail(first, { terminate: false });
+      source.fail(second, { terminate: false });
+      expect(observed).toEqual([first, second]);
+      expect(result.error).toBe(second);
+      source.set(2);
+      expect(result.value).toBe(5);
+    } finally {
+      stop();
+      result.dispose();
+      doubled.dispose();
+      source.dispose();
+    }
+  });
+
   it('chains previous values faithfully across queued deliveries', async () => {
     const source = atom(0);
     const pairs: Array<[number, number]> = [];

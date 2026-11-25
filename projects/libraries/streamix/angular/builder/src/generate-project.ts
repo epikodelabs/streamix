@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, outerExpression, renameVirtualFile, createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -102,12 +102,12 @@ export async function generateProject({
       workspaceRoot, sourceDirectory, outputDirectory: stagingDirectory, program, checker, introspection, lowering,
     });
     try {
-      await rename(outputDirectory, backupDirectory);
+      await renameVirtualFile(rename, outputDirectory, backupDirectory);
       backedUp = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    await rename(stagingDirectory, outputDirectory);
+    await renameVirtualFile(rename, stagingDirectory, outputDirectory);
     swapped = true;
     // Preserve TypeScript's effective roots (including inherited exclusions)
     // and move application files to their corresponding generated paths.
@@ -134,7 +134,7 @@ export async function generateProject({
       // Discard the uncommitted tree (it may have replaced the live one) and
       // put the last committed generation back, byte for byte.
       if (swapped) await rm(outputDirectory, { force: true, recursive: true });
-      await rename(backupDirectory, outputDirectory);
+      await renameVirtualFile(rename, backupDirectory, outputDirectory);
       backedUp = false;
     }
     throw error;
@@ -166,7 +166,7 @@ async function sweepAbandonedTransactions(output: string): Promise<void> {
     try {
       await access(output);
     } catch {
-      await rename(backups[0], output);
+      await renameVirtualFile(rename, backups[0], output);
       restored = true;
     }
   }
@@ -667,7 +667,7 @@ async function writeFileAtomic(path: string, contents: string | Buffer): Promise
   const temporary = `${path}.sx-tmp-${randomUUID()}`;
   try {
     await writeFile(temporary, contents);
-    await rename(temporary, path);
+    await renameVirtualFile(rename, temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -987,17 +987,16 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
   const factories = new Map<ts.Symbol, string>();
   const namespaces = new Set<ts.Symbol>();
   const factoryNames = new Set(['atom', 'derived', 'flow']);
-  const readinessMembers = new Set(['hasValue', 'peek', 'valueOr']);
   const isExplicitSourceRead = (node: ts.Expression, symbol: ts.Symbol): boolean => {
-    const parent = node.parent;
+    const receiver = outerExpression(node);
+    const parent = receiver.parent;
     if ((!ts.isPropertyAccessExpression(parent) && !ts.isElementAccessExpression(parent)) ||
-        parent.expression !== node) return false;
+        parent.expression !== receiver) return false;
     const member = ts.isPropertyAccessExpression(parent) ? parent.name : parent.argumentExpression;
     if (!ts.isIdentifier(member) && !ts.isStringLiteralLike(member)) return false;
     if (ts.isElementAccessExpression(parent) && !ts.isStringLiteralLike(member)) return false;
     const name = member.text;
-    return name === 'value' || name === 'safeValue' ||
-      (readinessMembers.has(name) && !atoms.get(symbol)?.has(name));
+    return SOURCE_API_MEMBERS.has(name) && (name === 'value' || !atoms.get(symbol)?.has(name));
   };
   for (const statement of file.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||

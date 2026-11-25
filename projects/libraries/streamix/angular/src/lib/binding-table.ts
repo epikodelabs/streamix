@@ -1,3 +1,4 @@
+import { inject } from '@angular/core';
 import {
   recordStreamixDevtoolsEvent,
   ɵcreateDisposer,
@@ -21,6 +22,7 @@ import {
 } from './binding-writers';
 import {
   rendererScheduler,
+  SX_RENDERER_SCHEDULER,
   type RendererScheduler,
   type ScheduledBinding,
 } from './render-scheduler';
@@ -67,7 +69,7 @@ export class SxBindingTable {
 
   constructor(
     readonly size: number,
-    private readonly scheduler: RendererScheduler = rendererScheduler,
+    readonly scheduler: RendererScheduler = rendererScheduler,
   ) {
     if (!Number.isInteger(size) || size < 0) {
       throw new RangeError('Binding table size must be a non-negative integer.');
@@ -417,6 +419,10 @@ export function createBindingTable(
   size: number,
   scheduler?: RendererScheduler,
 ): SxBindingTable {
+  if (scheduler === undefined) {
+    try { scheduler = inject(SX_RENDERER_SCHEDULER, { optional: true }) ?? undefined; }
+    catch { /* A table can also be created outside an injection context. */ }
+  }
   return new SxBindingTable(size, scheduler);
 }
 

@@ -139,7 +139,7 @@ atom. At an untyped template boundary, use the framework's `atomRef(source)`
 helper as the default explicit atom transport; bare template reads, `read()`,
 and `.value` read values.
 
-`derived()` is intentionally synchronous — the type signature rejects promise-returning callbacks. For sequencing, a generator form may yield atoms or promises before returning the computed value; for full `await`, cancellation, or restart semantics, move that work into `flow()`.
+`derived()` runs synchronously. A generator formula can yield atoms and return a value. Use `flow()` for async work and cancellation.
 
 #### C. Flow Atoms (`flow`)
 

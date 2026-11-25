@@ -1,3 +1,4 @@
+import { Injector, runInInjectionContext } from '@angular/core';
 import {
   atom,
   type DependencySource,
@@ -67,6 +68,44 @@ function countingSource<T>(
 }
 
 idescribe('sx structural runtime', () => {
+  it('updates value, conditional, and keyed blocks through the binding table scheduler', () => {
+    const scheduler = new angularRuntime.RendererScheduler({ schedule: () => () => {} });
+    const table = angularRuntime.createBindingTable(0, scheduler);
+    const host = document.createElement('div');
+    const anchor = () => host.appendChild(document.createComment('sx'));
+    const value = atom(1);
+    const condition = atom(false);
+    const items = atom([2]);
+    const valueBlock = ɵcreateSxValueBlock(anchor(), value, {
+      create: number => elementBlock('b', String(number)),
+      update: (instance, number) => { instance.first.textContent = String(number); },
+    }, table.scheduler);
+    const conditional = ɵcreateSxConditionalBlock(anchor(), [
+      { source: condition, factory: () => elementBlock('i', 'visible') },
+    ], table.scheduler);
+    const keyed = ɵcreateSxKeyedBlock(anchor(), items, {
+      create: number => elementBlock('span', String(number)),
+    }, undefined, undefined, table.scheduler);
+    try {
+      expect(host.textContent).toBe('12');
+      value.set(3);
+      condition.set(true);
+      items.set([4]);
+      rendererScheduler.flushNow();
+      expect(host.textContent).toBe('12');
+      scheduler.flushNow();
+      expect(host.textContent).toBe('3visible4');
+    } finally {
+      valueBlock.destroy();
+      conditional.destroy();
+      keyed.destroy();
+      table.destroy();
+      value.dispose();
+      condition.dispose();
+      items.dispose();
+    }
+  });
+
   it('validates and renders with one trackBy result per item per render', () => {
     const host = document.createElement('div');
     const anchor = host.appendChild(document.createComment('sx'));
@@ -181,31 +220,37 @@ idescribe('sx structural runtime', () => {
     const tag = { id: 10, name: 'tag' };
     const groups = atom([{ id: 1, name: 'Before', tags: [tag] }]);
     const emptyTitle = atom('No groups');
-    const bindings = createBindings(host, { groups, emptyTitle });
+    const scheduler = new angularRuntime.RendererScheduler({ schedule: () => () => {} });
+    const injector = Injector.create({
+      providers: [{ provide: angularRuntime.SX_RENDERER_SCHEDULER, useValue: scheduler }],
+    });
+    const bindings = runInInjectionContext(injector, () => createBindings(host, { groups, emptyTitle }));
     try {
       const row = host.querySelector('li');
       expect(row?.textContent?.trim()).toBe('Before: tag');
 
       groups.next([{ id: 1, name: 'After', tags: [tag] }]);
       rendererScheduler.flushNow();
+      expect(row?.textContent?.trim()).toBe('Before: tag');
+      scheduler.flushNow();
       expect(host.querySelector('li')).toBe(row);
       expect(row?.textContent?.trim()).toBe('After: tag');
 
       groups.next([{ id: 1, name: 'After', tags: [] }]);
-      rendererScheduler.flushNow();
+      scheduler.flushNow();
       const empty = host.querySelector('li');
       expect(empty?.textContent?.trim()).toBe('After none');
 
       groups.next([{ id: 1, name: 'Newest', tags: [] }]);
-      rendererScheduler.flushNow();
+      scheduler.flushNow();
       expect(host.querySelector('li')).toBe(empty);
       expect(empty?.textContent?.trim()).toBe('Newest none');
 
       groups.next([]);
-      rendererScheduler.flushNow();
+      scheduler.flushNow();
       expect(host.querySelector('p')?.textContent?.trim()).toBe('No groups');
       emptyTitle.next('Still no groups');
-      rendererScheduler.flushNow();
+      scheduler.flushNow();
       expect(host.querySelector('p')?.textContent?.trim()).toBe('Still no groups');
     } finally {
       bindings.destroy();

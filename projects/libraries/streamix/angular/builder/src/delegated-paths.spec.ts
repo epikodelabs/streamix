@@ -49,6 +49,15 @@ describe('virtual application delegate paths', () => {
       const generated = join(workspace, virtualRoot, 'nested', 'fixture.txt');
       const originalWatch = fs.watch;
       const originalCopy = fsPromises.cp;
+      const originalRename = fsPromises.rename;
+      const generatedSource = join(workspace, virtualRoot);
+      let installAttempts = 0;
+      spyOn(fsPromises, 'rename').and.callFake(async (source, destination) => {
+        if (destination === generatedSource && ++installAttempts === 1) {
+          throw Object.assign(new Error('Temporary generated directory lock'), { code: 'EPERM' });
+        }
+        await originalRename(source, destination);
+      });
       let watchingNestedDirectory = false;
       spyOn(fs, 'watch').and.callFake((...args: unknown[]) => {
         const [filename, options] = args;
@@ -101,6 +110,7 @@ describe('virtual application delegate paths', () => {
         try {
           expect((await run.result).success).toBeTrue();
           expect(edited).toBeTrue();
+          expect(installAttempts).toBeGreaterThan(1);
         } finally {
           await run.stop();
         }
@@ -108,6 +118,7 @@ describe('virtual application delegate paths', () => {
       } finally {
         fs.watch = originalWatch;
         fsPromises.cp = originalCopy;
+        fsPromises.rename = originalRename;
         syncBuiltinESMExports();
         await rm(workspace, { recursive: true, force: true });
       }

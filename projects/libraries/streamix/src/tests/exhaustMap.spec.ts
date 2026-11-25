@@ -1,4 +1,4 @@
-import { atom, exhaustMap, iterate, pipe } from '@epikodelabs/streamix';
+import { atom, exhaustMap, from, iterate, pipe } from '@epikodelabs/streamix';
 
 let previousTimeoutInterval = jasmine.DEFAULT_TIMEOUT_INTERVAL;
 
@@ -12,6 +12,13 @@ describe('exhaustMap', () => {
 
   afterAll(() => {
     jasmine.DEFAULT_TIMEOUT_INTERVAL = previousTimeoutInterval;
+  });
+
+  it('leaves unpulled synchronous source values for later inner streams', async () => {
+    const output = pipe(from([1, 2, 3]), exhaustMap((value: number) => Promise.resolve(value * 2)));
+    const values: number[] = [];
+    for await (const value of iterate(output)) values.push(value);
+    expect(values).toEqual([2, 4, 6]);
   });
 
   it('does not start a second inner stream while the first is active', async () => {

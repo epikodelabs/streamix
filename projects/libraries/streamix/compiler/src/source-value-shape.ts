@@ -1,5 +1,13 @@
 import ts from 'typescript';
 
+/** @internal Members exposed on a reactive source before value lowering. */
+export const SOURCE_API_MEMBERS: ReadonlySet<string> = new Set([
+  'value', 'safeValue', 'previous', 'disposed', 'dirty', 'error',
+  'hasValue', 'peek', 'valueOr',
+  'subscriberCount', 'subscribe', 'onError', 'dispose',
+  'next', 'set', 'fail', 'recover', 'clearError',
+]);
+
 /** @internal A static field path rooted at a local identifier. */
 export function staticFieldPath(expression: ts.Expression):
   { root: ts.Identifier; fields: readonly string[] } | undefined {
