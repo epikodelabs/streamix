@@ -24,6 +24,8 @@ doubled.subscribe(console.log);
 
 ### v3 Style (New)
 ```ts
+import { atom, derived } from '@epikodelabs/streamix';
+
 const count = atom(0);
 const doubled = derived(() => count * 2);
 
@@ -39,6 +41,8 @@ The `.value` in the log is an explicit runtime read outside the compiled formula
 For feature state, use **scopes**:
 
 ```ts
+import { scope } from '@epikodelabs/streamix';
+
 const app = scope({
   count: 0,
   doubled: (self: any) => self.count * 2,
@@ -57,6 +61,8 @@ v2 piped through a method on the source. v3 moves piping into a standalone funct
 const doubled = count.pipe(map(v => v * 2), filter(v => v > 10));
 
 // v3 (new)
+import { filter, map, pipe } from '@epikodelabs/streamix';
+
 const doubled = pipe(count, map(v => v * 2), filter(v => v > 10));
 ```
 
@@ -64,13 +70,15 @@ What carries over and what changes:
 
 * **Operators are unchanged.** `map`, `filter`, `switchMap`, `take`, and the rest keep their names and behavior — only the call shape moved.
 * **The source can be an atom, a flow, or any async iterable** — not just subjects.
-* **The result is an `Atom`.** You can still `subscribe(...)` and `for await ... of` it, and you additionally get a synchronous `.value` read.
+* **The result is a readable atom.** You can still `subscribe(...)` and `for await ... of` it, and you additionally get a synchronous `.value` read.
 * **Sources no longer have a `.pipe` method.** Every pipeline starts at the `pipe()` function.
 * **Up to 16 operators keep full type inference**; beyond that the result falls back to `Readable<any>`. Split long chains or pre-group them with `compose()`.
 
 For reusable chains, compose operators once and apply them to any source:
 
 ```ts
+import { compose, debounce, distinctUntilChanged, switchMap, pipe } from '@epikodelabs/streamix';
+
 const searchPipeline = compose(
   debounce(300),
   distinctUntilChanged(),
@@ -120,6 +128,8 @@ const results = pipe(query, searchPipeline);
 
 **Counter**
 ```ts
+import { method, scope } from '@epikodelabs/streamix';
+
 const counter = scope({
   count: 0,
   doubled: (self: any) => self.count * 2,
@@ -131,6 +141,8 @@ const counter = scope({
 
 **Form**
 ```ts
+import { method, scope } from '@epikodelabs/streamix';
+
 const form = scope({
   email: "",
   password: "",
