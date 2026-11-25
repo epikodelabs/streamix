@@ -181,6 +181,25 @@ evaluates the binding and the compiler connects its atom reads to Angular
 change detection. Both paths release subscriptions when Angular destroys the
 component and follow replacement of a source field.
 
+### Pass a source to a child
+
+Bindings read atom values by default. To pass the source object itself, wrap
+the field with `atomRef(...)`:
+
+```html
+<app-summary [model]="atomRef(form)"></app-summary>
+```
+
+`atomRef` is the default explicit atom transport. A scope member passes its
+backing atom, so `[model]="atomRef(profile.name)"` passes
+`profile.get('name')`. The compiler adds the class member Angular templates
+need. Use an explicit `.value` read when you want the current value instead.
+
+Script-side `derived()` formulas follow the same distinction: source-expecting
+arguments such as `pipe(count)` keep the atom, while value arguments are
+lowered. Template expressions and user-defined formula parameters have no
+resolved type information, so use `atomRef` there for atom transport.
+
 ### Mixing atoms and plain values
 
 Standalone atoms and scope fields can be combined with plain component values,

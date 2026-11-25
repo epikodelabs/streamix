@@ -1,14 +1,19 @@
 import {
   ASTWithSource,
   Binary,
+  Call,
   Chain,
   CssSelector,
   ImplicitReceiver,
   KeyedRead,
   LiteralPrimitive,
+  NonNullAssert,
+  ParenthesizedExpression,
   PropertyRead,
   R3TargetBinder,
   RecursiveAstVisitor,
+  SafeKeyedRead,
+  SafePropertyRead,
   SelectorMatcher,
   ThisReceiver,
   createCssSelectorFromNode,
@@ -26,7 +31,7 @@ import {
   type TmplAstNode,
 } from '@angular/compiler';
 
-import { collectAngularOwnedReads, findTemplateSourceReads, htmlSourceOffsets, TWO_WAY_NATIVE } from './angular-owned-reads';
+import { collectAngularOwnedReads, findTemplateSourceReads, htmlSourceOffsets, templateUsesAtomRef, TWO_WAY_NATIVE } from './angular-owned-reads';
 import { jsStringLiteral } from './codegen';
 import {
   createBindingPlan,
@@ -116,6 +121,8 @@ export interface ParsedSxTemplate {
   readonly bindingEdits: readonly SxTemplateEdit[];
   /** Component fields observed by the Angular-owned template reader. */
   readonly angularSourceFields?: readonly string[];
+  /** The template passes an atom by reference through `atomRef(...)`. */
+  readonly usesAtomRef?: boolean;
   readonly nodes: readonly string[];
   readonly nodePaths: Readonly<Record<string, SxElementPath>>;
   /** Direct-child markers assigned where Angular-owned control flow shifts sibling indices. */
@@ -308,6 +315,7 @@ export function parseSxTemplate(
     bindingSpans: state.bindingSpans,
     bindingEdits: angular ? [...state.bindingEdits, ...angular.edits] : state.bindingEdits,
     ...(angular?.fields.length ? { angularSourceFields: angular.fields } : {}),
+    ...(templateUsesAtomRef(parsed.nodes) ? { usesAtomRef: true } : {}),
     nodes: state.nodes,
     nodePaths: state.nodePaths,
     nodeMarkerPaths: state.nodeMarkerPaths,
@@ -922,6 +930,60 @@ type EventWriteContext = Pick<
   'template' | 'resolveReactiveSource' | 'resolveReactiveWritable' | 'isTemplateLocal'
 > & { readonly useTemplateWriter?: () => void };
 
+/**
+ * Removes the wrappers Angular's template parser allows in an assignment
+ * target but that do not change which object is written: parentheses,
+ * non-null assertions, and the `$any(...)` cast the editor guidance uses.
+ */
+function unwrapWriteReceiver(node: AST): AST {
+  let current = node;
+  for (;;) {
+    if (current instanceof ParenthesizedExpression || current instanceof NonNullAssert) {
+      current = current.expression;
+      continue;
+    }
+    if (current instanceof Call && current.receiver instanceof PropertyRead &&
+        current.receiver.name === '$any' &&
+        current.receiver.receiver instanceof ImplicitReceiver &&
+        current.args.length === 1) {
+      current = current.args[0];
+      continue;
+    }
+    return current;
+  }
+}
+
+/**
+ * Finds an assignment that reaches through a source API member such as
+ * `.value` or `.safeValue`.
+ *
+ * Resolvers prove that a path names a source; they do not make its value
+ * object writable. Even when a custom resolver maps the full path
+ * (`form.value.name`) back to the atom, lowering the write would mutate the
+ * current snapshot without publishing a replacement, so the assignment must
+ * fail before any lowering branch runs.
+ */
+function sourceApiMemberOwner(
+  parts: readonly (string | undefined)[],
+  resolveSource: SxReactiveSourceResolver,
+): string | undefined {
+  let prefix = '';
+
+  for (let index = 0; index < parts.length - 1; index += 1) {
+    const part = parts[index];
+    if (part === undefined) return undefined;
+    prefix = prefix ? `${prefix}.${part}` : part;
+    if (!resolveSource(prefix)) continue;
+
+    const member = parts[index + 1];
+    if (member !== undefined && SOURCE_API_MEMBERS.has(member)) {
+      return prefix;
+    }
+  }
+
+  return undefined;
+}
+
 function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): SxTemplateEdit[] {
   const resolveSource = state.resolveReactiveSource;
   if (!resolveSource) return [];
@@ -944,23 +1006,34 @@ function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): S
       super.visitBinary(expression, context);
       if (Binary.isAssignmentOperation(expression.operation)) {
         const parts: (string | undefined)[] = [];
-        let target = expression.left;
+        let target: AST = expression.left;
         let rootRead: PropertyRead | undefined;
-        while (target instanceof PropertyRead || target instanceof KeyedRead) {
-          if (target instanceof PropertyRead) {
+        for (;;) {
+          target = unwrapWriteReceiver(target);
+          if (target instanceof PropertyRead || target instanceof SafePropertyRead) {
             parts.push(target.name);
-            rootRead = target;
-          } else {
+            if (target instanceof PropertyRead) rootRead = target;
+            target = target.receiver;
+            continue;
+          }
+          if (target instanceof KeyedRead || target instanceof SafeKeyedRead) {
             parts.push(target.key instanceof LiteralPrimitive && typeof target.key.value === 'string' &&
               !target.key.value.includes('.') ? target.key.value : undefined);
+            target = target.receiver;
+            continue;
           }
-          target = target.receiver;
+          break;
         }
         if (!rootRead || !(target instanceof ThisReceiver ||
             (target instanceof ImplicitReceiver && !state.isTemplateLocal?.(rootRead)))) return;
         parts.reverse();
         const path = parts.every(part => part !== undefined) ? parts.join('.') : undefined;
         const source = path ? resolveSource(path) : undefined;
+        const memberOwner = sourceApiMemberOwner(parts, resolveSource);
+        if (memberOwner) {
+          throw new Error(`Cannot assign to a member of Streamix source ${JSON.stringify(memberOwner)} in an Angular event expression. ` +
+            'Assign the source itself with set(...), or model the fields with scope().');
+        }
         const argument = '\0';
         const replaceAssignment = (replacement: string, readValues = false): void => {
           const rightStart = offset(expression.right.sourceSpan.start);
@@ -1041,7 +1114,9 @@ function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): S
               replacement = writable ? writable.write(value).replace(/^ctx\./, '') : `${path}.set(${value})`;
             }
             if (logical) replacement = `(${atom}.value) ${operator} ${replacement}`;
-            replaceAssignment(replacement);
+            // The right-hand side is a value position: reactive reads there
+            // must observe the current value, matching React and Vue.
+            replaceAssignment(replacement, true);
           }
         }
       }
