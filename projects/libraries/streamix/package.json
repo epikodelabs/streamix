@@ -1,7 +1,7 @@
 {
   "name": "@epikodelabs/streamix",
-  "version": "3.0.12",
-  "description": "Pull-based reactive streams with async iterators",
+  "version": "3.0.13",
+  "description": "A modern reactive runtime built on native JavaScript primitives.",
   "license": "MIT",
   "keywords": [
     "reactive programming",
