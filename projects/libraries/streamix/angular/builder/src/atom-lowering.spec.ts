@@ -6,7 +6,11 @@ import { rewriteDerivedAtomReads } from './generate-project';
 
 const compilers = {
   Angular: rewriteDerivedAtomReads,
-  React: (source: string) => transformReactJsx(source).code,
+  React: (source: string) => {
+    const result = transformReactJsx(source);
+    expect(result.diagnostics).toEqual([]);
+    return result.code;
+  },
   Vue: (source: string) => {
     const result = transformVueSfc(`<script setup lang="ts">${source}</script><template>{{ summary }}</template>`);
     expect(result.diagnostics).toEqual([]);
@@ -149,15 +153,18 @@ for (const [name, compile] of Object.entries(compilers)) {
         const enabled = atom({ hasValue: 'object field' });
         const summary = derived(() => {
           const display = count['valueOr'](0);
-          return { display, cached: count.peek(), ready: count.hasValue, field: enabled.hasValue };
+          return {
+            display, cached: (count).peek(), ready: count.hasValue, field: enabled.hasValue,
+            explicit: (count as typeof count)['safeValue'], disposed: count.disposed,
+          };
         });
       `));
       try {
-        expect(state.summary.value).toEqual({ display: 0, cached: undefined, ready: false, field: 'object field' });
+        expect(state.summary.value).toEqual({ display: 0, cached: undefined, ready: false, field: 'object field', explicit: undefined, disposed: false });
         state.count.set(undefined);
-        expect(state.summary.value).toEqual({ display: undefined, cached: undefined, ready: true, field: 'object field' });
+        expect(state.summary.value).toEqual({ display: undefined, cached: undefined, ready: true, field: 'object field', explicit: undefined, disposed: false });
         state.count.set(5);
-        expect(state.summary.value).toEqual({ display: 5, cached: 5, ready: true, field: 'object field' });
+        expect(state.summary.value).toEqual({ display: 5, cached: 5, ready: true, field: 'object field', explicit: 5, disposed: false });
       } finally {
         state.summary.dispose();
         state.count.dispose();

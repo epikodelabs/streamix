@@ -675,6 +675,26 @@ describe('Atom System', () => {
       broken.dispose();
     });
 
+    it('closes a generator that yields a promise and reports the synchronous-only error', () => {
+      const cleanup = jasmine.createSpy('generator cleanup');
+      function* formula() {
+        try {
+          yield Promise.resolve(1);
+          return 2;
+        } finally {
+          cleanup();
+        }
+      }
+      // @ts-expect-error Only readable sources can be yielded by a derived formula.
+      const broken = derived(formula);
+      try {
+        expect(() => broken.value).toThrowError(/must return synchronously/);
+        expect(cleanup).toHaveBeenCalledTimes(1);
+      } finally {
+        broken.dispose();
+      }
+    });
+
     it('should compute and replay a derived current value on subscription', () => {
       const source = atom(4);
       const doubled = derived(() => source.value * 2);

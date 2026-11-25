@@ -587,6 +587,15 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
   };
 
   const subs = new Set<Subscriber>();
+  /**
+   * A write from inside a synchronous subscriber callback re-enters
+   * `broadcast()`. Queueing at the broadcast level keeps every subscriber on
+   * the same emission order; per-subscriber `busy`/`pending` alone lets the
+   * nested write reach later subscribers before the outer emission does.
+   */
+  type Broadcast = { delivery: { current: T; previous: T }; recipients: Subscriber[] };
+  const pendingBroadcasts: Broadcast[] = [];
+  let broadcasting = false;
 
   const finish = (sub: Subscriber): void => {
     if (!subs.has(sub)) return;
@@ -659,13 +668,34 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     },
     clear() { subs.clear(); },
     broadcast(current: T, previous: T) {
-      for (const sub of Array.from(subs.values())) {
-        if (sub.busy) {
-          if (conflate) sub.pending.length = 0;
-          sub.pending.push({ current, previous });
-        } else {
-          invoke(sub, { current, previous });
+      // A subscriber added after this write gets the latest value via replay.
+      const emission = { delivery: { current, previous }, recipients: [...subs] };
+      if (broadcasting) {
+        // A synchronous subscriber wrote during delivery. Replaying the
+        // nested emission after the current one finishes preserves FIFO for
+        // every subscriber, including ones not yet visited by the outer loop.
+        if (conflate) pendingBroadcasts.length = 0;
+        pendingBroadcasts.push(emission);
+        return;
+      }
+
+      broadcasting = true;
+      try {
+        let next: Broadcast | undefined = emission;
+        while (next !== undefined) {
+          for (const sub of next.recipients) {
+            if (!subs.has(sub)) continue;
+            if (sub.busy) {
+              if (conflate) sub.pending.length = 0;
+              sub.pending.push(next.delivery);
+            } else {
+              invoke(sub, next.delivery);
+            }
+          }
+          next = pendingBroadcasts.shift();
         }
+      } finally {
+        broadcasting = false;
       }
     }
   };
@@ -941,7 +971,7 @@ export interface FromIteratorOptions<T> extends AtomOptions {
  * Values yielded by the iterable become atom emissions.
  */
 function fromIteratorInternal<T>(
-  source: AsyncIterable<T>,
+  acquire: (reportError: (error: unknown) => void) => AsyncIterator<T>,
   options: FromIteratorOptions<T> | undefined,
   conflate: boolean,
 ): Readable<T> {
@@ -1042,7 +1072,9 @@ function fromIteratorInternal<T>(
       const acquisition = Promise.withResolvers<void>();
       acquiringIterator = acquisition.promise;
       try {
-        iterator = source[Symbol.asyncIterator]();
+        iterator = acquire(error => {
+          if (lifecycle.canEmit(session)) instance.fail(error, { terminate: false });
+        });
       } finally {
         acquiringIterator = undefined;
         acquisition.resolve();
@@ -1198,7 +1230,7 @@ function fromIteratorInternal<T>(
   Object.assign(instance, {
     fail(err: any, errorOptions?: { terminate?: boolean }) {
       if (disposed) return;
-      const enteredError = !isErrorState;
+      const previousError = errorValue;
       errorValue = normalizeError(err);
       isErrorState = true;
       for (const h of errorHandlers) try { h(errorValue); } catch {}
@@ -1206,7 +1238,7 @@ function fromIteratorInternal<T>(
 
       if (errorOptions?.terminate ?? false) {
         void lifecycle.dispose("error");
-      } else if (enteredError && isErrorState && !disposed) {
+      } else if (errorValue !== previousError && isErrorState && !disposed) {
         notifyChangeHandlers(instance);
         getScheduler().flush();
       }
@@ -1224,7 +1256,7 @@ export function fromIterator<T>(
   source: AsyncIterable<T>,
   options?: FromIteratorOptions<T>,
 ): Readable<T> {
-  return fromIteratorInternal(source, options, false);
+  return fromIteratorInternal(() => source[Symbol.asyncIterator](), options, false);
 }
 
 function watchDependencies(
@@ -1311,122 +1343,147 @@ export function flow<T>(
     } catch {}
   }
 
-  const iterable: AsyncIterable<T> = {
-    [Symbol.asyncIterator]() {
-      let controller: AbortController | undefined;
-      const latest = createLatestAsyncCoordinator<T>();
-      let stopped = false;
-      const cleanupErrors: unknown[] = [];
+  const acquire = (reportError: (error: unknown) => void): AsyncIterator<T> => {
+    let controller: AbortController | undefined;
+    const latest = createLatestAsyncCoordinator<T>();
+    let stopped = false;
+    const cleanupErrors: unknown[] = [];
 
-      const makeSource = (): AsyncIterator<T> => {
-        const localController = new AbortController();
-        controller = localController;
-        const signal = localController.signal;
+    const makeSource = (): AsyncIterator<T> => {
+      const localController = new AbortController();
+      controller = localController;
+      const signal = localController.signal;
 
-        let cleanupDeps: (() => void) | undefined;
+      let cleanupDeps: (() => void) | undefined;
 
-        async function* run() {
-          const context = pushFormulaContext();
-          let produced: AsyncIterable<T> | Iterable<T>;
+      async function* run() {
+        const context = pushFormulaContext();
+        let produced: AsyncIterable<T> | Iterable<T>;
+        let setupFailure: { error: unknown } | undefined;
 
-          try {
-            produced = typeof source === "function"
-              ? source(signal)
-              : source;
+        try {
+          produced = typeof source === "function"
+            ? source(signal)
+            : source;
 
-            // A direct Atom source may already have seeded this Flow's current
-            // value. In that case its subscription replay is state, not a new
-            // sequence emission, so suppress only that synchronous replay. If
-            // the source changed before the Flow actually starts, keep the
-            // replay so the Flow catches up to the newer current value.
-            if (hasInitialValue && isAtom(source) && produced === source) {
-              try {
-                const sourceCurrent = source.safeValue;
-                if (hasAtomEmitted(source) && Object.is(sourceCurrent, initialValue)) {
-                  produced = iterate(source, { replayCurrent: false });
-                }
-              } catch {}
-            }
-          } finally {
-            popFormulaContext();
-          }
-
-          cleanupDeps = watchDependencies(context.dependencies, () => {
-            if (stopped) return;
-
-            controller?.abort();
-            latest.addLatestSource(makeSource());
-          });
-
-          signal.addEventListener("abort", () => cleanupDeps?.(), { once: true });
-
-          const iterator = getIterator(produced);
-          let completed = false;
-
-          try {
-            while (!signal.aborted) {
-              const result = await raceNext(iterator, signal);
-              if (signal.aborted) break;
-              if (result.done) {
-                completed = true;
-                break;
+          // A direct Atom source may already have seeded this Flow's current
+          // value. In that case its subscription replay is state, not a new
+          // sequence emission, so suppress only that synchronous replay. If
+          // the source changed before the Flow actually starts, keep the
+          // replay so the Flow catches up to the newer current value.
+          if (hasInitialValue && isAtom(source) && produced === source) {
+            try {
+              const sourceCurrent = source.safeValue;
+              if (hasAtomEmitted(source) && Object.is(sourceCurrent, initialValue)) {
+                produced = iterate(source, { replayCurrent: false });
               }
-              yield result.value;
-            }
-          } finally {
-            cleanupDeps?.();
-            try { await iterator.return?.(); }
-            catch (error) {
-              if (stopped) cleanupErrors.push(error);
-              else if (completed && !signal.aborted) throw error;
-            }
+            } catch {}
           }
+        } catch (error) {
+          // An uninitialized dependency read is a pending state, not a
+          // failure. Other synchronous setup failures still surface, but
+          // only after their dependencies are observed so a recovery can
+          // restart the producer.
+          setupFailure = { error };
+        } finally {
+          popFormulaContext();
         }
 
-        return run()[Symbol.asyncIterator]();
-      };
+        if (signal.aborted) return;
+        const error = setupFailure?.error;
+        if (setupFailure && error !== UNAVAILABLE_DEPENDENCY &&
+            (!context.dependencies.size || options?.terminateOnError)) throw error;
 
-      latest.addLatestSource(makeSource());
+        cleanupDeps = watchDependencies(context.dependencies, () => {
+          if (stopped) return;
 
-      const iterator: AsyncIterator<T> = {
-        async next() {
-          while (!stopped) {
-            const event = await latest.next();
-            if (event.done) return DONE;
-
-            const item = event.value;
-
-            if (item.type === "value") {
-              return NEXT(item.value);
-            }
-
-            if (item.type === "error") {
-              throw item.error;
-            }
-
-            if (item.type === "complete") {
-              return DONE;
-            }
-          }
-
-          return DONE;
-        },
-
-        async return() {
-          stopped = true;
           controller?.abort();
-          await latest.return();
-          throwCleanupErrors(cleanupErrors);
-          return DONE;
-        }
-      };
+          latest.addLatestSource(makeSource());
+        });
 
-      return iterator;
-    }
+        signal.addEventListener("abort", () => cleanupDeps?.(), { once: true });
+
+        if (setupFailure) {
+          if (error !== UNAVAILABLE_DEPENDENCY) reportError(error);
+          // Suspend this source until a tracked dependency changes (which
+          // aborts and replaces it) or the consumer stops.
+          await new Promise<void>(resolve => {
+            if (signal.aborted) {
+              resolve();
+              return;
+            }
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return;
+        }
+
+        let iterator: AsyncIterator<T> | Iterator<T> | undefined;
+        let completed = false;
+
+        try {
+          iterator = getIterator(produced!);
+          while (!signal.aborted) {
+            const result = await raceNext(iterator, signal);
+            if (signal.aborted) break;
+            if (result.done) {
+              completed = true;
+              break;
+            }
+            yield result.value;
+          }
+        } finally {
+          cleanupDeps?.();
+          try { await iterator?.return?.(); }
+          catch (error) {
+            if (stopped) cleanupErrors.push(error);
+            else if (completed && !signal.aborted) throw error;
+          }
+        }
+      }
+
+      return run()[Symbol.asyncIterator]();
+    };
+
+    latest.addLatestSource(makeSource());
+
+    const iterator: AsyncIterator<T> = {
+      async next() {
+        while (!stopped) {
+          const event = await latest.next();
+          if (event.done) return DONE;
+
+          const item = event.value;
+
+          if (item.type === "value") {
+            return NEXT(item.value);
+          }
+
+          if (item.type === "error") {
+            throw item.error;
+          }
+
+          if (item.type === "complete") {
+            return DONE;
+          }
+        }
+
+        return DONE;
+      },
+
+      async return() {
+        stopped = true;
+        controller?.abort();
+        await latest.return();
+        throwCleanupErrors(cleanupErrors);
+        return DONE;
+      }
+    };
+
+    return iterator;
   };
 
   return fromIteratorInternal(
-    iterable,
+    acquire,
     hasInitialValue ? { ...atomOptions, initialValue } : atomOptions,
     mode === "analog",
   );
@@ -1615,7 +1672,7 @@ export function atom<T = any>(
     set(value: T) { this.next(value); },
     fail(err: any, errorOptions?: { terminate?: boolean }) {
       if (disposed) return;
-      const enteredError = !isErrorState;
+      const previousError = errorValue;
       errorValue = normalizeError(err);
       isErrorState = true;
 
@@ -1639,7 +1696,7 @@ export function atom<T = any>(
         cleanupRuntime();
       } else {
         if (propagateErrors) instance[MARK_DIRTY]();
-        if (enteredError && isErrorState && !disposed) {
+        if (errorValue !== previousError && isErrorState && !disposed) {
           notifyChangeHandlers(instance);
           getScheduler().flush();
         }
@@ -1710,7 +1767,9 @@ function runGenerator(gen: Generator<unknown, unknown, unknown>, self: DerivedSc
     const yielded = result.value;
 
     if (isPromiseLike(yielded)) {
-      return Promise.resolve(yielded).then(step);
+      void Promise.resolve(yielded).catch(() => {});
+      gen.return(undefined);
+      throw new Error("derived() formulas must return synchronously. Use flow() for async work.");
     }
 
     if (isAtom(yielded)) {
@@ -1763,7 +1822,7 @@ function createFunctionComputable(fn: AnyFn): ComputableInstance {
  * derived() - Computed Node
  * ───────────────────────────────────────────────────────────────────────────*/
 
-export type SyncOnly<T> = T extends PromiseLike<any> ? never : Awaited<T>;
+export type SyncOnly<T> = T extends PromiseLike<unknown> | Generator ? never : Awaited<T>;
 
 /**
  * Creates a readonly atom computed from other atoms.
@@ -1778,9 +1837,9 @@ export function derived<T>(fn: (self: DerivedScope) => SyncOnly<T>, options?: At
 /**
  * Creates a readonly atom from a generator-based computation.
  *
- * The generator may yield atoms or promises before returning the computed value.
+ * The generator may yield atoms before returning the computed value synchronously.
  */
-export function derived<T>(fn: (self: DerivedScope) => Generator<Readable<any> | Promise<any>, T, any>, options?: AtomOptions): Readable<T>;
+export function derived<T>(fn: (self: DerivedScope) => Generator<Readable<any>, SyncOnly<T>, any>, options?: AtomOptions): Readable<T>;
 export function derived<T>(...args: any[]): Readable<T> {
   let computableFactory: () => ComputableInstance;
   let options: AtomOptions | undefined;
@@ -1969,13 +2028,13 @@ export function derived<T>(...args: any[]): Readable<T> {
   };
 
   const reportError = (reason: unknown) => {
-    const enteredError = !isErrorState;
+    const previousError = errorValue;
     const error = normalizeError(reason);
     errorValue = error;
     isErrorState = true;
     setDirty(false);
     notifyPending = false;
-    if (enteredError && !terminateOnError) notifyChangeHandlers(instance);
+    if (error !== previousError && !terminateOnError) notifyChangeHandlers(instance);
     // Deliver failures through the error channel without rebroadcasting the last value.
     for (const handler of errorHandlers) try { handler(error); } catch {}
     if (terminateOnError) instance.dispose();

@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import {
   createStreamixProgram,
+  renameVirtualFile,
   createTokenSourceMap,
   findStreamixProgramConfig,
   injectIntrospectionActivation,
@@ -54,16 +55,16 @@ export async function generateVueProject(workspaceRoot: string, sourceRoot: stri
       }
     }
     try {
-      await rename(output, backup);
+      await renameVirtualFile(rename, output, backup);
       backedUp = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
-    await rename(staging, output);
+    await renameVirtualFile(rename, staging, output);
     installed = true;
     return output;
   } catch (error) {
-    if (backedUp && !installed) await rename(backup, output);
+    if (backedUp && !installed) await renameVirtualFile(rename, backup, output);
     throw error;
   } finally {
     await rm(staging, { force: true, recursive: true });
@@ -93,7 +94,7 @@ async function sweepAbandonedTransactions(output: string): Promise<void> {
     try {
       await access(output);
     } catch {
-      await rename(backups[0], output);
+      await renameVirtualFile(rename, backups[0], output);
       restored = true;
     }
   }
@@ -348,7 +349,7 @@ async function writeIfChanged(
   const temporary = `${path}.sx-tmp-${randomUUID()}`;
   try {
     await writeFile(temporary, contents);
-    await rename(temporary, path);
+    await renameVirtualFile(rename, temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }

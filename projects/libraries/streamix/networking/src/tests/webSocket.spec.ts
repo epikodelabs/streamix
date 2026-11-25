@@ -98,6 +98,19 @@ idescribe('webSocket', () => {
     ]);
   });
 
+  it('rejects a pending read when an asynchronous factory returns no socket', async () => {
+    const stream = webSocket('ws://test', {
+      factory: () => Promise.resolve(undefined as unknown as WebSocket),
+      codec: textWebSocketCodec,
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    try {
+      await expectAsync(iterator.next()).toBeRejectedWithError(/factory .*socket/i);
+    } finally {
+      await iterator.return?.();
+    }
+  });
+
   it('flushes queued messages before later sends when an async factory returns an open socket', async () => {
     const connection = Promise.withResolvers<WebSocket>();
     const socket = new MockWebSocket('ws://test');

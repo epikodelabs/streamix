@@ -1,4 +1,4 @@
-import { atom, from, iterate, pipe, throttle, type Writable } from '@epikodelabs/streamix';
+import { atom, audit, buffer, debounce, delayWhile, DONE, from, iterate, pipe, sample, throttle, type Writable } from '@epikodelabs/streamix';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -269,4 +269,26 @@ describe('throttle', () => {
     // Release the parked pull so the loop unwinds.
     resolveSecond?.({ done: true as const, value: undefined });
   });
+});
+
+describe('push operator cancellation', () => {
+  const predicate = jasmine.createSpy('predicate').and.returnValue(false);
+  const operators = [audit<number>(10), buffer<number>(10), debounce<number>(10),
+    delayWhile<number>(predicate), sample<number>(10)];
+
+  for (const operator of operators) {
+    it(`ignores an upstream value that arrives after cancelling ${operator.name}`, async () => {
+      const request = Promise.withResolvers<IteratorResult<number>>();
+      const pull = jasmine.createSpy('pull').and.returnValue(request.promise);
+      const output = operator.apply({ next: pull, return: async () => DONE });
+      const pending = output.next();
+
+      await output.return!();
+      request.resolve({ done: false, value: 1 });
+
+      expect(await pending).toEqual(DONE);
+      expect(pull).toHaveBeenCalledTimes(1);
+      expect(predicate).not.toHaveBeenCalled();
+    });
+  }
 });

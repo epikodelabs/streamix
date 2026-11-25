@@ -94,13 +94,28 @@ idescribe('onMediaQuery', () => {
     spyOn(console, 'warn');
 
     const stream: Readable<boolean> = on('mediaQuery', '(min-width: 600px)');
-    expect(console.warn).toHaveBeenCalledWith('matchMedia is not supported in this environment');
+    expect(console.warn).not.toHaveBeenCalled();
 
     const callback = jasmine.createSpy('callback');
     stream.subscribe(callback);
 
+    expect(console.warn).toHaveBeenCalledWith('matchMedia is not supported in this environment');
     expect(callback).not.toHaveBeenCalled();
   });
+
+  it('looks up matchMedia when a subscriber connects', async () => {
+    const matchMedia = window.matchMedia;
+    (window as any).matchMedia = undefined;
+    const stream = on('mediaQuery', '(min-width: 600px)');
+    window.matchMedia = matchMedia;
+
+    const values: boolean[] = [];
+    const unsubscribe = stream.subscribe(value => values.push(value));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(values).toEqual([false]);
+    unsubscribe();
+  });
+
   it('supports async iteration', async () => {
     const query = '(min-width: 1234px)';
 

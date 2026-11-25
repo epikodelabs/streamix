@@ -328,7 +328,7 @@ function emitStructuralBlocks(
         lines.push(`    },`);
       }
 
-      lines.push(`  ]);`);
+      lines.push(`  ], table.scheduler);`);
     } else {
       const compiled = block.compiled;
       const roots = compiled.rootNodes;
@@ -378,8 +378,10 @@ function emitStructuralBlocks(
           ...compiledBodyInstanceLines(block.empty, 6, emptyRoots, '{}'),
         );
         lines.push(`    },`);
+      } else {
+        lines.push(`    undefined,`);
       }
-
+      lines.push(`    table.scheduler,`);
       lines.push(`  );`);
     }
 
@@ -463,7 +465,7 @@ function blockBindingLines(
   const pad = ' '.repeat(spaces);
 
   return [
-    `${pad}const blockTable = createBindingTable(${compiled.bindings.length});`,
+    `${pad}const blockTable = createBindingTable(${compiled.bindings.length}, table.scheduler);`,
     ...compiled.bindings.map((binding, slot) => {
       if (binding.kind === 'event') {
         return (
@@ -554,7 +556,7 @@ function emitNestedBlock(
       lines.push(`${pad}  },`);
     }
 
-    lines.push(`${pad}]);`);
+    lines.push(`${pad}], table.scheduler);`);
     return lines;
   }
 
@@ -620,8 +622,10 @@ function emitNestedBlock(
       ...compiledBodyInstanceLines(nested.empty, innerPad, emptyRoots, context ?? '{}'),
     );
     lines.push(`${pad}  },`);
+  } else {
+    lines.push(`${pad}  undefined,`);
   }
-
+  lines.push(`${pad}  table.scheduler,`);
   lines.push(`${pad});`);
   return lines;
 }
