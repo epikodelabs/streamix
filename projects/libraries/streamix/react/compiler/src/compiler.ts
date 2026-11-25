@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -1540,7 +1540,7 @@ export function transformReactJsx(
       };
 
       /**
-       * Arithmetic reads in React hook callbacks use the live atom value at
+       * Arithmetic and console logging in React hook callbacks read the live atom value at
        * invocation. Ambiguous bare reads still require an explicit value or
        * source reference. React owns when the callback runs.
        */
@@ -1583,7 +1583,7 @@ export function transformReactJsx(
             `Atom "${atomName}" has an ambiguous use inside a ${hook} callback. Read ${atomName}.value, use read(${atomName}), capture useAtomValue(${atomName}) at component scope, or pass the source with atomRef(${atomName}).`));
         };
         const read = (expression: ts.Expression, atomName: string): void => {
-          if (isArithmeticOperand(expression)) sourceValueReads.add(expression);
+          if (isArithmeticOperand(expression) || isConsoleLogArgument(expression, lexical)) sourceValueReads.add(expression);
           else report(expression, atomName);
         };
         const inspect = (child: ts.Node): void => {
@@ -2311,7 +2311,7 @@ export function transformReactJsx(
           const shared = !localFormulas.has(callback);
           let explicitRead: ts.Identifier | undefined;
           const collectRead = (read: ts.Identifier): void => {
-            if (shared && !isArithmeticOperand(read)) explicitRead ??= read;
+            if (shared && !isArithmeticOperand(read) && !isConsoleLogArgument(read, lexical)) explicitRead ??= read;
             else sourceValueReads.add(read);
           };
           const collectReads = (child: ts.Node): void => {

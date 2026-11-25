@@ -61,22 +61,106 @@ const binaryArithmeticOperators = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.BarToken, ts.SyntaxKind.CaretToken,
 ]);
 
+function isTransparentExpression(node: ts.Node): node is ts.ParenthesizedExpression | ts.AsExpression |
+  ts.TypeAssertion | ts.NonNullExpression | ts.SatisfiesExpression {
+  return ts.isParenthesizedExpression(node) || ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node);
+}
+
+function unwrapExpression(expression: ts.Expression): ts.Expression {
+  while (isTransparentExpression(expression)) expression = expression.expression;
+  return expression;
+}
+
+function outerExpression(expression: ts.Expression): ts.Expression {
+  while (isTransparentExpression(expression.parent) && expression.parent.expression === expression) {
+    expression = expression.parent;
+  }
+  return expression;
+}
+
 /** @internal True when an expression is used directly as an arithmetic operand. */
 export function isArithmeticOperand(expression: ts.Expression): boolean {
-  let operand = expression;
-  let parent = operand.parent;
-  while ((ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) ||
-          ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent) ||
-          ts.isSatisfiesExpression(parent)) && parent.expression === operand) {
-    operand = parent;
-    parent = operand.parent;
-  }
+  const operand = outerExpression(expression);
+  const parent = operand.parent;
   if (ts.isBinaryExpression(parent) && (parent.left === operand || parent.right === operand)) {
     return binaryArithmeticOperators.has(parent.operatorToken.kind);
   }
   return ts.isPrefixUnaryExpression(parent) && parent.operand === operand &&
     (parent.operator === ts.SyntaxKind.PlusToken || parent.operator === ts.SyntaxKind.MinusToken ||
      parent.operator === ts.SyntaxKind.TildeToken);
+}
+
+function isConsoleLog(call: ts.CallExpression, checker: ts.TypeChecker): boolean {
+  const callee = unwrapExpression(call.expression);
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'log') return false;
+  const console = unwrapExpression(callee.expression);
+  return ts.isIdentifier(console) && console.text === 'console' &&
+    !checker.getSymbolAtLocation(console)?.declarations?.some(declaration => !declaration.getSourceFile().isDeclarationFile);
+}
+
+/** @internal True for a direct value logged through the global console. */
+export function isConsoleLogArgument(expression: ts.Expression, checker: ts.TypeChecker): boolean {
+  const argument = outerExpression(expression);
+  const call = argument.parent;
+  return ts.isCallExpression(call) && call.arguments.some(value => value === argument) && isConsoleLog(call, checker);
+}
+
+/** @internal Collect console arguments in callbacks passed to named framework APIs. */
+export function findCallbackLogArguments(
+  file: ts.SourceFile,
+  moduleName: string,
+  apis: readonly string[],
+  checker = getLexicalChecker(file),
+): ReadonlySet<ts.Expression> {
+  const imports = new Set<ts.Symbol>();
+  const namespaces = new Set<ts.Symbol>();
+  for (const statement of file.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
+        statement.moduleSpecifier.text !== moduleName || statement.importClause?.isTypeOnly) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const importName of bindings.elements) {
+        const symbol = checker.getSymbolAtLocation(importName.name);
+        if (symbol && !importName.isTypeOnly && apis.includes((importName.propertyName ?? importName.name).text)) {
+          imports.add(symbol);
+        }
+      }
+    } else if (bindings && ts.isNamespaceImport(bindings)) {
+      const symbol = checker.getSymbolAtLocation(bindings.name);
+      if (symbol) namespaces.add(symbol);
+    }
+  }
+  const argumentsToLower = new Set<ts.Expression>();
+  if (!imports.size && !namespaces.size) return argumentsToLower;
+
+  const isFrameworkApi = (expression: ts.Expression): boolean => {
+    const callee = unwrapExpression(expression);
+    if (ts.isIdentifier(callee)) return imports.has(checker.getSymbolAtLocation(callee)!);
+    return ts.isPropertyAccessExpression(callee) && apis.includes(callee.name.text) &&
+      ts.isIdentifier(callee.expression) && namespaces.has(checker.getSymbolAtLocation(callee.expression)!);
+  };
+  const collectLogs = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && isConsoleLog(node, checker)) {
+      for (const argument of node.arguments) argumentsToLower.add(unwrapExpression(argument));
+    }
+    ts.forEachChild(node, collectLogs);
+  };
+  const visited = new Set<ts.Node>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.arguments[0] && isFrameworkApi(node.expression)) {
+      const argument = unwrapExpression(node.arguments[0]);
+      const callback = ts.isIdentifier(argument) ? resolveNamedFormula(argument, unwrapExpression, checker) : argument;
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) || ts.isFunctionDeclaration(callback)) &&
+          callback.body && !visited.has(callback)) {
+        visited.add(callback);
+        collectLogs(callback.body);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return argumentsToLower;
 }
 
 function resolveFormulaSymbol(
