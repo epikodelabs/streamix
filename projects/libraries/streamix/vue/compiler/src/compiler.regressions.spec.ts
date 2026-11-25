@@ -33,6 +33,99 @@ function mountCompiled(result: ReturnType<typeof compile>, source?: ReturnType<t
   return { app, host };
 }
 
+describe('Vue atomRef transport', () => {
+  it('passes the raw atom through atomRef instead of the generated Vue bridge', () => {
+    const result = compile(`
+      import { atom } from '@epikodelabs/streamix';
+      const count = atom(0);
+      function send(value: unknown) {}
+    `, `<button @click="send(atomRef(count))">{{ count }}</button>`);
+    expectNoError(result);
+    expect(result.code).toContain('send(atomRef(count))');
+    expect(result.code).not.toContain('atomRef(__sx_count)');
+  });
+
+  it('keeps scope members as source accessors inside atomRef', () => {
+    const result = compile(`
+      import { scope } from '@epikodelabs/streamix';
+      const model = scope({ count: 0 });
+      function send(value: unknown) {}
+    `, `<button @click="send(atomRef(model.count))">go</button>`);
+    expectNoError(result);
+    expect(result.code).toContain("send(atomRef(model.get('count')))");
+    // The atom is transported directly, so no value bridge is allocated.
+    expect(result.code).not.toContain('useScopeMember');
+  });
+
+  it('keeps atoms passed to source-expecting methods', () => {
+    const result = compile(`
+      import { atom, derived, pipe, share } from '@epikodelabs/streamix';
+      const count = atom(0);
+      const derivedPipe = derived(() => pipe(count, share()));
+      function send(value: unknown) {}
+    `, `<button @click="send(pipe(count, share()))">{{ send(count) }}</button>`);
+    expectNoError(result);
+    // Source positions keep the raw atom; the Vue bridge is never passed.
+    expect(result.code).toContain('pipe(count, share())');
+    expect(result.code).not.toContain('pipe(__sx_count');
+    // Value positions still use the bridge.
+    expect(result.code).toContain('send(__sx_count)');
+  });
+
+  it('passes the backing atom for scope members in source positions', () => {
+    const result = compile(`
+      import { pipe, scope, share } from '@epikodelabs/streamix';
+      const model = scope({ count: 0 });
+      function send(value: unknown) {}
+    `, `<button @click="send(pipe(model.count, share()))">go</button>`);
+    expectNoError(result);
+    expect(result.code).toContain("pipe(model.get('count'), share())");
+    // The atom is transported directly, so no value bridge is allocated.
+    expect(result.code).not.toContain('useScopeMember');
+  });
+
+  idescribe('delivers chained scope writes at runtime', () => {
+    it('publishes every target once and returns the assigned value', async () => {
+      const result = compile(`
+        import { atom, scope } from '@epikodelabs/streamix';
+        const state = scope({ count: 0, value: 0 });
+        const evaluations = atom(0);
+        const received = atom(0);
+        function next() { evaluations.set(evaluations.value + 1); return 1; }
+        function run(value: number) { received.set(value); }
+      `, `<button @click="run(state.count = state.value = next())">{{ state.count }}:{{ state.value }}:{{ evaluations }}:{{ received }}</button>`);
+      const { app, host } = mountCompiled(result);
+      try {
+        host.querySelector('button')!.click();
+        await Vue.nextTick();
+        expect(host.querySelector('button')!.textContent).toBe('1:1:1:1');
+      } finally {
+        app.unmount();
+      }
+    });
+  });
+
+  idescribe('delivers the atom itself at runtime', () => {
+    it('passes the Streamix source, not the Vue bridge', async () => {
+      const result = compile(`
+        import { atom } from '@epikodelabs/streamix';
+        import { atomRef } from '@epikodelabs/streamix/vue';
+        const count = atom(0);
+        const received = atom('');
+        function send(value: unknown) { received.set(value === count ? 'atom' : 'bridge'); }
+      `, `<button @click="send(atomRef(count))">{{ received }}</button>`);
+      const { app, host } = mountCompiled(result);
+      try {
+        host.querySelector('button')!.click();
+        await Vue.nextTick();
+        expect(host.querySelector('button')!.textContent).toBe('atom');
+      } finally {
+        app.unmount();
+      }
+    });
+  });
+});
+
 idescribe('Vue compiled object value fields', () => {
   it('publishes root and nested atom field assignments from events', async () => {
     const initial = { name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } };
@@ -526,12 +619,71 @@ describe('Vue compiler correctness regressions', () => {
     expect(result.diagnostics.some(item => item.message.includes('cannot mutate a member'))).toBeTrue();
   });
 
-  it('rejects nested scope assignments rather than generating invalid setters', () => {
+  it('lowers chained scope assignments and preserves the assigned value', () => {
     const result = compile(`
       import { scope } from '@epikodelabs/streamix';
       const state = scope({ count: 0, value: 0 });
     `, '<button @click="state.count = state.value = 1" />');
-    expect(result.diagnostics.some(item => item.message.includes('Nested scope assignments'))).toBeTrue();
+    expectNoError(result);
+    expect(result.code).toContain(
+      "__streamixWriteValue(state.get('count'), __streamixWriteValue(state.get('value'), 1))",
+    );
+    expect(result.code).toMatch(/import \{[^}]*__streamixWriteValue[^}]*\} from "@epikodelabs\/streamix\/vue"/);
+  });
+
+  it('preserves the value of a chained scope write in an expression position', () => {
+    const result = compile(`
+      import { scope } from '@epikodelabs/streamix';
+      const state = scope({ count: 0, value: 0 });
+      function run(value: number) {}
+    `, '<button @click="run(state.count = state.value = 1)" />');
+    expectNoError(result);
+    expect(result.code).toContain(
+      "run(__streamixWriteValue(state.get('count'), __streamixWriteValue(state.get('value'), 1)))",
+    );
+  });
+
+  it('returns the assigned value from a scope write used in an expression', () => {
+    const result = compile(`
+      import { scope } from '@epikodelabs/streamix';
+      const state = scope({ value: 0 });
+      function next() { return 1; }
+      function run(value: number) {}
+    `, '<button @click="run(state.value = next())" />');
+    expectNoError(result);
+    expect(result.code).toContain(
+      "run(__streamixWriteValue(state.get('value'), next()))",
+    );
+  });
+
+  it('preserves the value when a scope write feeds a plain assignment', () => {
+    const result = compile(`
+      import { scope } from '@epikodelabs/streamix';
+      const state = scope({ value: 0 });
+      let local = 0;
+    `, '<button @click="local = state.value = 1" />');
+    expectNoError(result);
+    expect(result.code).toContain(
+      "local = __streamixWriteValue(state.get('value'), 1)",
+    );
+  });
+
+  it('lowers mixed atom-field and scope chains in either order', () => {
+    const scripts = `
+      import { atom, scope } from '@epikodelabs/streamix';
+      const form = atom({ name: '' });
+      const state = scope({ value: 0 });
+    `;
+    const fieldFirst = compile(scripts, '<button @click="form.name = state.value = 1" />');
+    expectNoError(fieldFirst);
+    expect(fieldFirst.code).toContain('__streamixWriteAtomField');
+    expect(fieldFirst.code).toContain("__streamixWriteValue(state.get('value'), 1)");
+
+    const scopeFirst = compile(scripts, '<button @click="state.value = form.name = 1" />');
+    expectNoError(scopeFirst);
+    expect(scopeFirst.code).toContain(
+      "__streamixWriteValue(state.get('value'), __streamixWriteAtomField(form, [&quot;name&quot;], 1))",
+    );
   });
 
   it('rejects generated bridge name collisions', () => {
