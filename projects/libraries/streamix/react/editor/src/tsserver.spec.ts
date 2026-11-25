@@ -19,7 +19,10 @@ describe("Streamix React tsserver plugin", () => {
       // atom types until `.value` checks out as `any`.
       target: ts.ScriptTarget.ES2022,
       baseUrl: process.cwd(),
-      paths: { "@epikodelabs/streamix": ["projects/libraries/streamix/src/lib/index.ts"] },
+      paths: {
+        "@epikodelabs/streamix": ["projects/libraries/streamix/src/lib/index.ts"],
+        "@epikodelabs/streamix/react": ["projects/libraries/streamix/react/src/lib/index.ts"],
+      },
       skipLibCheck: true,
       strict: true,
     };
@@ -49,6 +52,32 @@ describe("Streamix React tsserver plugin", () => {
 
   const messageOf = (diagnostic: ts.Diagnostic): string =>
     ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
+
+  it("keeps atoms passed to source-expecting methods", () => {
+    const diagnostics = diagnose(`
+      import { atom, pipe } from "@epikodelabs/streamix";
+      import { atomRef } from "@epikodelabs/streamix/react";
+      declare function send(value: unknown): void;
+      export function App() {
+        const count = atom(2);
+        return <button onClick={() => { pipe(count); send(atomRef(count)); }}>run</button>;
+      }
+    `);
+    expect(diagnostics.map(messageOf)).toEqual([]);
+  });
+
+  it("keeps atomRef arguments typed as sources", () => {
+    const diagnostics = diagnose(`
+      import { atom } from "@epikodelabs/streamix";
+      declare function atomRef<T extends ReturnType<typeof atom<number>>>(source: T): T;
+      function Editor(props: { source: unknown }) { return null; }
+      export function App() {
+        const count = atom(2);
+        return <Editor source={atomRef(count)} />;
+      }
+    `);
+    expect(diagnostics.map(messageOf)).toEqual([]);
+  });
 
   it("lowers wrapped formulas while preserving explicit tracker arguments", () => {
     const diagnostics = diagnose(`
