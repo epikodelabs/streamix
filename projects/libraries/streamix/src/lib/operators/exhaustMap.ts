@@ -45,10 +45,11 @@ export const exhaustMap = <T = any, R = any>(
     // running: exhaustMap ignores them by definition. Returns without a value;
     // the only observable effects are the drain and the done flag.
     const discardBufferedOuterValues = (): void => {
-      const pollSync = asStreamixSource(source).pollSync;
+      const sourceMeta = asStreamixSource(source);
+      const pollSync = sourceMeta.pollSync;
       if (!pollSync) return;
 
-      while (true) {
+      while (sourceMeta.hasBufferedEvents?.() !== false) {
         const poll = pollSync.call(source);
         if (poll.status === 'unavailable') return;
         if (poll.result.done) {

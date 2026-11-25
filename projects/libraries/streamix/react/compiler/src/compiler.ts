@@ -1,17 +1,6 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
-/**
- * Members that belong to the source object itself. Appending `.value` before
- * one of them would read the wrong API (`source.value.set(...)`) or unwrap
- * twice (`source.value.safeValue`).
- */
-const SOURCE_API_MEMBERS = new Set([
-  "value", "safeValue", "previous", "disposed", "dirty", "error",
-  "hasValue", "peek", "valueOr",
-  "subscriberCount", "subscribe", "onError", "dispose",
-  "next", "set", "fail", "recover", "clearError",
-]);
 const WRITE_ATOM_FIELD = "__streamixWriteAtomField";
 
 function explicitValueReceiver(node: ts.Node): ts.Expression | undefined {
@@ -32,9 +21,11 @@ function isSourceApiMemberAccess(
   isReactiveReceiver: (expression: ts.Expression) => boolean,
   hasValueMember?: (expression: ts.Expression, name: string) => boolean,
 ): boolean {
-  const isSourceMember = (receiver: ts.Expression, name: string): boolean =>
-    SOURCE_API_MEMBERS.has(name) && isReactiveReceiver(receiver) &&
-    (name === 'value' || !hasValueMember?.(receiver, name));
+  const isSourceMember = (receiver: ts.Expression, name: string): boolean => {
+    const source = unwrapCast(receiver);
+    return SOURCE_API_MEMBERS.has(name) && isReactiveReceiver(source) &&
+      (name === 'value' || !hasValueMember?.(source, name));
+  };
   if (ts.isPropertyAccessExpression(node)) {
     return isSourceMember(node.expression, node.name.text);
   }
@@ -722,6 +713,7 @@ export function transformReactJsx(
         return atomName;
       };
       const lower: ts.Visitor = child => {
+        if (ts.isTypeNode(child)) return child;
         // DerivedScope readers consume source references, regardless of their
         // parameter name; lowering their arguments would pass plain values.
         if (ts.isCallExpression(child)) {

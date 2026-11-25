@@ -14,7 +14,11 @@ function controlledSource<T>() {
     next: () => new Promise(resolve => { resolveNext = resolve; }),
     return: async () => ({ done: true, value: undefined }),
   };
-  return { source, emit: (value: T) => resolveNext({ done: false, value }) };
+  return {
+    source,
+    emit: (value: T) => resolveNext({ done: false, value }),
+    complete: () => resolveNext({ done: true, value: undefined }),
+  };
 }
 
 describe('handoff', () => {
@@ -29,6 +33,35 @@ describe('handoff', () => {
     upstream.emit(2);
     expect(await second).toEqual({ done: false, value: 2 });
     await output.return?.();
+  });
+
+  it('delivers the final buffered resource and surfaces a pending disposal error', async () => {
+    const upstream = controlledSource<number>();
+    const disposal = deferred<void>();
+    const disposing = deferred<void>();
+    const failure = new Error('previous disposal failed');
+    const output = handoff<number, number>({
+      prepare: value => value,
+      ready() {},
+      dispose(resource) {
+        if (resource !== 1) return;
+        disposing.resolve();
+        return disposal.promise;
+      },
+    }).apply(upstream.source);
+
+    const first = output.next();
+    upstream.emit(1);
+    expect(await first).toEqual({ done: false, value: 1 });
+    upstream.emit(2);
+    await disposing.promise;
+    upstream.complete();
+    await Promise.resolve();
+    expect(await output.next()).toEqual({ done: false, value: 2 });
+    const next = output.next();
+    disposal.reject(failure);
+    await expectAsync(next).toBeRejectedWith(failure);
+    await output.return!().catch(() => {});
   });
 
   it('emits each ready resource and disposes the previous one after its successor is ready', async () => {

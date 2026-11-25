@@ -235,12 +235,14 @@ export function webSocket<T>(
     if (isPromiseLike(created)) {
       init = Promise.resolve(created)
         .then((ws) => {
-          if (ws) attachSocket(ws);
+          if (!ws) throw new Error('WebSocket factory returned no socket');
+          attachSocket(ws);
         })
         .catch((error) => {
           fail(error);
         });
     } else {
+      if (!created) throw new Error('WebSocket factory returned no socket');
       attachSocket(created);
       init = Promise.resolve();
     }
