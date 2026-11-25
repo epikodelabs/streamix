@@ -1565,6 +1565,7 @@ export function atom<T = any>(
       internalRuntime.dispose(instance);
       setDirty(false);
       getScheduler().remove(node);
+      notifyProducerDisposal(instance);
       const cleanup = Array.from(instance[META].disposeHandlers, async handler => handler());
       instance[META].disposeHandlers.clear();
       for (const s of subscriptions) s();
@@ -1630,7 +1631,8 @@ export function atom<T = any>(
         disposed = true;
         internalRuntime.dispose(instance);
         getScheduler().remove(node);
-        
+        notifyProducerDisposal(instance);
+
         for (const h of instance[META].disposeHandlers) Promise.resolve(h()).catch(() => {});
         instance[META].disposeHandlers.clear();
         for (const s of subscriptions) s();
@@ -2102,6 +2104,7 @@ export function derived<T>(...args: any[]): Readable<T> {
       dependencies.clear();
       subs.clear();
       errorHandlers.clear();
+      notifyProducerDisposal(instance);
       const cleanup = Array.from(instance[META].disposeHandlers, async handler => handler());
       instance[META].disposeHandlers.clear();
       cleanupRuntime();
