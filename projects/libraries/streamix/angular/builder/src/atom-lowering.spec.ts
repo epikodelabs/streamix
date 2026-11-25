@@ -14,6 +14,74 @@ const compilers = {
   },
 };
 
+describe('atom logging in framework callbacks', () => {
+  const fixtures = [
+    ['React useEffect', 'React', 'react', 'useEffect', 'register(() => console.log((count), count.value, source()), []);'],
+    ['Angular afterNextRender', 'Angular', '@angular/core', 'afterNextRender', 'register(() => console.log((count), count.value, source()));'],
+    ['Angular effect', 'Angular', '@angular/core', 'effect', 'register(() => console.log((count), count.value, source()));'],
+    ['Vue onMounted', 'Vue', 'vue', 'onMounted', 'register(() => console.log((count), count.value, source()));'],
+    ['Vue watchEffect', 'Vue', 'vue', 'watchEffect', 'register(() => console.log((count), count.value, source()));'],
+  ] as const;
+
+  for (const [label, framework, moduleName, api, statement] of fixtures) {
+    it(`reads at invocation in ${label}`, () => {
+      const input = `
+        import { atom } from '@epikodelabs/streamix';
+        import { ${api} as register } from '${moduleName}';
+        const count = atom(2);
+        const source = () => count;
+        function shadowed(register) { register(() => console.log(count)); }
+        ${framework === 'React' ? `export function App() { ${statement} }` : statement}
+      `;
+      const output = compilers[framework](input);
+      expect(output).toContain('console.log(count)');
+      const js = ts.transpileModule(output, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+      }).outputText;
+      const callbacks: (() => void)[] = [];
+      const register = (callback: () => void, dependencies?: readonly unknown[]) => {
+        expect(dependencies).toEqual(framework === 'React' ? [] : undefined);
+        callbacks.push(callback);
+      };
+      const count = atom(2);
+      const log = jasmine.createSpy('console.log');
+      const imports = {
+        [moduleName]: { [api]: register },
+        '@epikodelabs/streamix': { atom: () => count },
+        '@epikodelabs/streamix/vue': { useWritable: () => undefined },
+      };
+      const exports: { App?: () => void } = {};
+      try {
+        new Function('require', 'console', 'exports', js)((name: keyof typeof imports) => imports[name], { log }, exports);
+        exports.App?.();
+        expect(callbacks.length).toBe(1);
+        count.set(7);
+        expect(log).not.toHaveBeenCalled();
+        callbacks[0]();
+        expect(log).toHaveBeenCalledOnceWith(7, 7, count);
+      } finally {
+        count.dispose();
+      }
+    });
+  }
+
+  it('reads atom fields through this in Angular callbacks', () => {
+    const output = rewriteDerivedAtomReads(`
+      import { atom } from '@epikodelabs/streamix';
+      import * as ng from '@angular/core';
+      class Counter {
+        readonly count = atom(0);
+        constructor() {
+          ng.afterNextRender(() => console.log(this.count));
+          ng.afterNextRender(console => console.log(this.count));
+        }
+      }
+    `);
+    expect(output).toContain('ng.afterNextRender(() => console.log(this.count.value));');
+    expect(output).toContain('ng.afterNextRender(console => console.log(this.count));');
+  });
+});
+
 // Execute the actual lowered declarations without framework bridge setup.
 // This checks dependency tracking and updates, beyond printed output alone.
 function execute(code: string): any {

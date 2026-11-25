@@ -116,6 +116,10 @@ A field assignment such as `(click)="form.contact.name = 'Ada'"` publishes a
 new value of the writable `form` atom. The compiler copies the plain objects
 along the path, keeps untouched fields, and returns the assigned value.
 
+`afterNextRender(() => console.log(this.count))` logs the atom's current value
+when Angular runs the callback. The same snapshot read works in `effect()`
+callbacks, whose scheduling still follows Angular signal dependencies.
+
 ## 4. Group fields with a scope
 
 Use a scope for related writable fields. Template reads see field values and

@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -232,9 +232,9 @@ export function transformVueSfc(
 
   const imports = factoryImports(scriptContent);
   const declarations = collectReactiveDeclarations(scriptContent, imports, scriptOffset, diagnostics);
-  const formulaEdits = derivedAtomValueReadEdits(scriptContent, declarations, imports, scriptOffset, diagnostics);
+  const scriptReadEdits = scriptAtomValueReadEdits(scriptContent, declarations, imports, scriptOffset, diagnostics);
 
-  if (declarations.length === 0 && formulaEdits.length === 0) {
+  if (declarations.length === 0 && scriptReadEdits.length === 0) {
     return { code: source, bindingCount: 0, bridgedScopes: {}, diagnostics };
   }
 
@@ -277,7 +277,7 @@ export function transformVueSfc(
     });
   }
 
-  for (const edit of formulaEdits) {
+  for (const edit of scriptReadEdits) {
     scriptEdits.push(edit);
   }
 
@@ -1284,11 +1284,10 @@ function collectTemplateReactiveReads(
 }
 
 /**
- * Lowers arithmetic-style derived shorthand to raw atom value reads. The raw
- * atom identifiers remain in scope; generated Vue refs are never captured by
- * the derived callback.
+ * Lowers formula shorthand and atom arguments to console.log in Vue callbacks.
+ * Reads use the source itself, keeping Vue's callback scheduling independent.
  */
-function derivedAtomValueReadEdits(
+function scriptAtomValueReadEdits(
   script: string,
   declarations: readonly ReactiveDeclaration[],
   imports: FactoryImports,
@@ -1296,13 +1295,30 @@ function derivedAtomValueReadEdits(
   diagnostics: VueSfcDiagnostic[],
 ): readonly SpanEdit[] {
   const atoms = new Map(declarations.filter(item => item.kind !== 'scope').map(item => [item.name, item.valueMembers]));
-  if (!imports.namespaces.size && ![...imports.aliases.values()].includes('derived')) return [];
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true);
+  const checker = getLexicalChecker(file);
   const edits: SpanEdit[] = [];
   const isDerivedCall = (node: ts.Node): node is ts.CallExpression =>
     ts.isCallExpression(node) && importedFactory(node, imports) === 'derived';
-  const localFormulas = findLocalFormulaCallbacks(file, unwrapCast, isDerivedCall);
+  const localFormulas = findLocalFormulaCallbacks(file, unwrapCast, isDerivedCall, checker);
   const visitedNamed = new Set<ts.Node>();
+  const readsSourceValue = (identifier: ts.Identifier): boolean => {
+    if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
+      return isValueIdentifier(identifier, atoms.get(identifier.text));
+    }
+    const symbol = ts.isShorthandPropertyAssignment(identifier.parent)
+      ? checker.getShorthandAssignmentValueSymbol(identifier.parent)
+      : checker.getSymbolAtLocation(identifier);
+    const declaration = symbol?.valueDeclaration;
+    const initializer = declaration && ts.isVariableDeclaration(declaration) &&
+      declaration.initializer && unwrapCast(declaration.initializer);
+    if (!initializer || !ts.isCallExpression(initializer)) return false;
+    const inner = unwrapIntrospectionWrapper(initializer);
+    if (!ts.isCallExpression(inner)) return false;
+    const kind = importedFactory(inner, imports);
+    return (kind === 'atom' || kind === 'derived' || kind === 'flow') &&
+      isValueIdentifier(identifier, kind === 'atom' ? objectValueMembers(inner.arguments[0]) : undefined);
+  };
   const lowerFormula = (
     callback: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
     shared: boolean,
@@ -1317,24 +1333,6 @@ function derivedAtomValueReadEdits(
     }
     const body = callback.body;
     if (!body) return;
-    const readsSourceValue = (identifier: ts.Identifier): boolean => {
-      if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
-        return isValueIdentifier(identifier, atoms.get(identifier.text));
-      }
-      const checker = getLexicalChecker(file);
-      const symbol = ts.isShorthandPropertyAssignment(identifier.parent)
-        ? checker.getShorthandAssignmentValueSymbol(identifier.parent)
-        : checker.getSymbolAtLocation(identifier);
-      const declaration = symbol?.valueDeclaration;
-      const initializer = declaration && ts.isVariableDeclaration(declaration) &&
-        declaration.initializer && unwrapCast(declaration.initializer);
-      if (!initializer || !ts.isCallExpression(initializer)) return false;
-      const inner = unwrapIntrospectionWrapper(initializer);
-      if (!ts.isCallExpression(inner)) return false;
-      const kind = importedFactory(inner, imports);
-      return (kind === 'atom' || kind === 'derived' || kind === 'flow') &&
-        isValueIdentifier(identifier, kind === 'atom' ? objectValueMembers(inner.arguments[0]) : undefined);
-    };
     const trackerNames = new Set(callback.parameters.flatMap(parameter =>
       ts.isIdentifier(parameter.name) ? [parameter.name.text] : []));
     const visit = (node: ts.Node): void => {
@@ -1349,7 +1347,7 @@ function derivedAtomValueReadEdits(
       }
       if (ts.isIdentifier(node) && readsSourceValue(node)) {
         const start = node.getStart(file);
-        if (shared && !isArithmeticOperand(node)) {
+        if (shared && !isArithmeticOperand(node) && !isConsoleLogArgument(node, checker)) {
           diagnostics.push({ category: 'error', start: scriptOffset + start, length: node.getWidth(file),
             message: `A named derived() formula must read ${node.text}.value explicitly or use the formula tracker.` });
           return;
@@ -1369,7 +1367,7 @@ function derivedAtomValueReadEdits(
       if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
         lowerFormula(callback, false);
       } else if (ts.isIdentifier(callback)) {
-        const resolved = resolveNamedFormula(callback, unwrapCast);
+        const resolved = resolveNamedFormula(callback, unwrapCast, checker);
         if (resolved && !visitedNamed.has(resolved)) {
           visitedNamed.add(resolved);
           lowerFormula(resolved, !localFormulas.has(resolved));
@@ -1379,6 +1377,12 @@ function derivedAtomValueReadEdits(
     ts.forEachChild(node, scan);
   };
   scan(file);
+  const lowered = new Set(edits.map(edit => edit.start));
+  for (const argument of findCallbackLogArguments(file, 'vue', ['onMounted', 'watchEffect'], checker)) {
+    if (!ts.isIdentifier(argument) || !readsSourceValue(argument)) continue;
+    const start = argument.getStart(file);
+    if (!lowered.has(start)) edits.push({ start, end: argument.end, replacement: `${argument.text}.value` });
+  }
   return edits;
 }
 
