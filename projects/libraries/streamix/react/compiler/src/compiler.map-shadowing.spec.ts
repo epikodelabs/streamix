@@ -72,7 +72,7 @@ describe('React compiler atom-map shadowing', () => {
   it('still lowers genuine module atom-map reads and writes', () => {
     for (const componentMap of [false, true]) {
       const compiled = compileHandler('model.count = 7; count = model.count + 1;', componentMap);
-      expect(compiled.code).toContain('count.next(7)');
+      expect(compiled.code).toContain('model.count.next(7)');
       expect(compiled.code).toContain('count.next(count.value + 1)');
       compiled.App().props.onClick();
       expect(compiled.count.value).toBe(8);

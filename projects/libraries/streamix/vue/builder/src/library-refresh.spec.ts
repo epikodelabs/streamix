@@ -45,7 +45,7 @@ describe('watch batch publication parity', () => {
         react: {
           file: 'Second.tsx',
           valid: 'export const value = 1;',
-          invalid: "import { atom } from '@epikodelabs/streamix'; const count = atom(0); export function View() { return <button onClick={() => count = 1}>{count}</button>; }",
+          invalid: "import { derived } from '@epikodelabs/streamix'; const count = derived(() => 0); export function View() { return <button onClick={() => count = 1}>{count}</button>; }",
         },
         vue: {
           file: 'Second.vue',

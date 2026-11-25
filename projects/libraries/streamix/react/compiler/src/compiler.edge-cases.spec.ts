@@ -107,15 +107,18 @@ describe("React JSX compiler edge cases", () => {
     expect(result.code).toContain('useStreamixSource(choices[useAlternate ? "alternate" : "count"] as any, "choices[useAlternate ? \\"alternate\\" : \\"count\\"]")');
   });
 
-  it("reports direct assignment to a const atom binding instead of hiding TypeScript's error", () => {
+  it("lowers direct writes to writable const atoms and their const aliases", () => {
     const result = transformReactJsx(`
       const count = atom(0);
-      function Counter() { return <button onClick={() => count = 1}>{count}</button>; }
+      function Counter() {
+        const alias = count;
+        return <button onClick={() => { count = 1; alias += 2; }}>{count}</button>;
+      }
     `);
 
-    expect(result.diagnostics.length).toBe(1);
-    expect(result.diagnostics[0].category).toBe("error");
-    expect(result.code).toContain("count = 1");
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain("count.next(1)");
+    expect(result.code).toContain("alias.next(alias.value + 2)");
   });
 
   it("leaves scope property writes as normal scope JavaScript semantics", () => {
