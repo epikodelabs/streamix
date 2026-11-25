@@ -65,6 +65,22 @@ function execute(body: string) {
 }
 
 describe("React non-JSX callback boundaries", () => {
+  it("accepts atom reads on the right side of lowered field writes", () => {
+    const result = transformReactJsx(`
+      import { atom } from "@epikodelabs/streamix";
+      import { useEffect } from "react";
+      function App() {
+        const count = atom(1);
+        const form = atom({ name: "" });
+        useEffect(() => { form.name = count; }, []);
+        return <output>{form.name}</output>;
+      }
+    `, "hook-field-write.tsx");
+
+    expect(result.diagnostics.filter(diagnostic => diagnostic.category === "error")).toEqual([]);
+    expect(result.code).toContain('__streamixWriteAtomField(form, ["name"], count.value)');
+  });
+
   it("reports bare atom reads inside useMemo, useEffect, and useCallback", () => {
     const cases = [
       { hook: "useMemo", body: `const value = useMemo(() => consume(count), []);` },

@@ -128,6 +128,54 @@ describe("Streamix React adoption regressions", () => {
     expect(result.code).not.toContain("useStreamixSource");
   });
 
+  it("keeps atoms for parameters typed as Streamix sources", () => {
+    const fileName = "/virtual/App.tsx";
+    const store = "/virtual/@epikodelabs/streamix/index.ts";
+    const source = `import { atom, type Readable } from "@epikodelabs/streamix";
+function sendSource(source: Readable<number>) { return source; }
+function sendValue(value: number) { return value; }
+export function App() {
+  const count = atom(0);
+  return <button onClick={() => { sendSource(count); sendValue(count); }}>run</button>;
+}`;
+    const storeSource = `export interface Readable<T> {
+  readonly type: "atom";
+  readonly value: T;
+  subscribe(callback?: (...args: any[]) => any): any;
+}
+export declare function atom<T>(value: T): Readable<T> & { next(value: T): void };`;
+    const files = new Map([[fileName, source], [store, storeSource]]);
+    const options: ts.CompilerOptions = {
+      jsx: ts.JsxEmit.Preserve,
+      noLib: true,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Node10,
+    };
+    const host: ts.CompilerHost = {
+      getSourceFile: (name, languageVersion) => files.has(name)
+        ? ts.createSourceFile(name, files.get(name)!, languageVersion, true, name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
+        : undefined,
+      getDefaultLibFileName: () => "",
+      writeFile: () => undefined,
+      getCurrentDirectory: () => "/virtual",
+      getCanonicalFileName: name => name,
+      useCaseSensitiveFileNames: () => true,
+      getNewLine: () => "\n",
+      fileExists: name => files.has(name),
+      readFile: name => files.get(name),
+      resolveModuleNames: names => names.map(name => name === "@epikodelabs/streamix"
+        ? { resolvedFileName: store, extension: ts.Extension.Ts } : undefined),
+      getDirectories: () => [],
+    };
+    const program = ts.createProgram([fileName, store], options, host);
+
+    const result = transformReactJsx(source, fileName, { program });
+
+    expect(result.diagnostics.filter(d => d.category === "error")).toEqual([]);
+    expect(result.code).toContain("sendSource(count)");
+    expect(result.code).toContain("sendValue(count.value)");
+  });
+
   it("lowers every supported compound write instead of assigning to the atom object", () => {
     const result = transformReactJsx(`
       let count = atom(2);

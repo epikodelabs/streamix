@@ -272,6 +272,29 @@ describe("React JSX compiler edge cases", () => {
     expect(result.code).toContain("<x-counter source={atomRef(count)}/>");
   });
 
+  it("does not lower atoms passed to source-expecting methods", () => {
+    const result = transformReactJsx(`
+      const count = atom(0);
+      const derivedPipe = derived(() => pipe(count, share()));
+      function App() {
+        return <>
+          <Child source={atomRef(count)} />
+          <output>{pipe(count, share())}</output>
+          <small>{atomRef(count)}</small>
+          <button onClick={() => { pipe(count, share()); send(atomRef(count)); send(count); }}>
+            run
+          </button>
+        </>;
+      }
+    `);
+
+    expect(result.code).toContain("pipe(count, share())");
+    expect(result.code).toContain("send(atomRef(count))");
+    expect(result.code).toContain("<small>{atomRef(count)}</small>");
+    // A value parameter is still lowered.
+    expect(result.code).toContain("send(count.value)");
+  });
+
   it("preserves prefix and postfix update expression results", () => {
     const result = transformReactJsx(`
       let count = atom(0);

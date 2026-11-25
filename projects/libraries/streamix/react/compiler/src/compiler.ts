@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 /**
  * Members that belong to the source object itself. Appending `.value` before
@@ -730,6 +730,25 @@ export function transformReactJsx(
             ["read", "use"].includes(callee.name.text) ? callee.expression : callee;
           if (ts.isIdentifier(reader) && callbackParameters.has(reader.text) &&
               !isShadowedName(reader.text, reader, callback.body)) return child;
+
+          // Methods that expect an atom receive the source object. Their
+          // protected arguments stay untouched while value positions in the
+          // same call still lower normally.
+          const protectedIndexes = sourceArgumentIndexes(child, checker);
+          if (protectedIndexes.size > 0) {
+            let changed = false;
+            const expression = ts.visitNode(child.expression, lower) as ts.Expression;
+            if (expression !== child.expression) changed = true;
+            const args = child.arguments.map((argument, index) => {
+              if (protectedIndexes.has(index)) return argument;
+              const lowered = ts.visitNode(argument, lower) as ts.Expression;
+              if (lowered !== argument) changed = true;
+              return lowered;
+            });
+            return changed
+              ? factory.updateCallExpression(child, expression, child.typeArguments, args)
+              : child;
+          }
         }
         // Explicit value reads and source API members already act on the
         // source object; lowering them would add a second `.value`.
@@ -1197,7 +1216,7 @@ export function transformReactJsx(
         if (!atomName && !field && !isScopeSetterWrite(node, node.left, scopeMembers) && reportUnsafeWrite(node, node.left)) return node;
         const loweredRight = ts.visitNode(node.right, lowerNestedAssignmentValues, ts.isExpression)!;
         if (field) {
-          const right = rewriteAtomReads(loweredRight, atoms, atomMaps, context, node.right, isHidden, rejectedWrites, hasValueMember);
+          const right = rewriteAtomReads(loweredRight, atoms, atomMaps, context, node.right, isHidden, rejectedWrites, hasValueMember, checker);
           needsRuntimeImport = true;
           return factory.createCallExpression(factory.createIdentifier(WRITE_ATOM_FIELD), undefined, [
             field.root,
@@ -1211,7 +1230,7 @@ export function transformReactJsx(
           if (loweredRight === node.right) return undefined;
           return factory.updateBinaryExpression(node, node.left, node.operatorToken, loweredRight);
         }
-        const right = rewriteAtomReads(loweredRight, atoms, atomMaps, context, node.right, isHidden, rejectedWrites, hasValueMember);
+        const right = rewriteAtomReads(loweredRight, atoms, atomMaps, context, node.right, isHidden, rejectedWrites, hasValueMember, checker);
         const atom = node.left;
         if (!isWritableTarget(atom, atomName)) {
           diagnostics.push(diagnostic(node, "error", `Cannot assign to read-only atom binding "${atomName}". Write to a writable source instead.`));
@@ -1420,6 +1439,25 @@ export function transformReactJsx(
         const jsxValueVisitor: ts.Visitor = (value) => {
           const target = reactiveWriteOperand(value);
           if (target && reportUnsafeWrite(value, target)) return value;
+          // Source positions in a call receive the atom; other arguments keep
+          // their ordinary render-value lowering.
+          if (ts.isCallExpression(value)) {
+            const protectedIndexes = sourceArgumentIndexes(value, checker);
+            if (protectedIndexes.size > 0) {
+              let changed = false;
+              const expression = ts.visitNode(value.expression, jsxValueVisitor) as ts.Expression;
+              if (expression !== value.expression) changed = true;
+              const args = value.arguments.map((argument, index) => {
+                if (protectedIndexes.has(index)) return argument;
+                const lowered = ts.visitNode(argument, jsxValueVisitor) as ts.Expression;
+                if (lowered !== argument) changed = true;
+                return lowered;
+              });
+              return changed
+                ? factory.updateCallExpression(value, expression, value.typeArguments, args)
+                : value;
+            }
+          }
           // An explicit `.value` read is still a JSX read of the atom. Lower
           // the whole expression to the subscription binding rather than
           // descending into the base identifier, which would leave the
@@ -1602,10 +1640,23 @@ export function transformReactJsx(
               child.arguments.forEach((argument, index) => { if (index > 0) inspect(argument); });
               return;
             }
+            // Any call whose parameter expects a source keeps the atom; the
+            // remaining arguments are still inspected as value positions.
+            const protectedIndexes = sourceArgumentIndexes(child, checker);
+            if (protectedIndexes.size > 0) {
+              child.arguments.forEach((argument, index) => {
+                if (!protectedIndexes.has(index)) inspect(argument);
+              });
+              return;
+            }
           }
           // A write target and its right side are lowered as a unit.
           if (ts.isBinaryExpression(child) && isAssignmentOperator(child.operatorToken.kind) &&
               !hiddenTarget(child.left) && atomReferenceName(child.left, callbackAtoms, callbackMaps)) return;
+          // Atom field writes lower the source object and the right side as a
+          // unit too, so a bare atom read there is a value position.
+          if (ts.isBinaryExpression(child) && isAssignmentOperator(child.operatorToken.kind) &&
+              !hiddenTarget(child.left) && atomFieldWrite(child)) return;
           // An unresolvable atom-map write is reported by the write pass; its
           // right side is not lowered, so bare reads there still violate the
           // boundary.
@@ -1827,9 +1878,25 @@ export function transformReactJsx(
         const declaration = lexical.getSymbolAtLocation(atom)?.valueDeclaration;
         if (!declaration || !ts.isVariableDeclaration(declaration) || !declaration.initializer) return false;
         const initializer = unwrapCast(declaration.initializer);
-        if (!ts.isCallExpression(initializer) || factoryKind(initializer, imports, checker) !== "atom" ||
-            !initializer.arguments[0]) return false;
-        const seed = unwrapCast(initializer.arguments[0]);
+        // Without a semantic program, an explicit React ref type annotation
+        // proves the slot is compatible. Type arguments on the factory call
+        // (`atom<RefObject<T>>(...)`) are annotations too.
+        const annotation = declaration.type?.getText(sourceFile) ??
+          (ts.isCallExpression(initializer) && initializer.typeArguments?.length
+            ? initializer.typeArguments.map(argument => argument.getText(sourceFile)).join(', ')
+            : undefined);
+        if (annotation &&
+            /\b(?:Ref|RefObject|RefCallback|MutableRefObject|ForwardedRef)\b/.test(annotation)) {
+          return true;
+        }
+        if (!ts.isCallExpression(initializer)) return false;
+        const seed = initializer.arguments[0] && unwrapCast(initializer.arguments[0]);
+        // `createRef()` returns a ref object without needing type resolution.
+        if (seed && ts.isCallExpression(seed) && ts.isIdentifier(seed.expression) &&
+            seed.expression.text === "createRef") {
+          return true;
+        }
+        if (factoryKind(initializer, imports, checker) !== "atom" || !seed) return false;
         return ts.isArrowFunction(seed) || ts.isFunctionExpression(seed) ||
           ts.isObjectLiteralExpression(seed) && seed.properties.some(property =>
             (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
@@ -1878,7 +1945,7 @@ export function transformReactJsx(
             if (readOnly) {
               diagnostics.push(diagnostic(child, "error", `Cannot assign to read-only atom binding \"${readOnly.atomName}\" through destructuring.`));
             } else if (targets.length > 0 && targets.every(target => target.known)) {
-              return writeDestructuredAtoms(factory, child.right, targets, atoms, atomMaps, context);
+              return writeDestructuredAtoms(factory, child.right, targets, atoms, atomMaps, context, checker);
             } else {
               diagnostics.push(diagnostic(child, "error", "Mixed destructured atom assignment or unsupported atom target pattern. Use separate .next(value) calls for atom targets."));
             }
@@ -1954,7 +2021,7 @@ export function transformReactJsx(
           }
           if (ts.isArrowFunction(child.expression) || ts.isFunctionExpression(child.expression)) {
             const lowered = ts.visitNode(child.expression, visit) as ts.Expression;
-            return factory.updateJsxExpression(child, rewriteAtomReads(lowered, atoms, atomMaps, context, child.expression, isHidden, rejectedWrites, hasValueMember));
+            return factory.updateJsxExpression(child, rewriteAtomReads(lowered, atoms, atomMaps, context, child.expression, isHidden, rejectedWrites, hasValueMember, checker));
           }
           if (isSharedAtomComponentProp(child, atoms, atomMaps)) {
             return child;
@@ -2322,6 +2389,15 @@ export function transformReactJsx(
                 ? callee.expression : callee;
               if (ts.isIdentifier(reader) && tracked.has(reader.text) &&
                   !isShadowedName(reader.text, reader, callback.body!)) return;
+              // Source-expecting arguments are transport, not implicit reads.
+              const protectedIndexes = sourceArgumentIndexes(child, checker);
+              if (protectedIndexes.size > 0) {
+                child.arguments.forEach((argument, index) => {
+                  if (!protectedIndexes.has(index)) collectReads(argument);
+                });
+                collectReads(child.expression);
+                return;
+              }
             }
             if (isSourceApiMemberAccess(child, isReactiveRead, hasValueMember)) return;
             if (ts.isShorthandPropertyAssignment(child) && isReactiveRead(child.name)) {
@@ -3005,11 +3081,12 @@ function writeDestructuredAtoms(
   atoms: ReadonlySet<string>,
   atomMaps: ReadonlyMap<string, ReadonlyMap<string, string>>,
   context: ts.TransformationContext,
+  checker?: ts.TypeChecker,
 ): ts.CallExpression {
   const value = factory.createUniqueName("__streamixAssigned");
   const statements: ts.Statement[] = [
     factory.createVariableStatement(undefined, factory.createVariableDeclarationList([
-      factory.createVariableDeclaration(value, undefined, undefined, rewriteAtomReads(right, atoms, atomMaps, context)),
+      factory.createVariableDeclaration(value, undefined, undefined, rewriteAtomReads(right, atoms, atomMaps, context, undefined, undefined, undefined, undefined, checker)),
     ], ts.NodeFlags.Const)),
   ];
   for (const target of targets) {
@@ -3135,6 +3212,7 @@ function rewriteAtomReads(
   isHidden?: (id: ts.Identifier) => boolean,
   rejectedWrites?: Readonly<WeakSet<ts.Node>>,
   hasValueMember?: (expression: ts.Expression, name: string) => boolean,
+  checker?: ts.TypeChecker,
 ): ts.Expression {
   let boundary: ts.Node | undefined = lexicalOrigin.parent;
   while (boundary && !ts.isFunctionLike(boundary) && !ts.isSourceFile(boundary)) boundary = boundary.parent;
@@ -3146,6 +3224,25 @@ function rewriteAtomReads(
   const visitor: ts.Visitor = (node) => {
     if (rejectedWrites?.has(node)) return node;
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === WRITE_ATOM_FIELD) return node;
+    // Methods that expect atoms receive the source object. Only the value
+    // positions of the same call are lowered.
+    if (ts.isCallExpression(node)) {
+      const protectedIndexes = sourceArgumentIndexes(node, checker);
+      if (protectedIndexes.size > 0) {
+        let changed = false;
+        const expression = ts.visitNode(node.expression, visitor) as ts.Expression;
+        if (expression !== node.expression) changed = true;
+        const args = node.arguments.map((argument, index) => {
+          if (protectedIndexes.has(index)) return argument;
+          const lowered = ts.visitNode(argument, visitor) as ts.Expression;
+          if (lowered !== argument) changed = true;
+          return lowered;
+        });
+        return changed
+          ? context.factory.updateCallExpression(node, expression, node.typeArguments, args)
+          : node;
+      }
+    }
     // Keep invalid read-only lvalues intact; the original assignment has a
     // compiler diagnostic and must not be changed into a property write.
     if (ts.isBinaryExpression(node) && isAtomWriteOperator(node.operatorToken.kind) &&

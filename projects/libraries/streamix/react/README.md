@@ -105,6 +105,14 @@ import { atomRef } from "@epikodelabs/streamix/react";
 <x-editor source={atomRef(title)} />;
 ```
 
+`atomRef` is the default explicit atom transport. A bare atom remains an
+implicit reference only at capitalized React component boundaries; everywhere
+else, use `atomRef` to pass the source rather than its value.
+
+Compiled handlers and formulas keep an atom when the parameter is typed as a
+Streamix source or the call is a known source API (`pipe`, `read`,
+`useWritable`, ...). Value parameters still receive the current value.
+
 Scopes can cross a component boundary the same way. Type the destructured prop
 as `typeof state`, then read its fields directly:
 

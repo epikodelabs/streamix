@@ -134,7 +134,36 @@ module.exports = function init(modules) {
       }
       return false;
     };
-    const isRead = node => atoms.has(node.text) && !isValueRead(node) &&
+    // The build keeps source objects in arguments of APIs that expect a
+    // source. Mirror that here so the editor does not invent `.value` reads
+    // inside `pipe(atom)`, `useWritable(atom)`, or `atomRef(atom)`.
+    const FREE_SOURCE_APIS = new Set(["get", "set", "read", "write", "from", "concat"]);
+    const SOURCE_ARGUMENT_APIS = {
+      pipe: [0], gate: [0], correlate: [0], concat: "all", from: [0],
+      toAsyncIterable: [0], firstValueFrom: [0], lastValueFrom: [0],
+      get: [0], set: [0], read: [0], write: [0], atomRef: [0],
+      useAtomValue: [0], useWritable: [0], useIterable: [0], useScope: [0],
+      useScopeMember: [0], createIterableBridge: [0], useStreamixSource: [0],
+      asReadable: [0], registerWithCurrentScope: [0],
+      onAtomDirtyChange: [0], onAtomEmit: [0],
+    };
+    const isSourceArgument = node => {
+      for (let current = node, parent = current.parent; parent; current = parent, parent = parent.parent) {
+        if (ts.isStatement(parent) || ts.isSourceFile(parent) || ts.isTypeNode(parent) ||
+            ts.isFunctionLike(parent)) return false;
+        if (!ts.isCallExpression(parent)) continue;
+        const index = parent.arguments.indexOf(current);
+        if (index < 0) return false;
+        const callee = parent.expression;
+        const name = ts.isIdentifier(callee) ? callee.text
+          : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+        if (!name || (ts.isPropertyAccessExpression(callee) && FREE_SOURCE_APIS.has(name))) return false;
+        const positions = SOURCE_ARGUMENT_APIS[name];
+        return positions === "all" || (!!positions && positions.includes(index));
+      }
+      return false;
+    };
+    const isRead = node => atoms.has(node.text) && !isValueRead(node) && !isSourceArgument(node) &&
       !isNamePosition(node) && !shadowed(node);
     const isUpdate = node => (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
