@@ -529,6 +529,37 @@ function normalizeSourceTransparentExpression(
           continue;
         }
 
+        // `atomRef(source)` is explicit atom transport: its argument names
+        // the source object, not the source's value. Normalize it with an
+        // identity read so a scope member becomes its atom accessor while an
+        // atom field stays the field itself.
+        if ((path === 'atomRef' || path === 'this.atomRef') && !localNames?.has('atomRef')) {
+          let open = index + path.length;
+          while (open < expression.length && /\s/.test(expression[open])) open += 1;
+          const close = expression[open] === '(' ? matchingParen(expression, open) : -1;
+
+          if (close !== -1) {
+            const argument = expression.slice(open + 1, close);
+            const normalizedArgument = normalizeSourceTransparentExpression(
+              argument,
+              resolveReactiveSource,
+              source => source,
+              localNames,
+            );
+
+            if (normalizedArgument.changed) {
+              replacements.push({
+                start: open + 1,
+                end: close,
+                text: normalizedArgument.expression,
+              });
+            }
+
+            index = close + 1;
+            continue;
+          }
+        }
+
         const resolved = longestReactiveSourcePrefix(path, resolveReactiveSource);
         if (resolved) {
           // `source.safeValue`, `source.set(...)`, `source[key]` and

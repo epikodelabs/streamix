@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -811,6 +811,7 @@ async function compileVirtualSource({
     sourceReferenceFields: compiled.sourceReferenceFields,
     angularSourceFields: compiled.angularSourceFields,
     usesTemplateWriter: compiled.usesTemplateWriter,
+    usesAtomRef: compiled.usesAtomRef,
     ownedScopeFields,
   }).source;
   try {
@@ -1071,6 +1072,10 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
           if (ts.isTypeNode(child)) return;
           // Nested formulas get their own pass below, avoiding overlapping edits.
           if (isDerivedCall(child)) return;
+          // Methods that expect sources (`pipe(price)`, `atomRef(price)`,
+          // `useAtomValue(price)`, ...) receive the atom object. Only value
+          // positions in the same formula are lowered.
+          if (isSourceArgument(child)) return;
           // Explicit tracker calls consume sources, whatever the reader's name.
           if (ts.isCallExpression(child)) {
             const callee = child.expression;

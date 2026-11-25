@@ -51,6 +51,8 @@ export interface SxLifecycleInitializerOptions {
   readonly sourceReferences?: readonly string[];
   readonly angularSourceFields?: readonly string[];
   readonly usesTemplateWriter?: boolean;
+  /** The template calls `atomRef(...)`, which Angular resolves on the class. */
+  readonly usesAtomRef?: boolean;
   /** Component-owned `scope(...)` class fields disposed with the component. */
   readonly ownedScopes?: readonly string[];
 }
@@ -87,6 +89,7 @@ export function emitComponentFieldInitializers(options: {
   readonly sourceReferences?: readonly string[];
   readonly angularSourceFields?: readonly string[];
   readonly usesTemplateWriter?: boolean;
+  readonly usesAtomRef?: boolean;
 }): string {
   const sourceReferences = options.sourceReferences ?? [];
   const angularSourceFields = options.angularSourceFields ?? [];
@@ -95,6 +98,7 @@ export function emitComponentFieldInitializers(options: {
     ...(sourceReferences.length > 0 || angularSourceFields.length > 0
       ? [emitSourceReferenceInitializer(sourceReferences, angularSourceFields)] : []),
     ...(options.usesTemplateWriter ? [`public readonly ${SX_TEMPLATE_WRITE_FIELD} = ɵsxWriteValue;`] : []),
+    ...(options.usesAtomRef ? ['public readonly atomRef = atomRef;'] : []),
   ].join('\n');
 }
 

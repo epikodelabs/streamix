@@ -72,6 +72,7 @@ export function splitArguments(text: string): readonly string[] {
   let current = '';
   let quote: '"' | "'" | '`' | undefined;
   let escaped = false;
+  let depth = 0;
 
   for (const char of text) {
     if (quote) {
@@ -92,7 +93,13 @@ export function splitArguments(text: string): readonly string[] {
       continue;
     }
 
-    if (char === ',') {
+    if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth = Math.max(0, depth - 1);
+    }
+
+    if (char === ',' && depth === 0) {
       parts.push(current.trim());
       current = '';
       continue;

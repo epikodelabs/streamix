@@ -4,8 +4,15 @@ import {
 import {
   compileSxBlockTemplate,
 } from './block-template-compiler';
+import { splitArguments } from './event-binding';
 
 describe('compiled event bindings', () => {
+  it('splits event arguments without cutting nested arrays and calls', () => {
+    expect(splitArguments('a, [b, c], run(d, e), { f: g }')).toEqual([
+      'a', '[b, c]', 'run(d, e)', '{ f: g }',
+    ]);
+  });
+
   for (const assignment of [
     '[count, plain] = [2, 3]',
     '({ count, plain } = { count: 2, plain: 3 })',
@@ -117,6 +124,52 @@ describe('compiled event bindings', () => {
     expect(result.template).toBe(input);
   });
 
+  it('lowers reactive reads on the right side of atom writes', () => {
+    const options = {
+      resolveReactiveSource: (path: string) => ['count', 'other'].includes(path) ? path : undefined,
+    };
+    expect(transformAngularComponentTemplate(
+      '<button (click)="count = other">Go</button>', 'inline.html', options,
+    ).template).toBe('<button (click)="count.set(this.other.value)">Go</button>');
+
+    expect(transformAngularComponentTemplate(
+      '<button (click)="count = other + 1">Go</button>', 'inline.html', options,
+    ).template).toBe('<button (click)="count.set(this.other.value + 1)">Go</button>');
+
+    expect(transformAngularComponentTemplate(
+      '<button (click)="run(count = other)">Go</button>', 'inline.html', options,
+    ).template).toBe('<button (click)="run(this.__sxWrite(this.count, this.other.value))">Go</button>');
+  });
+
+  it('keeps field writes inside structural blocks on the Angular path', () => {
+    const result = transformAngularComponentTemplate(
+      '@if (count > 0) { <button (click)="form.name = \'Ada\'">Go</button> }',
+      'inline.html',
+      {
+        resolveReactiveSource: path => ['count', 'form'].includes(path) ? path : undefined,
+      },
+    );
+
+    expect(result.template).toContain('@if');
+    expect(result.template).toContain('__sxWrite.field');
+    expect(result.template).not.toContain('data-sx-block');
+    expect(result.setup).not.toContain('ɵsxReadLocal(currentContext, "this.form")');
+  });
+
+  it('keeps atom reads on write right sides inside blocks on the Angular path', () => {
+    const result = transformAngularComponentTemplate(
+      '@if (count > 0) { <button (click)="count = other">Go</button> }',
+      'inline.html',
+      {
+        resolveReactiveSource: path => ['count', 'other'].includes(path) ? path : undefined,
+      },
+    );
+
+    expect(result.template).toContain('@if');
+    expect(result.template).toContain('count.set(this.other.value)');
+    expect(result.template).not.toContain('data-sx-block');
+  });
+
   it('lowers writes later in an Angular-owned event without confusing comparisons with writes', () => {
     const options = { resolveReactiveSource: (path: string) => path === 'count' ? 'count' : undefined };
     const comparison = '<app-item (saved)="count === 2; onSaved()"></app-item>';
@@ -187,6 +240,38 @@ describe('compiled event bindings', () => {
     }
   });
 
+  it('rejects writes through .value in every assignment target shape', () => {
+    for (const target of [
+      'form.value.name',
+      'form.value',
+      'form.safeValue',
+      '(form.value).name',
+      'form?.value.name',
+      'form.value!.name',
+      '$any(form).value.name',
+      "form.value['name']",
+      "form['value'].name",
+    ]) {
+      expect(() => transformAngularComponentTemplate(
+        `<button (click)="${target} = 'Ada'">Rename</button>`, 'inline.html', {
+          resolveReactiveSource: path => path === 'form' ? 'form' : undefined,
+        },
+      )).withContext(target)
+        .toThrowError(/Cannot assign to a member of Streamix source "form"/);
+    }
+  });
+
+  it('rejects .value writes even when a resolver maps the full target path', () => {
+    // A custom resolver can prove that `form.value.name` reads the atom's
+    // snapshot; it must never make that snapshot's members writable.
+    expect(() => transformAngularComponentTemplate(
+      `<button (click)="form.value.name = 'Ada'">Rename</button>`, 'inline.html', {
+        resolveReactiveSource: path =>
+          path === 'form' || path === 'form.value.name' ? 'form' : undefined,
+      },
+    )).toThrowError(/Cannot assign to a member of Streamix source "form"/);
+  });
+
   it('preserves the values of nested and chained writes', () => {
     const result = transformAngularComponentTemplate(
       '<button (click)="run(count = other = 2)">Add</button>', 'inline.html', {
@@ -196,6 +281,34 @@ describe('compiled event bindings', () => {
     expect(result.template).toBe('<button (click)="run(this.__sxWrite(this.count, this.__sxWrite(this.other, 2)))">Add</button>');
     expect(result.usesTemplateWriter).toBeTrue();
     expect(result.bindingCount).toBe(0);
+  });
+
+  it('preserves the values of chained scope writes', () => {
+    const options = {
+      resolveReactiveSource: (path: string) => path.startsWith('state.')
+        ? `state.get('${path.slice('state.'.length)}')` : undefined,
+      resolveReactiveWritable: (path: string) => {
+        if (!path.startsWith('state.')) return undefined;
+        const key = path.slice('state.'.length);
+        return {
+          source: `state.get('${key}')`,
+          write: (value: string) => `ctx.state.set('${key}', ${value})`,
+        };
+      },
+    };
+    const statement = transformAngularComponentTemplate(
+      '<button (click)="state.count = state.value = 1">Go</button>', 'inline.html', options,
+    );
+    expect(statement.template).toBe(
+      '<button (click)="state.set(\'count\', this.__sxWrite(this.state.get(\'value\'), 1))">Go</button>',
+    );
+
+    const expression = transformAngularComponentTemplate(
+      '<button (click)="run(state.count = state.value = 1)">Go</button>', 'inline.html', options,
+    );
+    expect(expression.template).toBe(
+      '<button (click)="run(this.__sxWrite(this.state.get(\'count\'), this.__sxWrite(this.state.get(\'value\'), 1)))">Go</button>',
+    );
   });
 
 });
