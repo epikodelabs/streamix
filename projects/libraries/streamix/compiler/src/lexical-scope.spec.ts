@@ -1,5 +1,34 @@
 import ts from 'typescript';
-import { hoistedVarDeclarations } from './lexical-scope';
+import { findCallbackLogArguments, hoistedVarDeclarations } from './lexical-scope';
+
+describe('framework callback arguments', () => {
+  it('collects console.log arguments from Angular phase-object callbacks', () => {
+    const source = ts.createSourceFile('phase.ts', `
+      import { afterNextRender } from '@angular/core';
+      declare const count: { readonly value: number };
+      declare function consume(...args: unknown[]): void;
+      afterNextRender({ write: () => console.log(count), read: () => consume(count) });
+    `, ts.ScriptTarget.Latest, true);
+    const argumentsToLower = [...findCallbackLogArguments(
+      source, '@angular/core', ['afterNextRender'],
+    )];
+
+    expect(argumentsToLower.map(argument => argument.getText(source))).toEqual(['count']);
+  });
+
+  it('still collects console.log arguments from direct framework callbacks', () => {
+    const source = ts.createSourceFile('direct.ts', `
+      import { afterNextRender } from '@angular/core';
+      declare const count: { readonly value: number };
+      afterNextRender(() => console.log(count));
+    `, ts.ScriptTarget.Latest, true);
+    const argumentsToLower = [...findCallbackLogArguments(
+      source, '@angular/core', ['afterNextRender'],
+    )];
+
+    expect(argumentsToLower.map(argument => argument.getText(source))).toEqual(['count']);
+  });
+});
 
 describe('hoisted var declarations', () => {
   it('collects block and loop vars per scope while skipping block bindings and nested scopes', () => {
