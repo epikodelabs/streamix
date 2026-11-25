@@ -1,4 +1,6 @@
 import ts from 'typescript';
+import { SOURCE_API_MEMBERS } from '@epikodelabs/streamix/compiler';
+export { SOURCE_API_MEMBERS };
 import { jsStringLiteral } from './codegen';
 import { localPathSpans } from './expression-spans';
 import type { SxReactiveSourceResolver } from './source-resolution';
@@ -406,18 +408,6 @@ export function rewriteDependencyReads(
   }
   return rewritten + expression.slice(cursor);
 }
-
-/**
- * Members that belong to the source object itself. Normalizing a bare source
- * read into `source.value` before one of them would read the wrong API
- * (`source.value.set(...)`) or unwrap twice (`source.value.safeValue`).
- */
-export const SOURCE_API_MEMBERS: ReadonlySet<string> = new Set([
-  'value', 'safeValue', 'previous', 'disposed', 'dirty', 'error',
-  'hasValue', 'peek', 'valueOr',
-  'subscriberCount', 'subscribe', 'onError', 'dispose',
-  'next', 'set', 'fail', 'recover', 'clearError',
-]);
 
 /**
  * Classifies the member access that follows a resolved source prefix.

@@ -40,6 +40,25 @@ describe('gate', () => {
     }
   });
 
+  it('waits for cleanup before rejecting a consumer throw', async () => {
+    const release = Promise.withResolvers<void>();
+    const failure = new Error('consumer failed');
+    const output = gate<number>(from([true])).apply({
+      next: () => new Promise<IteratorResult<number>>(() => {}),
+      async return() {
+        await release.promise;
+        return { done: true, value: undefined };
+      },
+    });
+    let settled = false;
+    const throwing = output.throw!(failure);
+    void throwing.catch(() => { settled = true; });
+    await sleep(0);
+    expect(settled).toBeFalse();
+    release.resolve();
+    await expectAsync(throwing).toBeRejectedWith(failure);
+  });
+
   it('fails the output and closes the source when the initial pull throws synchronously', async () => {
     const failure = new Error('initial pull failed');
     const close = jasmine.createSpy('return').and.resolveTo({ done: true, value: undefined });

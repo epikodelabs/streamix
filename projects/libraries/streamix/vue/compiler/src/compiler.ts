@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -1487,12 +1487,6 @@ function scriptAtomValueReadEdits(
  * one of them would read the wrong API (`source.value.set(...)`), or unwrap
  * twice (`source.value.safeValue`).
  */
-const SOURCE_API_MEMBERS = new Set([
-  'value', 'safeValue', 'previous', 'disposed', 'dirty', 'error',
-  'hasValue', 'peek', 'valueOr',
-  'subscriberCount', 'subscribe', 'onError', 'dispose',
-  'next', 'set', 'fail', 'recover', 'clearError',
-]);
 
 /**
  * True when the identifier is the receiver of a member access that reads a

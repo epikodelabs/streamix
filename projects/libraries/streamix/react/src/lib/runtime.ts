@@ -779,6 +779,7 @@ export function useResource<T>(
         dependencies: dependencies.slice(),
         resource: createResource<T>(signal => loaderRef.current(signal)),
       };
+      resourceSlot.current.resource.preload();
       forceRender(version => version + 1);
       return;
     }

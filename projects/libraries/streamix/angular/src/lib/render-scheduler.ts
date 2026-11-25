@@ -1,3 +1,5 @@
+import { InjectionToken } from '@angular/core';
+
 /**
  * Cancels scheduled renderer work.
  */
@@ -333,3 +335,6 @@ export class RendererScheduler {
 }
 
 export const rendererScheduler = new RendererScheduler();
+
+/** Overrides the rendering scheduler for compiled views in this injector. */
+export const SX_RENDERER_SCHEDULER = new InjectionToken<RendererScheduler>('Streamix renderer scheduler');

@@ -6,6 +6,7 @@ import type {
 
 import {
   rendererScheduler,
+  type RendererScheduler,
   type ScheduledBinding,
 } from './render-scheduler';
 import { ɵsxCurrentRenderErrorSink } from './error-delivery';
@@ -82,6 +83,7 @@ export class SxValueBlock<T> {
   constructor(
     private readonly anchor: Node,
     private readonly factory: SxValueBlockFactory<T>,
+    private readonly scheduler: RendererScheduler = rendererScheduler,
   ) {}
 
   bind(source: DependencySource<T | undefined>): void {
@@ -138,7 +140,7 @@ export class SxValueBlock<T> {
 
   private ensureScheduled(generation: number): void {
     if (!this.scheduled) {
-      this.scheduled = rendererScheduler.register(() => {
+      this.scheduled = this.scheduler.register(() => {
         if (
           this.destroyed ||
           generation !== this.generation
@@ -301,6 +303,7 @@ export class SxConditionalBlock {
   constructor(
     private readonly anchor: Node,
     private readonly branches: readonly SxConditionalBranch[],
+    private readonly scheduler: RendererScheduler = rendererScheduler,
   ) {}
 
   bind(): void {
@@ -382,7 +385,7 @@ export class SxConditionalBlock {
 
   private ensureScheduled(generation: number): void {
     if (!this.scheduled) {
-      this.scheduled = rendererScheduler.register(() => {
+      this.scheduled = this.scheduler.register(() => {
         if (this.destroyed || generation !== this.generation) {
           return;
         }
@@ -509,6 +512,7 @@ export class SxKeyedBlock<T> {
     private readonly factory: SxCollectionBlockFactory<T>,
     private readonly trackBy: SxTrackBy<T>,
     private readonly emptyFactory?: SxBlockFactory,
+    private readonly scheduler: RendererScheduler = rendererScheduler,
   ) {}
 
   bind(source: SxValueOrExpression<Iterable<T> | undefined>): void {
@@ -600,7 +604,7 @@ export class SxKeyedBlock<T> {
 
   private ensureScheduled(generation: number): void {
     if (!this.scheduled) {
-      this.scheduled = rendererScheduler.register(() => {
+      this.scheduled = this.scheduler.register(() => {
         if (
           this.destroyed ||
           generation !== this.generation
@@ -748,8 +752,9 @@ export function ɵcreateSxValueBlock<T>(
   anchor: Node,
   source: DependencySource<T | undefined>,
   factory: SxValueBlockFactory<T>,
+  scheduler?: RendererScheduler,
 ): SxValueBlock<T> {
-  const block = new SxValueBlock(anchor, factory);
+  const block = new SxValueBlock(anchor, factory, scheduler);
   // A nested block created inside an enclosing factory body registers with
   // the active construction frame, so a throw from the enclosing factory
   // destroys it instead of leaving it subscribed to detached anchors.
@@ -761,8 +766,9 @@ export function ɵcreateSxValueBlock<T>(
 export function ɵcreateSxConditionalBlock(
   anchor: Node,
   branches: readonly SxConditionalBranch[],
+  scheduler?: RendererScheduler,
 ): SxConditionalBlock {
-  const block = new SxConditionalBlock(anchor, branches);
+  const block = new SxConditionalBlock(anchor, branches, scheduler);
   registerSxConstruction(block);
   block.bind();
   return block;
@@ -824,12 +830,14 @@ export function ɵcreateSxKeyedBlock<T>(
   factory: SxCollectionBlockFactory<T>,
   trackBy: SxTrackBy<T> = (_index, item) => item,
   emptyFactory?: SxBlockFactory,
+  scheduler?: RendererScheduler,
 ): SxKeyedBlock<T> {
   const block = new SxKeyedBlock(
     anchor,
     factory,
     trackBy,
     emptyFactory,
+    scheduler,
   );
   registerSxConstruction(block);
   block.bind(source);

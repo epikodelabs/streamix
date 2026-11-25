@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import ts from "typescript";
 import {
   createStreamixProgram,
+  renameVirtualFile,
   createTokenSourceMap,
   findStreamixProgramConfig,
   injectIntrospectionActivation,
@@ -94,12 +95,12 @@ export async function generateReactProject(workspaceRoot: string, sourceRoot: st
     // rename tolerates a first-run missing output, and a failure before the
     // swap leaves the previous generation serving untouched.
     try {
-      await rename(output, backup);
+      await renameVirtualFile(rename, output, backup);
       backedUp = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    await rename(staging, output);
+    await renameVirtualFile(rename, staging, output);
     swapped = true;
     // The virtual tsconfig belongs to the generation: install it atomically
     // after the swap, and treat any failure until here as uncommitted so the
@@ -126,7 +127,7 @@ export async function generateReactProject(workspaceRoot: string, sourceRoot: st
       // Discard the uncommitted tree (it may have replaced the live one) and
       // put the last committed generation back, byte for byte.
       if (swapped) await rm(output, { force: true, recursive: true });
-      await rename(backup, output);
+      await renameVirtualFile(rename, backup, output);
       backedUp = false;
     }
     throw error;
@@ -158,7 +159,7 @@ async function sweepAbandonedTransactions(output: string): Promise<void> {
     try {
       await access(output);
     } catch {
-      await rename(backups[0], output);
+      await renameVirtualFile(rename, backups[0], output);
       restored = true;
     }
   }
@@ -191,7 +192,7 @@ async function writeFileAtomic(path: string, contents: string | Buffer): Promise
   const temporary = `${path}.sx-tmp-${randomUUID()}`;
   try {
     await writeFile(temporary, contents);
-    await rename(temporary, path);
+    await renameVirtualFile(rename, temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }
