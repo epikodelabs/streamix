@@ -16,6 +16,9 @@ describe("React compiler unsafe reactive writes", () => {
   for (const mutation of [
     'form[name] = "after"',
     'form.value.name = "after"',
+    '(form.value).name = "after"',
+    'form!.value.name = "after"',
+    'form["value"].name = "after"',
     'count.value = 1',
     'result.name++',
     'delete state.name',
@@ -32,6 +35,19 @@ describe("React compiler unsafe reactive writes", () => {
         .toEqual([jasmine.stringMatching(/Unsupported reactive write/)]);
     });
   }
+
+  it("leaves chained scope writes to the scope setters", () => {
+    const result = transformReactJsx(`
+      import { scope } from "@epikodelabs/streamix";
+      export function App() {
+        const state = scope({ count: 0, value: 0 });
+        return <button onClick={() => run(state.count = state.value = 1)}>run</button>;
+      }
+    `, "chained-scope.tsx");
+
+    expect(result.diagnostics.filter(d => d.category === "error")).toEqual([]);
+    expect(result.code).toContain("state.count = state.value = 1");
+  });
 
   it("allows ordinary property writes on a shadowing local and explicit source updates", () => {
     const result = transformReactJsx(source(`() => {

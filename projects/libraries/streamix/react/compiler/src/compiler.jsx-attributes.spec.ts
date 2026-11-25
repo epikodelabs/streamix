@@ -91,6 +91,24 @@ describe("React JSX attribute contracts", () => {
     expect(result.code).toContain('ref={__streamixBinding');
   });
 
+  it("accepts typed and createRef-backed ref atoms without a program", () => {
+    const typed = compile(`
+      import { atom } from "@epikodelabs/streamix";
+      type RefObject<T> = { current: T | null };
+      const ref = atom<RefObject<HTMLDivElement>>(null);
+      export function View() { return <div ref={ref} />; }
+    `);
+    expect(typed.diagnostics.filter(diagnostic => diagnostic.category === "error")).toEqual([]);
+
+    const factory = compile(`
+      import { atom } from "@epikodelabs/streamix";
+      import { createRef } from "react";
+      const ref = atom(createRef<HTMLDivElement>());
+      export function View() { return <div ref={ref.value} />; }
+    `);
+    expect(factory.diagnostics.filter(diagnostic => diagnostic.category === "error")).toEqual([]);
+  });
+
   it("preserves valid native refs and component ref transport", () => {
     const valid = compile(`
       import { atom } from "@epikodelabs/streamix";

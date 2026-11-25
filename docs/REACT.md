@@ -122,8 +122,16 @@ export function Page() {
 }
 ```
 
-Use `atomRef(source)` when passing an atom to a custom element or third-party
-component whose boundary cannot be proven by the compiler.
+`atomRef(source)` is the default explicit way to pass the source object rather
+than its value. Use it for custom elements, third-party components, and any
+boundary the compiler cannot prove; a bare atom remains an implicit shorthand
+only at capitalized React component boundaries.
+
+Compiled handlers and derived formulas lower an atom argument when the
+parameter expects a value. A call argument keeps the atom when the parameter is
+typed as a Streamix source (`Readable`, `Writable`, `DependencySource`) or the
+call is a known source API such as `pipe(source)`, `read(source)`, or
+`useWritable(source)`.
 
 ```tsx
 // Explicit transport across an unproven boundary.
