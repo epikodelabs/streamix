@@ -135,6 +135,12 @@ write(status, 'Updated');
 sendToThirdPartyComponent(atomRef(status));
 ```
 
+`atomRef` is the default explicit atom transport. The template compiler
+preserves the raw atom inside `atomRef`, so `register(atomRef(status))` passes
+the source itself; a scope member such as `atomRef(model.count)` passes
+`model.get('count')`. Arguments of other source APIs (`pipe`, `useWritable`,
+...) keep the atom too; ordinary call arguments remain values.
+
 For server rendering, render `renderAtomSnapshotScript()` beside the Vue app
 and call `hydrateAtomSnapshotFromDocument()` before client mounting. This
 transfers named Streamix values without creating a second client store.

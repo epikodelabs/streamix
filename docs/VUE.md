@@ -87,6 +87,14 @@ import { read, write } from '@epikodelabs/streamix/vue';
 write(form, { ...read(form), name: 'Grace' });
 ```
 
+Chained scope assignments publish every target from right to left and evaluate
+the right-hand value once. The expression still evaluates to the assigned
+value.
+
+```vue
+<button @click="state.count = state.value = 1">Sync</button>
+```
+
 ## 5. Derive values
 
 ```vue
@@ -172,6 +180,18 @@ bridge.dispose();
 Use `read`, `write`, and `atomRef` in timers, third-party callbacks, dynamic
 paths, and other code outside Vue's tracked setup/render path.
 
+`atomRef(source)` is the default explicit atom transport: it passes the source
+object itself, while `read(source)` and `.value` read values. The template and
+formula compilers also keep the atom in arguments of source APIs such as
+`pipe(source)` or `useWritable(source)`; other call arguments are values. The
+Vue compiler does not run a full type checker, so user-defined methods with
+source-typed parameters still need `atomRef`. Inside `atomRef`, scope members
+pass the backing atom such as `model.get('count')`:
+
+```vue
+<button @click="register(atomRef(status))">Register</button>
+```
+
 `onMounted(() => console.log(count))` logs the atom's current value when the
 component mounts. The same snapshot read works in `watchEffect()` callbacks.
 Read a Vue ref from `useIterable(count)` inside the watcher to track atom updates.
@@ -189,7 +209,6 @@ Assume `total` is a derived atom, `form` is an atom holding an object with a
 | `@click="form.value.name = 'Ada'"` | Writing through `.value` would mutate the current snapshot without publishing a replacement. | Use `@click="form.name = 'Ada'"` for a writable plain-object atom. |
 | `<input type="checkbox" v-model="profile.subscribed">` | Streamix's native `v-model` lowering for scope fields has no checkbox mapping. | Bind `:checked="profile.subscribed"` and write the checked value in an `@change` handler. |
 | `<input v-model="profile.name" @input="onInput">` | The compiled scope binding already uses `@input` for write-back. | Use `v-model` on its own, or use `:value` and one `@input` handler that updates the scope. |
-| `@click="state.count = state.value = 1"` | The compiler cannot lower two scope writes in one chained assignment. | Call `state.set('value', 1)` followed by `state.set('count', 1)`. |
 
 ## DevTools
 

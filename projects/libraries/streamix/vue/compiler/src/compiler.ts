@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 export interface VueSfcDiagnostic {
   readonly category: 'error' | 'warning';
@@ -107,6 +107,12 @@ interface ScopeMemberRead {
   readonly scope: string;
   /** Dotted member path below the scope, for example `profile.name`. */
   readonly path: readonly string[];
+  /**
+   * The read is an argument of a method that expects a source (including
+   * `atomRef(...)`), so it names the backing atom instead of reading its
+   * value. It must not allocate or use a value bridge.
+   */
+  readonly sourceArgument?: boolean;
 }
 
 interface ScopeMemberWrite {
@@ -115,12 +121,27 @@ interface ScopeMemberWrite {
   readonly scope: string;
   readonly path: readonly string[];
   readonly rhs: string;
+  /** The assignment result is consumed, so the write must return the value. */
+  readonly valueUsed?: boolean;
+  /** Quote of the containing template attribute, for generated accessors. */
+  readonly attribute?: string;
+}
+
+interface SourceScopeWrite {
+  readonly scope: string;
+  readonly path: readonly string[];
+}
+
+interface ChainedWriteEdit extends SpanEdit {
+  readonly scopeWrites: readonly SourceScopeWrite[];
+  readonly atomFields: number;
 }
 
 interface TemplateUsage {
   readonly reads: readonly ScopeMemberRead[];
   readonly writes: readonly ScopeMemberWrite[];
   readonly atomFieldEdits: readonly SpanEdit[];
+  readonly chainedWrites: readonly ChainedWriteEdit[];
 }
 
 const STREAMIX_MODULE = /^@epikodelabs\/streamix(?:\/|$)/;
@@ -129,6 +150,7 @@ const BRIDGE_PREFIX = '__sx_';
 /** Composables the compiler emits; the import inserter only ships used ones. */
 const BRIDGE_COMPOSABLES = new Set(['useIterable', 'useScope', 'useScopeMember', 'useWritable']);
 const WRITE_ATOM_FIELD = '__streamixWriteAtomField';
+const WRITE_VALUE = '__streamixWriteValue';
 
 /** v-model element/prop mapping, mirroring the Angular two-way allow-list. */
 const V_MODEL_NATIVE: Readonly<Record<string, { prop: string; event: string; value: string }>> = {
@@ -246,8 +268,13 @@ export function transformVueSfc(
   diagnostics.push(...unsupportedTemplateDiagnostics(template, templateOffset, declarations, localsAt));
   diagnostics.push(...readonlyTemplateDiagnostics(template, templateOffset, declarations, localsAt));
   const templateUsage = collectTemplateUsage(template, declarations, localsAt);
-  const usesAtomFieldWriter = templateUsage.atomFieldEdits.length > 0;
-  diagnostics.push(...generatedNameDiagnostics(scriptContent, scriptOffset, declarations, usesAtomFieldWriter));
+  const usesAtomFieldWriter = templateUsage.atomFieldEdits.length > 0 ||
+    templateUsage.chainedWrites.some(write => write.atomFields > 0);
+  const usesValueWriter = templateUsage.chainedWrites.some(write => write.scopeWrites.length > 0) ||
+    templateUsage.writes.some(write => write.valueUsed);
+  diagnostics.push(...generatedNameDiagnostics(
+    scriptContent, scriptOffset, declarations, usesAtomFieldWriter, usesValueWriter,
+  ));
   const vModelBindings = collectVModelScopeBindings(template, declarations, localsAt);
   const usage = templateUsage;
   const scopes = declarations.filter(
@@ -258,7 +285,10 @@ export function transformVueSfc(
   const bridgedScopes: Record<string, readonly string[]> = {};
 
   const scriptEdits: SpanEdit[] = [];
-  const templateEdits: SpanEdit[] = [...templateUsage.atomFieldEdits];
+  const templateEdits: SpanEdit[] = [
+    ...templateUsage.atomFieldEdits,
+    ...templateUsage.chainedWrites,
+  ];
 
   // Keep authored declarations as raw Streamix sources. Vue-facing bindings
   // are separate names, so `derived(() => price * quantity)` still closes
@@ -281,7 +311,11 @@ export function transformVueSfc(
     scriptEdits.push(edit);
   }
 
-  const writeSpans = [...templateUsage.writes, ...templateUsage.atomFieldEdits];
+  const writeSpans = [
+    ...templateUsage.writes,
+    ...templateUsage.atomFieldEdits,
+    ...templateUsage.chainedWrites,
+  ];
   for (const read of collectTemplateReactiveReads(template, reactive, localsAt)) {
     // A scope write replaces its complete expression. Its RHS is rewritten as
     // part of that replacement, so an independent nested edit would shift the
@@ -334,6 +368,11 @@ export function transformVueSfc(
   };
   for (const read of usage.reads) rememberPathSpan(read.scope, read.path, read);
   for (const write of usage.writes) rememberPathSpan(write.scope, write.path, write);
+  for (const chain of usage.chainedWrites) {
+    for (const write of chain.scopeWrites) {
+      rememberPathSpan(write.scope, write.path, chain);
+    }
+  }
   for (const model of vModelBindings) {
     rememberPathSpan(model.scope, model.path, { start: model.start, end: model.end });
   }
@@ -366,8 +405,15 @@ export function transformVueSfc(
     }
     paths.add(path.join('.'));
   };
-  for (const read of usage.reads) addUsedPath(read.scope, read.path);
+  // A source argument names the backing atom, so it needs the scope accessor
+  // rather than a value bridge.
+  for (const read of usage.reads) {
+    if (!read.sourceArgument) addUsedPath(read.scope, read.path);
+  }
   for (const write of usage.writes) addUsedPath(write.scope, write.path);
+  for (const chain of usage.chainedWrites) {
+    for (const write of chain.scopeWrites) addUsedPath(write.scope, write.path);
+  }
   for (const model of vModelBindings) addUsedPath(model.scope, model.path);
 
   const bridgedPaths = new Map<string, Set<string>>();
@@ -449,6 +495,23 @@ export function transformVueSfc(
     if (!scope) continue;
 
     const resolution = resolveScopePath(scope.members, read.path);
+    if (read.sourceArgument) {
+      if (resolution.kind !== 'source' || resolution.depth !== read.path.length) {
+        diagnostics.push({
+          category: 'error',
+          start: templateOffset + read.start,
+          length: read.end - read.start,
+          message: `A source argument requires a scope member backed by a Streamix source: ${JSON.stringify(scopeLabel(read.scope, read.path))}.`,
+        });
+        continue;
+      }
+      templateEdits.push({
+        start: read.start,
+        end: read.end,
+        replacement: scopePathAccess(read.scope, read.path),
+      });
+      continue;
+    }
     if (resolution.kind !== 'source') continue;
 
     const prefix = read.path.slice(0, resolution.depth);
@@ -514,10 +577,16 @@ export function transformVueSfc(
       continue;
     }
 
+    const accessor = scopePathAccess(write.scope, write.path);
+    const safeAccessor = write.attribute === "'"
+      ? accessor.replaceAll("'", '&#39;')
+      : accessor;
     templateEdits.push({
       start: write.start,
       end: write.end,
-      replacement: `${scopeSetCall(write.scope, write.path)}${write.rhs})`,
+      replacement: write.valueUsed
+        ? `${WRITE_VALUE}(${safeAccessor}, ${write.rhs})`
+        : `${scopeSetCall(write.scope, write.path)}${write.rhs})`,
     });
   }
 
@@ -612,7 +681,12 @@ export function transformVueSfc(
   ].sort((left, right) => right.start - left.start);
 
   const firstPass = applyMappedEdits(source, templateAndScriptEdits);
-  const runtimeImport = withRuntimeImport(firstPass.code, templateAndScriptEdits.length > 0, usesAtomFieldWriter);
+  const runtimeImport = withRuntimeImport(
+    firstPass.code,
+    templateAndScriptEdits.length > 0,
+    usesAtomFieldWriter,
+    usesValueWriter,
+  );
   const final = runtimeImport.insertion
     ? insertMappedText(firstPass, runtimeImport.insertion.offset, runtimeImport.insertion.text)
     : firstPass;
@@ -686,6 +760,20 @@ function unsupportedTemplateDiagnostics(
     const shadowed = (node: ts.Node, root: string): boolean =>
       localsAt(sourceOffset(node.getStart(file) - prefix)).has(root) ||
       isShadowedIn(node, file, root);
+    const isSupportedWriteChain = (outer: ts.BinaryExpression): boolean => {
+      if (!span.event) return false;
+      let current: ts.Expression = outer;
+      let links = 0;
+      while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const scopeTarget = scopeMemberChain(current.left, scopes);
+        const scoped = !!scopeTarget && !shadowed(current.left, scopeTarget.scope);
+        const fieldTarget = templateAtomFieldTarget(current, span, atoms, shadowed);
+        if (!scoped && !fieldTarget) return false;
+        links += 1;
+        current = current.right;
+      }
+      return links > 1;
+    };
     const visit = (node: ts.Node): void => {
       const atomField = templateAtomFieldTarget(node, span, atoms, shadowed);
       if (atomField && shadowed(node, WRITE_ATOM_FIELD)) {
@@ -742,7 +830,7 @@ function unsupportedTemplateDiagnostics(
             }
             return ts.forEachChild(child, containsNestedWrite) ?? false;
           };
-          if (containsNestedWrite(node.right)) {
+          if (containsNestedWrite(node.right) && !isSupportedWriteChain(node)) {
             add(sourceOffset(node.getStart(file) - prefix), node.end - node.getStart(file),
             'Nested scope assignments are unsupported. Use separate statements for the writes.');
           }
@@ -832,6 +920,7 @@ function generatedNameDiagnostics(
   scriptOffset: number,
   declarations: readonly ReactiveDeclaration[],
   usesAtomFieldWriter: boolean,
+  usesValueWriter: boolean,
 ): readonly VueSfcDiagnostic[] {
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true);
   const existing = new Set<string>();
@@ -879,6 +968,7 @@ function generatedNameDiagnostics(
   // bind generated calls to authored code.
   generated.push(...BRIDGE_COMPOSABLES);
   if (usesAtomFieldWriter) generated.push(WRITE_ATOM_FIELD);
+  if (usesValueWriter) generated.push(WRITE_VALUE);
 
   return [...new Set(generated)].filter(name => existing.has(name)).map(name => ({
     category: 'error' as const,
@@ -983,7 +1073,12 @@ function applyEdits(source: string, edits: readonly SpanEdit[]): string {
   return result;
 }
 
-function withRuntimeImport(source: string, installed: boolean, usesAtomFieldWriter: boolean): { insertion?: { offset: number; text: string } } {
+function withRuntimeImport(
+  source: string,
+  installed: boolean,
+  usesAtomFieldWriter: boolean,
+  usesValueWriter: boolean,
+): { insertion?: { offset: number; text: string } } {
   if (!installed) return {};
 
   // Read the *transformed* SFC descriptor rather than looking for a raw
@@ -1021,6 +1116,7 @@ function withRuntimeImport(source: string, installed: boolean, usesAtomFieldWrit
   // Stable emission order, independent of where the calls appear in the script.
   const required = [...BRIDGE_COMPOSABLES].filter(name => used.has(name) && !imported.has(name));
   if (usesAtomFieldWriter && !imported.has(WRITE_ATOM_FIELD)) required.push(WRITE_ATOM_FIELD);
+  if (usesValueWriter && !imported.has(WRITE_VALUE)) required.push(WRITE_VALUE);
   if (required.length === 0) return {};
   const statement = `\nimport { ${required.join(', ')} } from "@epikodelabs/streamix/vue";\n`;
   // TypeScript only honors `@ts-check` / `@ts-nocheck` within leading
@@ -1432,6 +1528,9 @@ function isSourceApiReceiver(node: ts.Identifier, valueMembers?: ReadonlySet<str
 
 /** Only value references are rewritten, never types, declarations or keys. */
 function isValueIdentifier(node: ts.Identifier, valueMembers?: ReadonlySet<string>): boolean {
+  // Methods that expect a source (`pipe(atom)`, `atomRef(atom)`,
+  // `useWritable(atom)`, ...) receive the atom, not its current value.
+  if (isSourceArgument(node)) return false;
   const parent = node.parent;
   if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
   // Source API access is object access, not a plain value read. Authored
@@ -1646,6 +1745,7 @@ function collectTemplateUsage(
   const reads: ScopeMemberRead[] = [];
   const writes: ScopeMemberWrite[] = [];
   const atomFieldEdits: SpanEdit[] = [];
+  const chainedWrites: ChainedWriteEdit[] = [];
 
   for (const span of template.expressions) {
     const { expression, sourceOffset } = span;
@@ -1655,7 +1755,72 @@ function collectTemplateUsage(
     const shadowed = (node: ts.Node, name: string): boolean =>
       shadowedName(sourceOffset(node.getStart(file) - prefix), name) ||
       isShadowedIn(node, file, name);
+    type ChainTarget =
+      | { readonly kind: 'scope'; readonly scope: string; readonly path: readonly string[] }
+      | { readonly kind: 'field'; readonly root: string; readonly fields: readonly string[] };
+    const collectChainedWrite = (
+      node: ts.BinaryExpression,
+    ): { targets: ChainTarget[]; value: ts.Expression } | undefined => {
+      const targets: ChainTarget[] = [];
+      let current: ts.Expression = node;
+      while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const scopeTarget = scopeMemberChain(current.left, scopeNames);
+        if (scopeTarget && !shadowed(current.left, scopeTarget.scope)) {
+          targets.push({ kind: 'scope', scope: scopeTarget.scope, path: scopeTarget.path });
+          current = current.right;
+          continue;
+        }
+        const fieldTarget = templateAtomFieldTarget(current, span, atoms, shadowed);
+        if (fieldTarget) {
+          targets.push({ kind: 'field', root: fieldTarget.root.text, fields: fieldTarget.fields });
+          current = current.right;
+          continue;
+        }
+        return undefined;
+      }
+      return targets.length > 1 ? { targets, value: current } : undefined;
+    };
     const visit = (node: ts.Node): void => {
+      if (span.event && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        // Chained reactive writes evaluate the right-hand value once and
+        // publish every target from right to left, returning the value.
+        const chained = collectChainedWrite(node);
+        if (chained) {
+          const valueStart = chained.value.getStart(file) - prefix;
+          const valueText = expression.slice(valueStart, chained.value.end - prefix);
+          const valueLocals = (offset: number, name: string) => shadowedName(sourceOffset(offset), name);
+          const valueReads: ScopeMemberRead[] = [];
+          const rewrittenValue = rewriteReactiveReadsInText(
+            rewriteReadsInText(valueText, declarations, valueReads, valueStart, valueLocals),
+            reactiveNames,
+            valueStart,
+            valueLocals,
+          );
+          reads.push(...valueReads.map(read => ({
+            ...read, start: sourceOffset(read.start), end: sourceOffset(read.end),
+          })));
+          let replacement = rewrittenValue;
+          const scopeWrites: SourceScopeWrite[] = [];
+          let atomFields = 0;
+          for (const target of [...chained.targets].reverse()) {
+            if (target.kind === 'scope') {
+              scopeWrites.push({ scope: target.scope, path: target.path });
+              replacement = `${WRITE_VALUE}(${scopePathAccess(target.scope, target.path)}, ${replacement})`;
+            } else {
+              atomFields += 1;
+              replacement = `${WRITE_ATOM_FIELD}(${target.root}, ${JSON.stringify(target.fields)}, ${replacement})`;
+            }
+          }
+          chainedWrites.push({
+            start: sourceOffset(node.getStart(file) - prefix),
+            end: sourceOffset(node.end - prefix),
+            replacement: span.attribute ? escapeTemplateAttribute(replacement, span.attribute) : replacement,
+            scopeWrites,
+            atomFields,
+          });
+          return;
+        }
+      }
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const field = templateAtomFieldTarget(node, span, atoms, shadowed);
         if (field) {
@@ -1691,8 +1856,23 @@ function collectTemplateUsage(
             scope: target.scope,
             path: target.path,
             rhs: span.attribute ? escapeTemplateAttribute(rewritten, span.attribute) : rewritten,
+            valueUsed: assignmentValueUsed(node),
+            attribute: span.attribute,
           });
           // Nested assignments require explicit sequencing, not overlapping edits.
+          return;
+        }
+      }
+      if (isSourceArgument(node)) {
+        const sourceArgumentChain = scopeMemberChain(node, scopeNames);
+        if (sourceArgumentChain && !shadowed(node, sourceArgumentChain.scope)) {
+          reads.push({
+            start: sourceOffset(node.getStart(file) - prefix),
+            end: sourceOffset(node.end - prefix),
+            scope: sourceArgumentChain.scope,
+            path: sourceArgumentChain.path,
+            sourceArgument: true,
+          });
           return;
         }
       }
@@ -1712,7 +1892,30 @@ function collectTemplateUsage(
     };
     visit(file);
   }
-  return { reads, writes, atomFieldEdits };
+  return { reads, writes, atomFieldEdits, chainedWrites };
+}
+
+/** Whether an assignment expression's result is consumed by its parent. */
+function assignmentValueUsed(expression: ts.Expression): boolean {
+  let current: ts.Node = expression;
+  let parent = current.parent;
+  while (parent && (
+    ts.isParenthesizedExpression(parent) ||
+    ts.isAsExpression(parent) ||
+    ts.isTypeAssertionExpression(parent) ||
+    ts.isNonNullExpression(parent) ||
+    ts.isSatisfiesExpression(parent)
+  )) {
+    current = parent;
+    parent = parent.parent;
+  }
+  if (!parent) return true;
+  if (ts.isExpressionStatement(parent)) return false;
+  if (ts.isVoidExpression(parent)) return false;
+  if (ts.isBinaryExpression(parent) &&
+      parent.operatorToken.kind === ts.SyntaxKind.CommaToken &&
+      parent.right !== current) return false;
+  return true;
 }
 
 /** Script events can contain statements; most directive values are expressions. */
@@ -1776,6 +1979,20 @@ function rewriteReadsInText(
         !shadowedName(absoluteStart + start, chain.scope) &&
         !isShadowedIn(node, file, chain.scope)) {
       const end = node.end - prefix;
+      // Methods that expect a source receive the backing atom accessor, not a
+      // value bridge.
+      if (isSourceArgument(node)) {
+        const scope = scopes.get(chain.scope)!;
+        const resolution = resolveScopePath(scope.members, chain.path);
+        if (resolution.kind === 'source' && resolution.depth === chain.path.length) {
+          edits.push({
+            start,
+            end,
+            replacement: scopePathAccess(chain.scope, chain.path),
+          });
+        }
+        return;
+      }
       reads.push({ start: absoluteStart + start, end: absoluteStart + end,
         scope: chain.scope, path: chain.path });
 

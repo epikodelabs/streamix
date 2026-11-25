@@ -4,4 +4,7 @@ export * from './ssr-snapshot';
 export * from './useIterable';
 export * from './useWritable';
 export * from './useScope';
-export { ɵwriteAtomField as __streamixWriteAtomField } from '@epikodelabs/streamix';
+export {
+  ɵwriteAtomField as __streamixWriteAtomField,
+  ɵwriteValue as __streamixWriteValue,
+} from '@epikodelabs/streamix';

@@ -69,6 +69,35 @@ module.exports = function streamixVueLanguagePlugin(ctx) {
       }
       return false;
     };
+    // The build keeps source objects in arguments of APIs that expect a
+    // source. Mirror that here so the editor does not invent `.value` reads
+    // inside `pipe(atom)`, `useWritable(atom)`, or `atomRef(atom)`.
+    const FREE_SOURCE_APIS = new Set(["get", "set", "read", "write", "from", "concat"]);
+    const SOURCE_ARGUMENT_APIS = {
+      pipe: [0], gate: [0], correlate: [0], concat: "all", from: [0],
+      toAsyncIterable: [0], firstValueFrom: [0], lastValueFrom: [0],
+      get: [0], set: [0], read: [0], write: [0], atomRef: [0],
+      useAtomValue: [0], useWritable: [0], useIterable: [0], useScope: [0],
+      useScopeMember: [0], createIterableBridge: [0], useStreamixSource: [0],
+      asReadable: [0], registerWithCurrentScope: [0],
+      onAtomDirtyChange: [0], onAtomEmit: [0],
+    };
+    const isSourceArgument = node => {
+      for (let current = node, parent = current.parent; parent; current = parent, parent = parent.parent) {
+        if (ts.isStatement(parent) || ts.isSourceFile(parent) || ts.isTypeNode(parent) ||
+            ts.isFunctionLike(parent)) return false;
+        if (!ts.isCallExpression(parent)) continue;
+        const index = parent.arguments.indexOf(current);
+        if (index < 0) return false;
+        const callee = parent.expression;
+        const name = ts.isIdentifier(callee) ? callee.text
+          : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+        if (!name || (ts.isPropertyAccessExpression(callee) && FREE_SOURCE_APIS.has(name))) return false;
+        const positions = SOURCE_ARGUMENT_APIS[name];
+        return positions === "all" || (!!positions && positions.includes(index));
+      }
+      return false;
+    };
     const rewriteCallback = (callback, node = callback.body) => {
       // The outer traversal will visit nested derived calls separately. Do not
       // descend here or their atom reads receive the same edit twice.
@@ -82,7 +111,7 @@ module.exports = function streamixVueLanguagePlugin(ctx) {
         if (ts.isIdentifier(reader) && callback.parameters.some(parameter =>
           ts.isIdentifier(parameter.name) && parameter.name.text === reader.text)) return;
       }
-      if (ts.isIdentifier(node) && atoms.has(node.text) &&
+      if (ts.isIdentifier(node) && atoms.has(node.text) && !isSourceArgument(node) &&
           isValueRead(node) && !shadowed(node, callback, node.text)) {
         const shorthand = ts.isShorthandPropertyAssignment(node.parent);
         edits.push({ start: node.getStart(file), end: node.end,
