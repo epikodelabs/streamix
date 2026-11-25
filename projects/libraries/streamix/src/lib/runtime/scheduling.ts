@@ -71,6 +71,15 @@ export class DefaultScheduler implements Scheduler {
     this.siftUp(this.heap.length - 1);
   }
 
+  private compactHeap(): void {
+    if (this.queuedCount === 0) {
+      this.heap.length = 0;
+    } else if (this.heap.length > 64 && this.heap.length > 2 * this.queuedCount) {
+      this.heap = this.heap.filter(entry => entry.node !== undefined);
+      for (let i = (this.heap.length >>> 1) - 1; i >= 0; i--) this.siftDown(i);
+    }
+  }
+
   private heapPop(): QueueEntry | undefined {
     const last = this.heap.pop();
     if (last === undefined) return undefined;
@@ -124,6 +133,7 @@ export class DefaultScheduler implements Scheduler {
     this.queuedEntries.delete(node);
     node.queued = false;
     this.queuedCount--;
+    this.compactHeap();
     this.isFlushing = true;
     try {
       node.flush();
@@ -156,6 +166,7 @@ export class DefaultScheduler implements Scheduler {
     this.queuedEntries.delete(node);
     node.queued = false;
     this.queuedCount = Math.max(0, this.queuedCount - 1);
+    this.compactHeap();
   }
 
   get isDirty(): boolean { return this.queuedCount > 0; }
@@ -186,20 +197,26 @@ export class RuntimeScheduling {
       callbackFailed = true;
       throw error;
     } finally {
-      this.transactionDepth--;
-      if (this.transactionDepth === 0) {
-        const finalizers = Array.from(this.transactionFinalizers);
-        this.transactionFinalizers.clear();
-        // A failing finalizer must not prevent other atoms from releasing
-        // transaction-local state, or strand dirty nodes in the scheduler.
+      if (this.transactionDepth > 1) {
+        this.transactionDepth--;
+      } else {
+        // Keep writes batched until all finalizers, including those registered
+        // by nested transactions, have finished.
         let firstError: unknown;
         let failed = false;
-        for (const finalize of finalizers) {
-          try {
-            finalize();
-          } catch (error) {
-            if (!failed) { firstError = error; failed = true; }
+        try {
+          while (this.transactionFinalizers.size) {
+            const finalizers = [...this.transactionFinalizers];
+            this.transactionFinalizers.clear();
+            for (const finalize of finalizers) {
+              try { finalize(); }
+              catch (error) {
+                if (!failed) { firstError = error; failed = true; }
+              }
+            }
           }
+        } finally {
+          this.transactionDepth--;
         }
         try {
           this.scheduler.flush();

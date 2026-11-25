@@ -36,49 +36,83 @@ export interface ProducerCompletion {
   onDispose?(listener: () => void): () => void;
 }
 
+type CompletionBinding = { completed: boolean; unsubscribe?: () => void };
+
+function invokeObserver(callback?: () => void): void {
+  try { callback?.(); } catch { /* An observer cannot prevent lifecycle cleanup. */ }
+}
+
 class CompletionSlot implements ProducerCompletion {
-  constructor(private readonly atom: object) {}
-  private source?: ProducerCompletion;
-  private unsubscribe?: () => void;
+  constructor(private disposed: boolean) {}
+  private binding?: CompletionBinding;
+  private completedBeforeDisposal = false;
   private readonly listeners = new Set<() => void>();
   private readonly disposalListeners = new Set<() => void>();
 
-  get completed(): boolean { return this.source?.completed ?? false; }
+  get completed(): boolean { return this.completedBeforeDisposal || this.binding?.completed === true; }
 
   onDispose(listener: () => void): () => void {
-    const hooks = (this.atom as { _onDispose?: Set<() => void> })._onDispose;
-    hooks?.add(listener);
+    if (this.disposed) {
+      invokeObserver(listener);
+      return () => {};
+    }
     this.disposalListeners.add(listener);
-    return () => {
-      hooks?.delete(listener);
-      this.disposalListeners.delete(listener);
-    };
+    return () => { this.disposalListeners.delete(listener); };
   }
 
   dispose(): void {
-    const hooks = (this.atom as { _onDispose?: Set<() => void> })._onDispose;
-    for (const listener of [...this.disposalListeners]) {
-      hooks?.delete(listener);
-      try { listener(); } catch { /* Disposal observers cannot interrupt teardown. */ }
-    }
+    if (this.disposed) return;
+    this.completedBeforeDisposal = this.completed;
+    this.disposed = true;
+    const previous = this.binding;
+    this.binding = undefined;
+    this.listeners.clear();
+    const observers = [...this.disposalListeners];
     this.disposalListeners.clear();
+    this.detach(previous);
+    for (const listener of observers) invokeObserver(listener);
   }
 
   onComplete(listener: () => void): () => void {
-    if (this.completed) { try { listener(); } catch {} }
-    else this.listeners.add(listener);
+    if (this.disposed) return () => {};
+    if (this.completed) {
+      invokeObserver(listener);
+      return () => {};
+    }
+    this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
 
   bind(source: ProducerCompletion): void {
-    this.unsubscribe?.();
-    this.source = source;
-    this.unsubscribe = source.onComplete(() => {
+    if (this.disposed) return;
+    // Install the identity before cleanup or registration can call back into the slot.
+    const previous = this.binding;
+    const binding: CompletionBinding = { completed: false };
+    this.binding = binding;
+    this.detach(previous);
+    if (this.binding !== binding) return;
+
+    const complete = () => {
+      if (this.binding !== binding || binding.completed) return;
+      binding.completed = true;
+      this.detach(binding);
       for (const listener of [...this.listeners]) {
-        try { listener(); } catch { /* Completion observers cannot strand cleanup. */ }
+        if (this.binding !== binding) break;
+        if (this.listeners.delete(listener)) invokeObserver(listener);
       }
-      this.listeners.clear();
-    });
+    };
+    const unsubscribe = source.onComplete(complete);
+    if (this.binding !== binding || binding.completed) invokeObserver(unsubscribe);
+    else {
+      binding.unsubscribe = unsubscribe;
+      if (source.completed) complete();
+    }
+  }
+
+  private detach(binding?: CompletionBinding): void {
+    const unsubscribe = binding?.unsubscribe;
+    if (binding) binding.unsubscribe = undefined;
+    invokeObserver(unsubscribe);
   }
 }
 
@@ -90,7 +124,7 @@ export function getProducerCompletion(source: unknown): ProducerCompletion | und
   if (source === null || (typeof source !== "object" && typeof source !== "function")) return undefined;
   let slot = completionSlots.get(source);
   if (!slot) {
-    slot = new CompletionSlot(source);
+    slot = new CompletionSlot((source as { disposed?: boolean }).disposed === true);
     completionSlots.set(source, slot);
   }
   return slot;

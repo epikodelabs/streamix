@@ -1,5 +1,5 @@
 import { asReadable, atom, createSubscription, derived, disposeAsync, DONE, flow, from, fromIterator, hasAtomEmitted, iterate, NEXT, pipe, using } from '@epikodelabs/streamix';
-import { getProducerCompletion } from '../lib/atoms/delivery';
+import { bindProducerCompletion, getProducerCompletion } from '../lib/atoms/delivery';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
@@ -9,6 +9,91 @@ async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
 }
 
 describe('producer completion', () => {
+  it('detaches producer and completion observers when the atom is disposed', async () => {
+    const source = atom(1);
+    const view = asReadable(source);
+    let complete!: () => void;
+    const detach = jasmine.createSpy('detach producer');
+    bindProducerCompletion(source, { completed: false, onComplete(listener) { complete = listener; return detach; } });
+    const completed = jasmine.createSpy('completion observer');
+    const disposed = jasmine.createSpy('disposal observer');
+    const reentrant = jasmine.createSpy('reentrant disposal observer');
+    const late = jasmine.createSpy('late disposal observer');
+    const slot = getProducerCompletion(view)!;
+    slot.onComplete(completed);
+    slot.onDispose!(() => { disposed(); slot.onDispose!(reentrant); });
+
+    await source.dispose();
+    await source.dispose();
+    slot.onDispose!(late);
+    slot.onComplete(completed);
+    complete();
+
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(disposed).toHaveBeenCalledTimes(1);
+    expect(reentrant).toHaveBeenCalledTimes(1);
+    expect(late).toHaveBeenCalledTimes(1);
+    expect(completed).not.toHaveBeenCalled();
+    expect(slot.completed).toBeFalse();
+  });
+
+  it('handles disposal observers added after a terminal failure with no existing slot', () => {
+    const source = atom(1);
+    source.fail(new Error('terminated'), { terminate: true });
+    const slot = getProducerCompletion(source)!;
+    const disposed = jasmine.createSpy('late disposal observer');
+    slot.onDispose!(disposed);
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a completion callback captured before producer replacement', async () => {
+    const source = atom(1);
+    const producer = () => {
+      let complete!: () => void;
+      const detach = jasmine.createSpy('detach producer');
+      return {
+        completed: false, detach, complete: () => complete(),
+        onComplete(listener: () => void) { complete = listener; return detach; },
+      };
+    };
+    const first = producer(), second = producer();
+    bindProducerCompletion(source, first);
+    const slot = getProducerCompletion(source)!;
+    const completed = jasmine.createSpy('completion observer');
+    slot.onComplete(completed);
+
+    bindProducerCompletion(source, second);
+    first.complete();
+    expect(completed).not.toHaveBeenCalled();
+    second.complete();
+    second.complete();
+    await source.dispose();
+    expect(first.detach).toHaveBeenCalledTimes(1);
+    expect(second.detach).toHaveBeenCalledTimes(1);
+    expect(completed).toHaveBeenCalledTimes(1);
+    expect(slot.completed).toBeTrue();
+  });
+
+  it('keeps the new unsubscribe when synchronous completion rebinds the slot', async () => {
+    const source = atom(1);
+    const detachFirst = jasmine.createSpy('detach first');
+    const detachSecond = jasmine.createSpy('detach second');
+    const slot = getProducerCompletion(source)!;
+    slot.onComplete(() => {
+      bindProducerCompletion(source, { completed: false, onComplete: () => detachSecond });
+    });
+    bindProducerCompletion(source, {
+      completed: true,
+      onComplete(listener) { listener(); return detachFirst; },
+    });
+
+    expect(slot.completed).toBeFalse();
+    expect(detachFirst).toHaveBeenCalledTimes(1);
+    expect(detachSecond).not.toHaveBeenCalled();
+    await source.dispose();
+    expect(detachSecond).toHaveBeenCalledTimes(1);
+  });
+
   for (const wrapped of [false, true]) {
     it('delivers the final value before reporting natural cleanup failure, wrapped=' + wrapped, async () => {
       const failure = new Error('producer cleanup failed');
