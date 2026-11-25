@@ -15,9 +15,9 @@ in the runtime's actual behavior (current main / v3 atom & flow model).
 Streamix treats cancellation as a question of **ownership**. A consumer can
 detach without shutting down a source that others still use. When the last
 owner leaves, production stops for flow-backed atoms and shared sources. What
-survives afterwards depends on the source kind: a flow atom is disposed, a
-shared source can reconnect for a new consumer, and a writable atom stays
-alive.
+survives afterwards depends on the source kind: an unfinished flow atom is
+disposed, a naturally completed flow atom retains its final state, a shared
+source can reconnect for a new consumer, and a writable atom stays alive.
 
 | Situation                                 | What happens                                                                         | What you need to do                                                                 |
 | ----------------------------------------- | ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
@@ -58,7 +58,7 @@ What happens after the last consumer leaves depends on the source kind:
 
 | Source kind      | What stops                                       | A later subscriber                                                                                                                       |
 | ---------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Flow-backed atom | The producer stops; the flow atom is disposed    | Gets nothing and does not restart it. `.safeValue` keeps the last value; `.value` throws `Atom has been disposed`.                        |
+| Flow-backed atom | The producer stops; successful state is retained | A later subscriber receives the final value once; it does not restart the producer. `.safeValue` and `.value` retain the final state. |
 | Shared source    | The underlying resource stops; the source stays alive | Gets the current value and reconnects the resource. If the source already completed, it gets the current value but no reconnect.         |
 | Writable atom    | Nothing — the atom stays alive                   | Gets the current value; the atom remains writable.                                                                                       |
 
@@ -378,13 +378,15 @@ consumer observes depends on the source kind:
 
 | Completed source | Late `subscribe()`              | Late `for await` (direct)                  |
 | ---------------- | ------------------------------- | ------------------------------------------ |
-| Flow-backed atom | Nothing — the atom is disposed  | Finishes immediately with `{ done: true }` |
+| Flow-backed atom | The final value once (if any)   | Replays the final value once, then finishes |
 | Shared source    | The current value once (if any) | Finishes immediately; no replay            |
 | `from([...])`    | Replays the whole sequence      | Replays the whole sequence                 |
 
-`flow()` completion disposes the atom, but `.safeValue` still returns the final
-value. `from([...])` deliberately caches its resolved items and replays them
-to late consumers; that is the exception to the “current value only” rule.
+Natural `flow()` completion releases the producer and retains the final atom
+state. It does not require a late consumer to restart production. Explicit
+`dispose()` releases the atom and its observers. `from([...])` deliberately
+caches its resolved items and replays them to late consumers; that is the
+exception to the “current value only” rule.
 
 ### Mapping RxJS error handling
 
@@ -393,8 +395,8 @@ to late consumers; that is the exception to the “current value only” rule.
 | `subscribe(next, error, complete)` | `subscribe(value => …)`; failures through `onError`; completion through iterator `done`                                                                         |
 | An error terminates the stream     | Failure sets `.error`; writable atoms stay usable, flow atoms stop their producer unless `terminateOnError`                                                     |
 | `throwError(err)` as a source      | `throwError(message)` is an **operator** that errors when the source emits                                                                                      |
-| `catchError(() => of(fallback))`   | `catchError(handler)` runs the handler on the first error and completes without a value; wrap the source in a generator to emit a fallback                      |
-| `retry(n)` operator                | `retry(factory, maxRetries = 3, delay = 1000)` restarts the whole factory per attempt; values from failed attempts stay visible; its wait observes cancellation |
+| `catchError(() => of(fallback))`   | `catchError(handler)` consumes a fallback `PipeInput` or completes after a side-effect-only recovery; a later fallback error propagates                    |
+| `retry(n)` factory                 | `retry(factory, maxRetries = 3, delay = 1000)` restarts the whole factory per attempt; values from failed attempts stay visible; its wait observes cancellation |
 | `finalize(cb)`                     | `finalize(cb)` runs on completion, error, or explicit iterator closure                                                                                          |
 | `firstValueFrom` / `lastValueFrom` | Same names; they reject when the source completes without a value                                                                                               |
 
@@ -421,10 +423,11 @@ therefore behaves more like an RxJS `BehaviorSubject` (or a source shared with
 - Cold behaviour lives in the *factory call*: each call to `flow(...)`,
   `interval(...)`, `from(...)`, etc. creates a separate cold-to-hot instance
   with its own producer and state.
-- After the last consumer leaves, an ordinary flow-backed atom is disposed: a
-  later subscriber gets no replay and does not restart the producer
-  (`.safeValue` still exposes the final value). `from([...])` is the exception:
-  it replays its cached sequence.
+- After the last consumer leaves while an ordinary flow-backed producer is
+  unfinished, the atom is disposed and a later subscriber cannot restart it.
+  If the producer completed naturally, the last consumer leaves without
+  disposing the retained state, so a later subscriber receives the final value
+  once. `from([...])` is the exception: it replays its cached sequence.
 
 ### Multicasting
 
