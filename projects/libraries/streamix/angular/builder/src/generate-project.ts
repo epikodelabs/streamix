@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { createStreamixProgram, createTokenSourceMap, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -972,8 +972,8 @@ async function findEntry(root: string): Promise<string | undefined> {
 }
 
 /**
- * Lets authored formulas use local atoms as values (`price * quantity`) while
- * preserving raw Streamix atoms as the actual derived dependencies.
+ * Lowers value reads in formulas and atom arguments to console.log in Angular
+ * callbacks, while preserving explicit source references.
  */
 export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts'): string {
   const file = ts.createSourceFile('component.ts', source, ts.ScriptTarget.Latest, true);
@@ -1061,7 +1061,7 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
         }
         const shared = named && !localFormulas.has(callback);
         const requireExplicitNamedRead = (read: ts.Expression): void => {
-          if (!shared || isArithmeticOperand(read)) return;
+          if (!shared || isArithmeticOperand(read) || isConsoleLogArgument(read, checker)) return;
           const { line, character } = file.getLineAndCharacterOfPosition(read.getStart(file));
           throw new Error(`[streamix] ${fileName}:${line + 1}:${character + 1}: A named derived() formula must read ${read.getText(file)}.value explicitly or use the formula tracker.`);
         };
@@ -1121,6 +1121,16 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
     ts.forEachChild(node, visit);
   };
   visit(file);
+
+  const lowered = new Set(edits.map(edit => edit.start));
+  for (const argument of findCallbackLogArguments(file, '@angular/core', ['afterNextRender', 'effect'], checker)) {
+    const symbol = ts.isIdentifier(argument) ? checker.getSymbolAtLocation(argument) :
+      ts.isPropertyAccessExpression(argument) && argument.expression.kind === ts.SyntaxKind.ThisKeyword
+        ? checker.getSymbolAtLocation(argument.name) : undefined;
+    if (!symbol || !atoms.has(symbol)) continue;
+    const start = argument.getStart(file);
+    if (!lowered.has(start)) edits.push({ start, end: argument.end, replacement: `${argument.getText(file)}.value` });
+  }
 
   let transformed = source;
   for (const edit of edits.sort((left, right) => right.start - left.start)) {

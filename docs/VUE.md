@@ -172,6 +172,10 @@ bridge.dispose();
 Use `read`, `write`, and `atomRef` in timers, third-party callbacks, dynamic
 paths, and other code outside Vue's tracked setup/render path.
 
+`onMounted(() => console.log(count))` logs the atom's current value when the
+component mounts. The same snapshot read works in `watchEffect()` callbacks.
+Read a Vue ref from `useIterable(count)` inside the watcher to track atom updates.
+
 ## Rejected at build time
 
 Assume `total` is a derived atom, `form` is an atom holding an object with a

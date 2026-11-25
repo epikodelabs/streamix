@@ -68,7 +68,7 @@ describe("React non-JSX callback boundaries", () => {
   it("reports bare atom reads inside useMemo, useEffect, and useCallback", () => {
     const cases = [
       { hook: "useMemo", body: `const value = useMemo(() => consume(count), []);` },
-      { hook: "useEffect", body: `useEffect(() => { console.log(count); });` },
+      { hook: "useEffect", body: `useEffect(() => { consume(count); });` },
       { hook: "useCallback", body: `const read = useCallback(() => consume(count), []);` },
     ];
     for (const test of cases) {
@@ -93,9 +93,22 @@ describe("React non-JSX callback boundaries", () => {
   });
 
   it("still reports a standalone read alongside a lowered write", () => {
-    const found = errors(`useEffect(() => { count = count + 1; console.log(count); });`);
+    const found = errors(`useEffect(() => { count = count + 1; consume(count); });`);
     expect(found.length).toBe(1);
     expect(found[0].message).toContain("useEffect");
+  });
+
+  it("lowers console logging in effects and preserves explicit source references", () => {
+    const result = transform(`useEffect(() => { console.log(count, count.value, atomRef(count)); }, []);`);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('console.log(count.value, count.value, atomRef(count))');
+    expect(result.code).toContain('}, []);');
+  });
+
+  it("keeps the explicit boundary for a shadowed console", () => {
+    const result = errors(`const console = { log(value) {} }; useEffect(() => console.log(count), []);`);
+    expect(result.length).toBe(1);
+    expect(result[0].message).toContain('useEffect');
   });
 
   it("keeps JSX handlers and explicit reads on the lowering path", () => {
