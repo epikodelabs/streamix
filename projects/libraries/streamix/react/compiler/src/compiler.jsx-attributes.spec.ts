@@ -76,6 +76,21 @@ describe("React JSX attribute contracts", () => {
     }
   });
 
+  it("subscribes to atoms holding a ref object or callback", () => {
+    const result = compile(`
+      import { atom } from "@epikodelabs/streamix";
+      const callback = atom(() => {});
+      const refObject = atom({ current: null });
+      export function View() {
+        return <><div ref={callback} /><div ref={refObject.value} /></>;
+      }
+    `);
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).toContain('useStreamixSource(callback, "callback")');
+    expect(result.code).toContain('useStreamixSource(refObject, "refObject")');
+    expect(result.code).toContain('ref={__streamixBinding');
+  });
+
   it("preserves valid native refs and component ref transport", () => {
     const valid = compile(`
       import { atom } from "@epikodelabs/streamix";

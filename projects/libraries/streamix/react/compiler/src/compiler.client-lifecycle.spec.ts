@@ -216,7 +216,7 @@ idescribe("React JSX compiler client lifecycle", () => {
   it("keeps assignment callback results while updating the rendered atom", async () => {
     const module = compileGeneratedModule(`
       import { atom } from '@epikodelabs/streamix';
-      export let status = atom('initial');
+      export const status = atom('initial');
       export let assignmentResult;
       export let assignmentCalls = 0;
       function nextValue() { assignmentCalls++; return 'updated'; }
@@ -238,6 +238,43 @@ idescribe("React JSX compiler client lifecycle", () => {
     act(() => root?.unmount());
     root = undefined;
     module.status!.dispose();
+  });
+
+  it("publishes root and nested atom field assignments from events", async () => {
+    const initial = { name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } };
+    const form = atom(initial);
+    const module = compileGeneratedModule(`
+      import { atom } from '@epikodelabs/streamix';
+      const form = atom({ name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } });
+      export let assignmentResult;
+      export let assignmentCalls = 0;
+      function nextName() { assignmentCalls++; return 'Ada'; }
+      function run(value: string) { assignmentResult = value; }
+      export function App() {
+        return <>
+          <button onClick={() => run(form.name = 'Saved')}>{form.name}</button>
+          <button onClick={() => run(form.contact.name = nextName())}>{form.contact.name}</button>
+        </>;
+      }
+    `, () => form);
+    try {
+      await act(async () => { root = createRoot(container); root.render(createElement(module.App)); });
+      const [save, rename] = container.querySelectorAll('button');
+      act(() => save.click());
+      expect(form.value.name).toBe('Saved');
+      expect(form.value.contact).toBe(initial.contact);
+      act(() => rename.click());
+      expect(rename.textContent).toBe('Ada');
+      expect(form.value.contact).not.toBe(initial.contact);
+      expect(form.value.settings).toBe(initial.settings);
+      expect(initial.contact.name).toBe('Grace');
+      expect(module.assignmentResult).toBe('Ada');
+      expect(module.assignmentCalls).toBe(1);
+    } finally {
+      act(() => root?.unmount());
+      root = undefined;
+      await form.dispose();
+    }
   });
 
   it("hydrates the server markup, receives updates, and unsubscribes on unmount", async () => {

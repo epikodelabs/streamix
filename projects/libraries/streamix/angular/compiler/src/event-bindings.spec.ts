@@ -177,6 +177,16 @@ describe('compiled event bindings', () => {
     })).toThrowError(/read-only Streamix source "count"/);
   });
 
+  it('rejects dynamic paths and explicit snapshot mutations under an atom', () => {
+    for (const target of ['form[field]', 'form.value.contact.name']) {
+      expect(() => transformAngularComponentTemplate(
+        `<button (click)="${target} = 'Ada'">Rename</button>`, 'inline.html', {
+          resolveReactiveSource: path => path === 'form' ? 'form' : undefined,
+        },
+      )).toThrowError(/Cannot assign to a member of Streamix source "form"/);
+    }
+  });
+
   it('preserves the values of nested and chained writes', () => {
     const result = transformAngularComponentTemplate(
       '<button (click)="run(count = other = 2)">Add</button>', 'inline.html', {

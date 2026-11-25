@@ -99,7 +99,7 @@ describe("React adoption assessment regressions", () => {
   });
 
   it("reports a read-only JSX increment without mutating its property", () => {
-    const result = transformReactJsx(`const count=atom(0);function App(){return <button onClick={()=>count++}>{count}</button>}`);
+    const result = transformReactJsx(`let count=derived(()=>0);function App(){return <button onClick={()=>count++}>{count}</button>}`);
     expect(result.diagnostics.some(d => d.message.includes("read-only"))).toBe(true);
     expect(result.code).not.toContain("count.value++");
   });

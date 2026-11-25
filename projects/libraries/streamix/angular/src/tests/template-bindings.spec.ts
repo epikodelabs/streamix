@@ -22,6 +22,54 @@ class AtomFieldComponent {
 idescribe('Streamix atom bindings in Angular templates', () => {
   useAngularTestEnvironment();
 
+  it('publishes root and nested atom field assignments from events', () => {
+    const initial = { name: 'Draft', contact: { name: 'Grace' }, settings: { enabled: true } };
+    const compiled = compileSxComponent({
+      componentPath: 'object-field.ts',
+      template: `<button (click)="run(form.name = 'Saved')">Save</button>
+        <button (click)="run(form.contact.name = nextName(form.contact.name))">Rename</button>`,
+      reactiveSourcePaths: { form: 'form' },
+      writableSourcePaths: ['form'],
+    });
+    expect(compiled.usesTemplateWriter).toBeTrue();
+
+    @Component({ template: '' })
+    class HostComponent {
+      readonly form = atom(initial);
+      readonly __sxWrite = ɵsxWriteValue;
+      readonly received: string[] = [];
+      evaluations = 0;
+      nextName(current: string): string {
+        expect(current).toBe('Grace');
+        this.evaluations++;
+        return 'Ada';
+      }
+      run(value: string): void { this.received.push(value); }
+    }
+
+    TestBed.overrideTemplate(HostComponent, compiled.transformedTemplate);
+    const fixture = TestBed.createComponent(HostComponent);
+    const host = fixture.componentInstance;
+    try {
+      fixture.detectChanges();
+      const buttons = fixture.nativeElement.querySelectorAll('button');
+      buttons[0].click();
+      const afterRoot = host.form.value;
+      expect(afterRoot.name).toBe('Saved');
+      expect(afterRoot.contact).toBe(initial.contact);
+      buttons[1].click();
+      expect(host.form.value.contact.name).toBe('Ada');
+      expect(host.form.value.contact).not.toBe(initial.contact);
+      expect(host.form.value.settings).toBe(initial.settings);
+      expect(initial.contact.name).toBe('Grace');
+      expect(host.received).toEqual(['Saved', 'Ada']);
+      expect(host.evaluations).toBe(1);
+    } finally {
+      fixture.destroy();
+      host.form.dispose();
+    }
+  });
+
   it('returns the assigned value to the handler after one write and one RHS evaluation', () => {
     const compiled = compileSxComponent({
       componentPath: 'event-value.ts',

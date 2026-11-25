@@ -76,7 +76,10 @@ function setSubscribed(event: Event) {
 </template>
 ```
 
-If your form is stored in a single atom, replace the whole object from script.
+For a writable plain-object atom, `@click="form.contact.name = 'Ada'"`
+publishes a new object. It copies the plain objects along the path, keeps
+untouched fields, and returns the assigned value. From script, you can replace
+the whole object explicitly.
 
 ```ts
 import { read, write } from '@epikodelabs/streamix/vue';
@@ -178,7 +181,8 @@ Assume `total` is a derived atom, `form` is an atom holding an object with a
 | --- | --- | --- |
 | `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
 | `<input v-model="total">` or `@click="total++"` | Both expressions try to write to a derived atom, which has no setter. | Update a writable atom that `total` depends on. |
-| `<input v-model="form.name">` | Editing `name` would mutate the atom's object without emitting a new value. | Make `name` a scope field or replace the whole object from an input handler. |
+| `<input v-model="form.name">` | `v-model` has no write-back mapping for a field inside an object-valued atom. | Make `name` a scope field or use `:value="form.name"` with an `@input` handler that publishes the change. |
+| `@click="form.value.name = 'Ada'"` | Writing through `.value` would mutate the current snapshot without publishing a replacement. | Use `@click="form.name = 'Ada'"` for a writable plain-object atom. |
 | `<input type="checkbox" v-model="profile.subscribed">` | Streamix's native `v-model` lowering for scope fields has no checkbox mapping. | Bind `:checked="profile.subscribed"` and write the checked value in an `@change` handler. |
 | `<input v-model="profile.name" @input="onInput">` | The compiled scope binding already uses `@input` for write-back. | Use `v-model` on its own, or use `:value` and one `@input` handler that updates the scope. |
 | `@click="state.count = state.value = 1"` | The compiler cannot lower two scope writes in one chained assignment. | Call `state.set('value', 1)` followed by `state.set('count', 1)`. |

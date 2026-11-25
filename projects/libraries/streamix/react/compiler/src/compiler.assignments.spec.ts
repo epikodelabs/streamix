@@ -14,7 +14,7 @@ describe("React compiler unsafe reactive writes", () => {
   `;
 
   for (const mutation of [
-    'form.name = "after"',
+    'form[name] = "after"',
     'form.value.name = "after"',
     'count.value = 1',
     'result.name++',
@@ -22,7 +22,7 @@ describe("React compiler unsafe reactive writes", () => {
     'state.name.length = 0',
     'state[key] = "after"',
     'map[key].value = 1',
-    'count = ({ write: (form.name = "after") }).write',
+    'count = ({ write: (form.value.name = "after") }).write',
     '({ value: form.name } = { value: "after" })',
     'for (form.name of ["after"]) {}',
   ]) {

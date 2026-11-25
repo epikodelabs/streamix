@@ -43,7 +43,7 @@ the compiler owns the subscription and removes it when the component unmounts.
 import { atom } from '@epikodelabs/streamix';
 
 export function Counter() {
-  let count = atom(0);
+  const count = atom(0);
   return <button onClick={() => count++}>{count}</button>;
 }
 ```
@@ -64,7 +64,7 @@ own component.
 
 ```tsx
 function Counter({ visible }: { visible: boolean }) {
-  let count = atom(0);
+  const count = atom(0);
   return visible ? <button>{count}</button> : null;
 }
 ```
@@ -142,8 +142,8 @@ return <input {...attrs} />;
 ```
 
 `ref` is different: React reserves it for a ref object or callback. Passing an
-atom value there is a compile error — pass a real ref, or use a different prop
-name to transport the atom to a component.
+numeric atom value there is a compile error. An atom that holds a compatible
+ref object or callback can drive the `ref` prop reactively.
 
 ## What React receives
 
@@ -154,7 +154,7 @@ subscriptions.
 
 ```tsx
 // Authored
-let count = atom(0);
+const count = atom(0);
 return <button onClick={() => count++}>{count}</button>;
 ```
 
@@ -194,12 +194,16 @@ Use `read` and `write` in timers, service callbacks, dynamic paths, and other
 non-React code. A wrapper callback that might execute outside React is also an
 explicit boundary.
 
-The compiler enforces that boundary inside `useMemo`, `useEffect`, and
-`useCallback` callbacks: a bare atom identifier that would observe the atom
-object is a compile-time error. Read `count.value`, use `read(count)`, or
-capture `useAtomValue(count)` at component scope. Pass the source explicitly
-with `atomRef(count)` when its identity is needed.
-Writes such as `count = count + 1` are fully lowered and remain valid.
+Arithmetic in `useMemo`, `useEffect`, and `useCallback` callbacks reads the
+current atom value when the callback runs. React uses your dependency list to
+decide when to run it. Use `useAtomValue(count)` at component scope when the
+callback should depend on changes to the rendered value.
+
+In a function component's event handler, both `const` and `let` bindings to
+writable atoms support `count++` and `count = count + 1`. A field assignment
+such as `onClick={() => form.contact.name = 'Ada'}` publishes a new atom value.
+The write copies the plain objects along the path, preserves untouched fields,
+and evaluates to the assigned value.
 
 Class-component adapters subscribe through a generated wrapper. Their JSX
 reads use render snapshots, so atom writes must be explicit: use
@@ -216,10 +220,9 @@ atom holding an object with a `name` field.
 | --- | --- | --- |
 | `derived(async () => await load())` | An `async` callback returns a promise. `derived()` rejects promise-returning callbacks. | Use `flow()` for async work. |
 | `<button onClick={() => total++}>Add</button>` | The increment tries to write to a derived atom, which has no setter. | Update a writable atom that `total` depends on. |
-| `onClick={() => count++}` with `const count = atom(0)` | React's assignment lowering respects the `const` binding even when the atom is writable. | Declare `let count = atom(0)` for assignment shorthand or call `count.set(count.value + 1)`. |
 | `if (visible) { const count = atom(0); return <span>{count}</span>; }` inside a component | The generated hooks would run only when the branch is taken. React requires a stable hook order. | Declare the atom before the conditional or move the branch into its own component. |
-| `onClick={() => form.name = 'Ada'}` | Changing a field inside the atom's object would bypass the write that publishes a new value. | Use `form.set({ ...form.value, name: 'Ada' })` or model the fields with `scope()`. |
-| `<div ref={count} />` | A native `ref` needs a React ref object or callback. | Pass a ref from `useRef()` or a callback ref. |
+| `onClick={() => form.value.name = 'Ada'}` | Writing through `.value` would mutate the current snapshot without publishing a replacement. | Use `form.name = 'Ada'` in the handler for a plain-object atom, or call `form.set()` with a replacement object. |
+| `<div ref={count} />` with a numeric atom | A number cannot serve as a native React ref. | Pass a compatible ref object, callback, or atom holding one. |
 | `useEffect(() => { console.log(count); }, [])` | A bare atom read in a React hook callback requires an explicit choice between the atom and its value. | Use `count.value` for a snapshot, `atomRef(count)` for the source, or subscribe with `useAtomValue(count)` at component scope. |
 
 ## DevTools
