@@ -1,6 +1,20 @@
+/**
+ * @internal Publishes a source write and returns the assigned value.
+ *
+ * Used by compiled chained assignments such as `state.count = state.value = 1`
+ * where each write must preserve the right-hand value for the next link.
+ */
+export function ɵwriteValue<T, const V extends NoInfer<T>>(
+  source: { set(value: T): void },
+  value: V,
+): V {
+  source.set(value);
+  return value;
+}
+
 type FieldValue<T, Path extends readonly PropertyKey[]> =
   Path extends readonly [infer Key extends PropertyKey, ...infer Rest extends PropertyKey[]]
-    ? Key extends keyof T ? FieldValue<T[Key], Rest> : never
+    ? Key extends keyof T ? FieldValue<NonNullable<T[Key]>, Rest> : never
     : T;
 
 /** @internal Publishes an immutable field assignment and returns the assigned value. */
@@ -17,12 +31,30 @@ export function ɵwriteAtomField<T, const Path extends readonly [PropertyKey, ..
     }
     const key = path[depth];
     const field = Object.getOwnPropertyDescriptor(record, key);
-    if (!field || !('value' in field)) {
+    if (field && !('value' in field)) {
       throw new TypeError(`Atom field assignments require an own data property: ${String(key)}.`);
     }
-    const descriptors = Object.getOwnPropertyDescriptors(record);
-    field.value = depth + 1 === path.length ? value : replace(field.value, depth + 1);
-    Object.defineProperty(descriptors, key, { value: field });
+    if (!field && key in record) {
+      // An inherited member is not part of the snapshot and must not be
+      // shadowed by an assignment.
+      throw new TypeError(`Atom field assignments require an own data property: ${String(key)}.`);
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(record) as Record<PropertyKey, PropertyDescriptor>;
+    const next = depth + 1 === path.length
+      ? value
+      : replace(field ? field.value : undefined, depth + 1);
+    if (field) {
+      field.value = next;
+      Object.defineProperty(descriptors, key, { value: field });
+    } else {
+      // A missing optional property is created on the replacement snapshot.
+      descriptors[key] = {
+        value: next,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      };
+    }
     const replacement = Object.create(prototype, descriptors);
     if (!Object.isExtensible(record)) Object.preventExtensions(replacement);
     return replacement;
