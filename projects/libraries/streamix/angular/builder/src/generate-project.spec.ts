@@ -37,6 +37,19 @@ describe('Angular derived shorthand', () => {
     expect(transformed).toContain('derived((() => count.value * 3)!)');
   });
 
+  it('keeps atoms passed to source-expecting methods in formulas', () => {
+    const transformed = rewriteDerivedAtomReads(`
+      import { atom, derived, pipe, share } from '@epikodelabs/streamix';
+      const count = atom(1);
+      const piped = derived(() => pipe(count, share()));
+      const passed = derived(() => send(atomRef(count)));
+      const valued = derived(() => send(count));
+    `);
+    expect(transformed).toContain('pipe(count, share())');
+    expect(transformed).toContain('send(atomRef(count))');
+    expect(transformed).toContain('send(count.value)');
+  });
+
   it('rejects an asynchronous wrapped inline formula with its authored location', () => {
     const source = `import { derived } from '@epikodelabs/streamix';
 const total = derived(((async () => 2) as () => Promise<number>)!);`;

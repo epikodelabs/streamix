@@ -59,6 +59,35 @@ module.exports = function init(modules) {
     return expression;
   }
 
+  // Methods that expect a source receive the atom; the editor must not append
+  // `.value` inside `atomRef(atom)`, `pipe(atom)`, and similar calls.
+  const FREE_SOURCE_APIS = new Set(["get", "set", "read", "write", "from", "concat"]);
+  const SOURCE_ARGUMENT_APIS = {
+    pipe: [0], gate: [0], correlate: [0], concat: "all", from: [0],
+    toAsyncIterable: [0], firstValueFrom: [0], lastValueFrom: [0],
+    get: [0], set: [0], read: [0], write: [0], atomRef: [0],
+    useAtomValue: [0], useWritable: [0], useIterable: [0], useScope: [0],
+    useScopeMember: [0], createIterableBridge: [0], useStreamixSource: [0],
+    asReadable: [0], registerWithCurrentScope: [0],
+    onAtomDirtyChange: [0], onAtomEmit: [0],
+  };
+  function isSourceArgument(node) {
+    for (let current = node, parent = current.parent; parent; current = parent, parent = parent.parent) {
+      if (ts.isStatement(parent) || ts.isSourceFile(parent) || ts.isTypeNode(parent) ||
+          ts.isFunctionLike(parent)) return false;
+      if (!ts.isCallExpression(parent)) continue;
+      const index = parent.arguments.indexOf(current);
+      if (index < 0) return false;
+      const callee = parent.expression;
+      const name = ts.isIdentifier(callee) ? callee.text
+        : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      if (!name || (ts.isPropertyAccessExpression(callee) && FREE_SOURCE_APIS.has(name))) return false;
+      const positions = SOURCE_ARGUMENT_APIS[name];
+      return positions === "all" || (!!positions && positions.includes(index));
+    }
+    return false;
+  }
+
   function virtualize(fileName, source, program) {
     if (!/\.tsx?$/i.test(fileName)) return undefined;
     const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true);
@@ -106,6 +135,7 @@ module.exports = function init(modules) {
                 atoms.has(child.name.text)) {
               if (ts.isPropertyAccessExpression(child.parent) && child.parent.expression === child &&
                   child.parent.name.text === "value") return;
+              if (isSourceArgument(child)) return;
               edits.push({ start: child.getStart(file), end: child.end, text: child.getText(file) + ".value" });
               return;
             }
@@ -116,6 +146,7 @@ module.exports = function init(modules) {
         ts.forEachChild(node, rewriteDerivedCallbacks);
       };
       rewriteDerivedCallbacks(declaration);
+      let usesAtomRef = false;
       for (const decorator of ts.getDecorators(declaration) || []) {
         const call = decorator.expression;
         if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression) || call.expression.text !== "Component") continue;
@@ -127,10 +158,22 @@ module.exports = function init(modules) {
           const template = property.initializer;
           const offset = template.getStart(file) + 1;
           const raw = source.slice(offset, template.end - 1);
+          // The build injects the `atomRef` member Angular templates need.
+          // Give the editor the same member so the template type-checks.
+          if (/\batomRef\s*\(/.test(raw)) usesAtomRef = true;
           for (const edit of rewriteTemplateEdits(raw, atoms)) {
             edits.push({ start: offset + edit.start, end: offset + edit.end, text: edit.text });
           }
         }
+      }
+      const declaresAtomRef = declaration.members.some(member =>
+        member.name && ts.isIdentifier(member.name) && member.name.text === "atomRef");
+      if (usesAtomRef && !declaresAtomRef) {
+        edits.push({
+          start: declaration.members.pos,
+          end: declaration.members.pos,
+          text: "\n  readonly atomRef = <T>(source: T): T => source;\n",
+        });
       }
       ts.forEachChild(declaration, visitClass);
     };
@@ -286,6 +329,9 @@ module.exports = function init(modules) {
       }
       if (ts.isIdentifier(node) && atoms.has(node.text)) {
         const parent = node.parent;
+        // Source positions keep the atom object; only value positions read
+        // `.value`.
+        if (isSourceArgument(node)) return;
         if ((ts.isPropertyAccessExpression(parent) && parent.name === node) ||
             (ts.isPropertyAccessExpression(parent) && parent.expression === node &&
               (parent.name.text === 'value' || parent.name.text === 'next' || parent.name.text === 'set')) ||

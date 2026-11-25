@@ -48,6 +48,25 @@ The Angular adoption layer supports the template patterns most applications use 
 
 You do not need a special template language or a manual subscription for each value. If Streamix can safely recognise the reactive state, it keeps that part of the template in sync.
 
+## Passing a source instead of a value
+
+Template bindings read atom values by default. To hand an atom itself to a child
+component, wrap the field in `atomRef(...)`:
+
+```html
+<app-summary [model]="atomRef(form)"></app-summary>
+```
+
+`atomRef` is the default explicit atom transport. A scope member passes its
+backing atom, so `[model]="atomRef(profile.name)"` passes
+`profile.get('name')`. Use an explicit `.value` read when you want the current
+value instead.
+
+Script-side `derived()` formulas keep atoms in source-expecting arguments
+(`pipe(price)`, `atomRef(price)`, ...) and lower ordinary value arguments.
+Template expressions use `atomRef` because they carry no types for
+user-defined methods.
+
 ## What your editor shows
 
 Install @angular/language-service and configure Streamix as the Angular
