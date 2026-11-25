@@ -194,10 +194,12 @@ Use `read` and `write` in timers, service callbacks, dynamic paths, and other
 non-React code. A wrapper callback that might execute outside React is also an
 explicit boundary.
 
-Arithmetic in `useMemo`, `useEffect`, and `useCallback` callbacks reads the
-current atom value when the callback runs. React uses your dependency list to
-decide when to run it. Use `useAtomValue(count)` at component scope when the
-callback should depend on changes to the rendered value.
+Arithmetic and direct arguments to `console.log` read the current atom value
+when a `useMemo`, `useEffect`, or `useCallback` callback runs. For example,
+`useEffect(() => console.log(count), [])` reads `count.value` when React runs
+the effect. React still uses the dependency list you wrote. Use
+`useAtomValue(count)` at component scope to make the rendered value an effect
+dependency, or `atomRef(count)` to log the source itself.
 
 In a function component's event handler, both `const` and `let` bindings to
 writable atoms support `count++` and `count = count + 1`. A field assignment
@@ -223,7 +225,6 @@ atom holding an object with a `name` field.
 | `if (visible) { const count = atom(0); return <span>{count}</span>; }` inside a component | The generated hooks would run only when the branch is taken. React requires a stable hook order. | Declare the atom before the conditional or move the branch into its own component. |
 | `onClick={() => form.value.name = 'Ada'}` | Writing through `.value` would mutate the current snapshot without publishing a replacement. | Use `form.name = 'Ada'` in the handler for a plain-object atom, or call `form.set()` with a replacement object. |
 | `<div ref={count} />` with a numeric atom | A number cannot serve as a native React ref. | Pass a compatible ref object, callback, or atom holding one. |
-| `useEffect(() => { console.log(count); }, [])` | A bare atom read in a React hook callback requires an explicit choice between the atom and its value. | Use `count.value` for a snapshot, `atomRef(count)` for the source, or subscribe with `useAtomValue(count)` at component scope. |
 
 ## DevTools
 
