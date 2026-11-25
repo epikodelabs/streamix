@@ -1,13 +1,16 @@
-import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange, type DependencySource, type Subscription } from '@epikodelabs/streamix';
+import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange, ɵwriteAtomField, type DependencySource, type Subscription } from '@epikodelabs/streamix';
 
 /** @internal Sentinel identity retained for previously compiled components. */
 export const ɵsxNoInitialValue = NO_INITIAL_VALUE;
 
 /** @internal Writes an atom and returns the expression's assigned value. */
-export function ɵsxWriteValue<T, const V extends NoInfer<T>>(source: { set(value: T): void }, value: V): V {
+function writeValue<T, const V extends NoInfer<T>>(source: { set(value: T): void }, value: V): V {
   source.set(value);
   return value;
 }
+
+/** @internal Writer installed on components with lowered event assignments. */
+export const ɵsxWriteValue = Object.assign(writeValue, { field: ɵwriteAtomField });
 
 /** Pending framework values are undefined; the core sentinel is never view data. */
 export function viewValue<T>(value: T): T {

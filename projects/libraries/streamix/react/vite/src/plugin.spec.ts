@@ -64,10 +64,10 @@ describe("Streamix React Vite plugin", () => {
       error: (message: string): never => { errors.push(message); throw new Error(message); },
     } as any;
     const source = `
-      import { atom } from "@epikodelabs/streamix";
+      import { atom, derived } from "@epikodelabs/streamix";
       let a = atom(0);
       let plain = 0;
-      const locked = atom(0);
+      const locked = derived(() => 0);
       export function Mixed() {
         ({ a, plain } = { a: 1, plain: 2 });
         locked = 1;

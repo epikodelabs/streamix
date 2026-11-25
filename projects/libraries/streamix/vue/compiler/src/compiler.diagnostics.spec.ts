@@ -326,7 +326,7 @@ describe('Vue SFC compiler named formulas and writes', () => {
     for (const [template, diagnostic] of [
       ['<button @click="state.a.b = 1"/>', /holding an object/],
       ['<button @click="delete state.a"/>', /deletion/],
-      ['<button @click="form.name = 1"/>', /mutate a member/],
+      ['<button @click="form.value.name = 1"/>', /mutate a member/],
       ['<button @click="result.name = 1"/>', /mutate a member/],
       [`<input v-model="state['a']"/>`, /Unsupported v-model target/],
       ['<input v-model="(state.a)"/>', /Unsupported v-model target/],
