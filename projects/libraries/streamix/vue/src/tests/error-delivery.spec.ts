@@ -45,6 +45,23 @@ idescribe('Vue error delivery', () => {
     });
   }
 
+  it('delivers a terminal failure that happened before mount', () => {
+    const source = atom('stale');
+    source.fail(new Error('terminal boom'), { terminate: true });
+
+    const { app, host, handled } = createTrackedApp(() => {
+      const value = useIterable(source);
+      return () => h('output', (value.value ?? 'fallback') as never);
+    });
+
+    // Disposal cleared the onError handlers before the bridge attached; the
+    // retained error must still reach the framework instead of the fallback.
+    expect(handled.length).toBe(1);
+    expect((handled[0] as Error).message).toBe('terminal boom');
+    app.unmount();
+    host.remove();
+  });
+
   it('keeps a completed flow readable without delivering a failure', async () => {
     let release!: () => void;
     const finished = new Promise<void>(resolve => release = resolve);
