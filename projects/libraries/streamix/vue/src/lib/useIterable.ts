@@ -150,6 +150,11 @@ function dependencyRef<T>(
     if (failed) throw failure;
 
     if (isDisposed(source)) {
+      // A source terminated by failure keeps its error even though disposal
+      // cleared the onError handlers before this bridge attached; only a
+      // completion without an error serves its retained emission.
+      const retainedError = sourceError();
+      if (retainedError !== undefined) throw retainedError;
       if (lastKnown) return withInitialFallback(lastValue);
       // Completed before this bridge attached: keep the retained emission.
       const completed = completedValue();
