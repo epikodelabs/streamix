@@ -62,7 +62,7 @@ export const EducationalGuideModal: React.FC<EducationalGuideModalProps> = ({ is
         <div className="fifo-doc-body">
           <section className="fifo-doc-section" aria-labelledby="fifo-doc-overview">
             <h3 id="fifo-doc-overview"><span className="fifo-doc-section-num">01</span> Overview</h3>
-            <p><code>fromPush&lt;T&gt;(connect, options)</code> adapts an event-driven source into a reactive atom backed by an asynchronous delivery pipeline.</p>
+            <p>A source backed by <code>pushChannel&lt;T&gt;(options)</code> adapts an event-driven source into a reactive atom backed by an asynchronous delivery pipeline.</p>
             <div className="fifo-doc-flow" aria-label="Producer to FIFO buffer to consumer">
               <span>Producer</span><ArrowRight size={16} aria-hidden="true" /><span>FIFO buffer</span><ArrowRight size={16} aria-hidden="true" /><span>Consumer</span>
             </div>

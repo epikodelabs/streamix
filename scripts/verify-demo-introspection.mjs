@@ -43,13 +43,13 @@ try {
       await page.waitForSelector('main');
       assert.equal(await page.evaluate(() => typeof window.__streamix), 'undefined');
     } else if (app === 8) {
-      // The FIFO visualizer is backed by a real fromPush source and Streamix
+      // The FIFO visualizer is backed by a real channel-backed source and Streamix
       // atoms/derived state, so the inspector must discover both.
       await page.waitForSelector('.focus-workbench');
       await page.waitForFunction(() => window.__streamix?.inspect().length >= 5);
       const entries = await page.evaluate(() => window.__streamix.inspect().map(entry => entry.name));
       assert(entries.includes('App.occupancyAtom'), 'The FIFO visualizer must expose its occupancy source');
-      assert(entries.includes('app8-fifo'), 'The FIFO visualizer must expose its fromPush source');
+      assert(entries.includes('app8-fifo'), 'The FIFO visualizer must expose its channel-backed source');
       // Drive the real source manually: push, then pull, and observe both the
       // buffer slot and the delivery counter.
       await page.locator('.focus-settings select').first().selectOption('manual');
