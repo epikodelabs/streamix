@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 3.0.14 - 2026-11-27
 
-This release hardens the compiler, framework adapters, and build pipeline across React, Vue, and Angular. Template and derived lowering now follows lexical scope and source APIs, rejects asynchronous formulas and conflicting bindings at build time, and applies matching loop-local, scope-member, and shadowing rules in all three frameworks; Vue releases bridges, devtools subscriptions, and owned scopes with SSR renders and component teardown, Angular disposes component-owned scopes, and React settles abandoned resources instead of leaving Suspense hanging. Core operators gain bounded `correlate` early responses, resolution-ordered `gate` admission, and `handoff` completion that no longer waits for user promises. Builders and Vite plugins share one compiler host, tsconfig parser, and semantic program cache, skip unchanged watch writes, and make regeneration transactional; DevTools and SSR snapshots are consistently gated, bounded, and lossless, while the Inspector keeps faithful previews and a bounded event history.
+- **Breaking change.** Use `pushChannel(options?)` for push-to-pull streams. This release removes `createAsyncPushable()`, `createAsyncIterator()`, `fromPush()`, the callback and registration overloads of `pushChannel()`, and the standalone `cyclicBuffer` export. Built-in reactive factories still manage their connection lifecycles.
+- Consolidated iterator coordination, response parsing, and compiler diagnostics across Streamix core and its Angular, React, and Vue integrations.
+
+## 3.0.13 - 2026-11-25
+
+This release hardens the compiler, framework adapters, and build pipeline across React, Vue, and Angular. The work is still in progress.
 
 ## 3.0.12 - 2026-11-14
 
