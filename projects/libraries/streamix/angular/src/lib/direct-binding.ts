@@ -85,12 +85,6 @@ function assertSafeSink(
   }
 }
 
-interface BindingWriter<T> {
-  read(source: DependencySource<T>): T;
-  write(value: T): void;
-  equal?(previous: T, next: T): boolean;
-}
-
 /**
  * Shared low-level binding primitive used by all concrete DOM bindings.
  *
@@ -98,11 +92,11 @@ interface BindingWriter<T> {
  */
 function bindDirect<T>(
   source: DependencySource<T>,
-  writer: BindingWriter<T>,
+  write: (value: T) => void,
   options: DirectBindingOptions,
+  equal: (previous: T, next: T) => boolean = Object.is,
 ): DirectBinding {
   const scheduler = options.scheduler ?? rendererScheduler;
-  const equal = writer.equal ?? Object.is;
   // Captured at creation so delivery always uses the owning application's
   // handler instead of a process global that the last app overwrote.
   const errorSink = ɵsxCurrentRenderErrorSink();
@@ -118,7 +112,7 @@ function bindDirect<T>(
   let scheduled: ScheduledBinding | undefined;
   let destroyed = false;
 
-  writer.write(rendered);
+  write(rendered);
 
   scheduled = scheduler.register(() => {
     if (destroyed) {
@@ -135,7 +129,7 @@ function bindDirect<T>(
     }
 
     rendered = pending;
-    writer.write(rendered);
+    write(rendered);
   }, errorSink);
 
   try {
@@ -193,11 +187,7 @@ export function bindText(
   target: Node,
   options: DirectBindingOptions = {},
 ): DirectBinding {
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeText(target),
-    equal: equalText,
-  }, options);
+  return bindDirect(source, writeText(target), options, equalText);
 }
 
 /**
@@ -210,10 +200,7 @@ export function bindProperty<T>(
   options: DirectBindingOptions = {},
 ): DirectBinding {
   assertSafeSink('property', property, options);
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeProperty(target, property),
-  }, options);
+  return bindDirect(source, writeProperty(target, property), options);
 }
 
 /**
@@ -230,10 +217,7 @@ export function bindAttribute(
   options: DirectBindingOptions = {},
 ): DirectBinding {
   assertSafeSink('attribute', attribute, options);
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeAttribute(target, attribute),
-  }, options);
+  return bindDirect(source, writeAttribute(target, attribute), options);
 }
 
 /**
@@ -245,11 +229,7 @@ export function bindClass(
   className: string,
   options: DirectBindingOptions = {},
 ): DirectBinding {
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeClass(target, className),
-    equal: equalClass,
-  }, options);
+  return bindDirect(source, writeClass(target, className), options, equalClass);
 }
 
 
@@ -264,10 +244,7 @@ export function bindClassMap(
   target: Element,
   options: DirectBindingOptions = {},
 ): DirectBinding {
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeClassMap(target),
-  }, options);
+  return bindDirect(source, writeClassMap(target), options);
 }
 
 /**
@@ -281,10 +258,7 @@ export function bindStyle(
   property: string,
   options: DirectBindingOptions = {},
 ): DirectBinding {
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeStyle(target, property),
-  }, options);
+  return bindDirect(source, writeStyle(target, property), options);
 }
 
 /**
@@ -299,10 +273,7 @@ export function bindStyleMap(
   target: HTMLElement,
   options: DirectBindingOptions = {},
 ): DirectBinding {
-  return bindDirect(source, {
-    read: current => current.value,
-    write: writeStyleMap(target),
-  }, options);
+  return bindDirect(source, writeStyleMap(target), options);
 }
 
 export type { SxClassMap, SxStyleMap } from './binding-writers';

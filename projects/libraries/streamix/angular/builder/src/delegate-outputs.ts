@@ -1,22 +1,18 @@
-interface ObservableLike<T> {
-  subscribe(observer: {
-    next(value: T): void;
-    error(error: unknown): void;
-    complete(): void;
-  }): { unsubscribe(): void };
-}
-
-interface BuilderRunLike<T> {
-  readonly output: ObservableLike<T>;
-  stop(): Promise<void>;
-}
-
 /**
  * Streams the delegate's output while it runs, releasing the scheduled target
  * once it completes or fails.
  */
 export async function* delegateOutputs<T>(
-  run: BuilderRunLike<T>,
+  run: {
+    readonly output: {
+      subscribe(observer: {
+        next(value: T): void;
+        error(error: unknown): void;
+        complete(): void;
+      }): { unsubscribe(): void };
+    };
+    stop(): Promise<void>;
+  },
   signal: AbortSignal,
 ): AsyncGenerator<T> {
   const pending: T[] = [];

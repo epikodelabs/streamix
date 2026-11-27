@@ -38,8 +38,6 @@ export type SxCompiledViewSetup<T> = (
   server?: boolean,
 ) => SxTeardown;
 
-type Disposable = { dispose(): void | Promise<void> };
-
 /**
  * Handle returned by {@link ɵinstallSxCompiledView}.
  *
@@ -74,7 +72,7 @@ export interface SxCompiledViewOptions {
    * matters, and disposed after the compiled binding table. `undefined`
    * entries and instances without a disposer are skipped.
    */
-  readonly ownedScopes?: () => Iterable<Disposable | undefined>;
+  readonly ownedScopes?: () => Iterable<{ dispose(): void | Promise<void> } | undefined>;
 }
 
 /**
