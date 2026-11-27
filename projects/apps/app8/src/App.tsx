@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { atom, derived, fromPush, type PushSink, type Readable } from '@epikodelabs/streamix';
+import { atom, derived, __streamixConnectChannel, type Readable } from '@epikodelabs/streamix';
 import { useAtom, useAtomValue } from '@epikodelabs/streamix/react';
 import { Activity, ListOrdered, Settings2 } from 'lucide-react';
 import type { QueueItem, ScenarioPreset, ProducerStatus, ConsumerStatus, PushMode, PushOverflow, SimulationStats } from './types';
@@ -23,20 +23,20 @@ function makeToken(seq: number): QueueItem {
     color: TOKEN_COLORS[(seq - 1) % TOKEN_COLORS.length], status: 'queued' };
 }
 
-/** A push whose `sink.next()` admission promise is still pending. */
+/** A push whose `sink.push()` admission promise is still pending. */
 interface PendingPush {
   item: QueueItem;
 }
 
 /**
- * A real `fromPush` source owns admission, the blocked-producer queue,
+ * A real `pushChannel` source owns admission, the blocked-producer queue,
  * overflow policy, completion, and delivery. The visualizer keeps a
  * presentation mirror of accepted values so it can animate the bounded queue
  * slot by slot; pull delivery (`prefetch: false`) keeps that mirror aligned
  * with the source's single admission buffer instead of a second prefetch
  * backlog.
  *
- * The automatic producer awaits `sink.next()`, so it genuinely stalls while
+ * The automatic producer awaits `sink.push()`, so it genuinely stalls while
  * the source is full. Manual and burst pushes deliberately ignore the
  * returned promise, which is how the blocked backlog grows.
  */
@@ -96,8 +96,9 @@ export default function App() {
   const sessionEpochRef = useRef(0);
   const pendingAdmissionsRef = useRef(0);
   const inTransitIdRef = useRef<number | null>(null);
+  type FifoSink = Parameters<Parameters<typeof __streamixConnectChannel<QueueItem>>[0]>[0];
   const sourceRef = useRef<Readable<QueueItem> | null>(null);
-  const sinkRef = useRef<PushSink<QueueItem> | null>(null);
+  const sinkRef = useRef<FifoSink | null>(null);
   const iteratorRef = useRef<AsyncIterator<QueueItem> | null>(null);
   const incomingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outgoingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -186,7 +187,7 @@ export default function App() {
 
   /**
    * Removes the token the real source dropped. The head/tail position follows
-   * fromPush's queue order: items are older admissions, reservations newer.
+   * pushChannel's queue order: items are older admissions, reservations newer.
    */
   const dropQueuedToken = useCallback((position: 'head' | 'tail') => {
     if (queueRef.current.length > 0) {
@@ -212,12 +213,12 @@ export default function App() {
     launchInletRef.current();
   }, [reservedAtom, updateStats]);
 
-  // A source session per configuration. fromPush starts its lazy producer when
+  // A source session per configuration. The channel-backed source connects when
   // the iterator below is created; resetting bumps sessionKey and swaps it.
   useEffect(() => {
     const session = ++sessionEpochRef.current;
-    let connectedSink: PushSink<QueueItem> | null = null;
-    const source = fromPush<QueueItem>((sink) => {
+    let connectedSink: FifoSink | null = null;
+    const source = __streamixConnectChannel<QueueItem>((sink) => {
       connectedSink = sink;
       sinkRef.current = sink;
       return () => {
@@ -227,7 +228,7 @@ export default function App() {
       name: 'app8-fifo',
       mode,
       capacity,
-      // fromPush rejects blocking/error policies for analog sources.
+      // The connected source rejects blocking/error policies for analog mode.
       overflow: mode === 'analog' && (overflow === 'block' || overflow === 'error') ? 'drop-oldest' : overflow,
       prefetch: false,
     });
@@ -236,7 +237,7 @@ export default function App() {
       if (session !== sessionEpochRef.current) return;
       const message = error instanceof Error ? error.message : String(error);
       const buffered = queueRef.current.length + reservedRef.current.length;
-      abortRef.current(message === 'fromPush buffer capacity exceeded'
+      abortRef.current(message === 'pushChannel buffer capacity exceeded'
         ? `Push #${seqRef.current - 1} exceeded the full buffer (${buffered}/${capacity}). The source stopped and discarded ${buffered} queued values. Reset to try again.`
         : message);
     });
@@ -320,7 +321,7 @@ export default function App() {
         dropQueuedToken('tail');
         updateStats(previous => ({ ...previous, totalDropped: previous.totalDropped + 1 }));
       }
-      const admission = sink.next(token);
+      const admission = sink.push(token);
       trackAdmission(admission);
       sound.playProduce();
       return admission.then(() => true);
@@ -328,14 +329,14 @@ export default function App() {
 
     if (overflow === 'block') {
       if (!full && blockedRef.current.length === 0) {
-        const admission = sink.next(token);
+        const admission = sink.push(token);
         trackAdmission(admission);
         sound.playProduce();
         return admission.then(() => true);
       }
       // The source's own blocked queue now owns admission. Its promise stays
       // pending while the buffer is full and resolves when a pull frees a slot.
-      const admission = sink.next(token);
+      const admission = sink.push(token);
       commitBlocked([...blockedRef.current, { item: { ...token, status: 'blocked' } }]);
       updateStats(previous => ({ ...previous, totalBlockedEvents: previous.totalBlockedEvents + 1 }));
       setProducerStatus('blocked');
@@ -351,13 +352,13 @@ export default function App() {
 
     if (full && overflow === 'error') {
       // The source fails itself; onError below reports the same condition.
-      void sink.next(token);
+      void sink.push(token);
       abortRef.current(`Buffer capacity exceeded (${capacity})`);
       return Promise.resolve(false);
     }
 
     if (full && overflow === 'drop-newest') {
-      void sink.next(token);
+      void sink.push(token);
       updateStats(previous => ({ ...previous, totalDropped: previous.totalDropped + 1 }));
       sound.playBlocked();
       return Promise.resolve(true);
@@ -368,7 +369,7 @@ export default function App() {
       dropQueuedToken('head');
       updateStats(previous => ({ ...previous, totalDropped: previous.totalDropped + 1 }));
     }
-    const admission = sink.next(token);
+    const admission = sink.push(token);
     trackAdmission(admission);
     sound.playProduce();
     return admission.then(() => true);
@@ -392,7 +393,7 @@ export default function App() {
     setConsumerStatus('consuming');
     sound.playConsume();
     // Pull from the real iterator. This is the operation that frees source
-    // capacity and lets fromPush admit a blocked producer.
+    // capacity and lets pushChannel admit a blocked producer.
     void iterator.next().catch(error => {
       if (epoch === epochRef.current && session === sessionEpochRef.current) {
         abortRef.current(error instanceof Error ? error.message : String(error));
@@ -557,7 +558,7 @@ export default function App() {
             subscriberValue={subscriberValue} subscriberCount={1}
             onManualProduce={handleProduce} onManualBurst={() => setBurstRemaining(previous => previous + 3)}
             onManualConsume={handleConsume} onSinkComplete={handleComplete}
-            onSinkError={() => sinkRef.current?.error('Simulated source error')}
+            onSinkError={() => sinkRef.current?.fail('Simulated source error')}
             onRestartSession={handleReset} isAutoPlay={isAutoPlay}
             onToggleAutoPlay={() => setIsAutoPlay(previous => !previous)} onStep={handleStep} onReset={handleReset} />
         </section>
