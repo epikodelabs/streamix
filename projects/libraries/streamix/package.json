@@ -1,6 +1,6 @@
 {
   "name": "@epikodelabs/streamix",
-  "version": "3.0.13",
+  "version": "3.0.14",
   "description": "A modern reactive runtime built on native JavaScript primitives.",
   "license": "MIT",
   "keywords": [
