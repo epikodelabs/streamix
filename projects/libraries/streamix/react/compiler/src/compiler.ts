@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { SOURCE_API_MEMBERS, createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, type StreamixDiagnostic, createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, formatStreamixDiagnostics, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 const WRITE_ATOM_FIELD = "__streamixWriteAtomField";
 
@@ -63,36 +63,10 @@ export interface ReactJsxSourceMap {
   readonly mappings: string;
 }
 
-export interface ReactJsxDiagnostic {
-  readonly category: "error" | "warning";
-  readonly message: string;
-  readonly start: number;
-  readonly length: number;
-}
+export type ReactJsxDiagnostic = StreamixDiagnostic;
 
 /** Formats compiler diagnostics with a source location and a one-line frame. */
-export function formatReactJsxDiagnostics(
-  source: string,
-  fileName: string,
-  diagnostics: readonly ReactJsxDiagnostic[],
-): string {
-  const lines = source.split(/\r\n|\r|\n/);
-  return diagnostics.map(diagnostic => {
-    let offset = 0;
-    let lineIndex = 0;
-    while (lineIndex < lines.length) {
-      const newline = source.startsWith("\r\n", offset + lines[lineIndex].length) ? 2 :
-        /[\r\n]/.test(source[offset + lines[lineIndex].length] ?? "") ? 1 : 0;
-      if (offset + lines[lineIndex].length + newline > diagnostic.start) break;
-      offset += lines[lineIndex].length + newline;
-      lineIndex++;
-    }
-    const column = diagnostic.start - offset;
-    const line = lines[lineIndex] ?? "";
-    return `${fileName}:${lineIndex + 1}:${column + 1} - ${diagnostic.category}: ${diagnostic.message}\n` +
-      `  ${line}\n  ${" ".repeat(Math.max(0, column))}^`;
-  }).join("\n");
-}
+export const formatReactJsxDiagnostics = formatStreamixDiagnostics;
 
 /**
  * Compiles Streamix value syntax inside React function components.
@@ -276,8 +250,6 @@ function reactNonJsxHooks(file: ts.SourceFile): (expression: ts.Expression) => s
   };
 }
 
-type FactoryImports = { aliases: Map<string, string>; namespaces: Set<string>; excluded: Set<string> };
-
 /**
  * How a `scope({...})` member behaves at runtime. Nested scopes and
  * `method(...)` members are callable and are not dependency sources: JSX
@@ -299,7 +271,7 @@ type ScopeMemberResolution =
   | { readonly kind: "opaque"; readonly depth: number }
   /** The scope's definition was not statically available (props, factories). */
   | { readonly kind: "unknown" };
-function streamixFactoryImports(file: ts.SourceFile): FactoryImports {
+function streamixFactoryImports(file: ts.SourceFile) {
   const aliases = new Map<string, string>();
   const namespaces = new Set<string>();
   const excluded = new Set<string>();
@@ -339,7 +311,7 @@ function unwrapCast(node: ts.Expression): ts.Expression {
 }
 function factoryKind(
   node: ts.Expression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): string | undefined {
   node = unwrapCast(node);
@@ -398,7 +370,7 @@ function semanticFactoryKind(callee: ts.Expression, checker: ts.TypeChecker): st
 /** A `method(...)` member call, named or namespace-imported. */
 function isMethodMemberCall(
   node: ts.Expression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
 ): boolean {
   node = unwrapCast(node);
   if (!ts.isCallExpression(node)) return false;
@@ -419,7 +391,7 @@ function isMethodMemberCall(
 
 function objectLiteralScopeMembers(
   literal: ts.ObjectLiteralExpression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): readonly ScopeMemberShape[] | undefined {
   const members: ScopeMemberShape[] = [];
@@ -450,7 +422,7 @@ function objectLiteralScopeMembers(
 function classifyScopeMember(
   name: string,
   initializer: ts.Expression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): ScopeMemberShape {
   const value = unwrapCast(initializer);
@@ -488,7 +460,7 @@ function classifyScopeMember(
 /** Classified member definitions for a scope, when statically available. */
 function scopeMemberShapes(
   call: ts.Expression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): readonly ScopeMemberShape[] | undefined {
   const value = unwrapCast(call);
@@ -500,7 +472,7 @@ function scopeMemberShapes(
 
 function collectModuleScopeMembers(
   sourceFile: ts.SourceFile,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): Map<string, readonly ScopeMemberShape[]> {
   const scopes = new Map<string, readonly ScopeMemberShape[]>();
@@ -2709,7 +2681,7 @@ function collectImportedReactiveSources(file: ts.SourceFile, checker?: ts.TypeCh
 function collectModuleBindings(
   sourceFile: ts.SourceFile,
   factoryName: string,
-  imports: FactoryImports,
+  imports: ReturnType<typeof streamixFactoryImports>,
   checker?: ts.TypeChecker,
 ): Set<string> {
   const names = new Set<string>();
@@ -2862,7 +2834,7 @@ function diagnostic(node: ts.Node, category: ReactJsxDiagnostic["category"], mes
 function reportLocalFactoryImpurity(
   factoryCall: ts.CallExpression,
   diagnostics: ReactJsxDiagnostic[],
-  imports?: FactoryImports,
+  imports?: ReturnType<typeof streamixFactoryImports>,
 ): void {
   const knownPureFactories = new Set([
     "atom", "scope", "derived", "flow", "method", "derivedExpr", "flowExpr",
@@ -3026,21 +2998,18 @@ function unresolvedAtomMapAccessBase(
   return atomFromMapAccess(expression, atomMaps) ? undefined : expression.expression;
 }
 
-interface DestructuredAtomTarget {
-  readonly atomName: string;
-  readonly source?: ts.Expression;
-  readonly key: string | number;
-  /** False when a destructuring member is not a known atom target. */
-  readonly known: boolean;
-}
-
 function destructuredAtomTargets(
   pattern: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression,
   atoms: ReadonlySet<string>,
   atomMaps: ReadonlyMap<string, ReadonlyMap<string, string>>,
   isHidden: (target: ts.Expression) => boolean = () => false,
-): DestructuredAtomTarget[] {
-  const targets: DestructuredAtomTarget[] = [];
+) {
+  const targets: Array<{
+    readonly atomName: string;
+    readonly source?: ts.Expression;
+    readonly key: string | number;
+    readonly known: boolean;
+  }> = [];
   if (ts.isArrayLiteralExpression(pattern)) {
     pattern.elements.forEach((element, index) => {
       if (ts.isOmittedExpression(element)) return;
@@ -3069,7 +3038,7 @@ function destructuredAtomTargets(
 function writeDestructuredAtoms(
   factory: ts.NodeFactory,
   right: ts.Expression,
-  targets: readonly DestructuredAtomTarget[],
+  targets: ReturnType<typeof destructuredAtomTargets>,
   atoms: ReadonlySet<string>,
   atomMaps: ReadonlyMap<string, ReadonlyMap<string, string>>,
   context: ts.TransformationContext,
