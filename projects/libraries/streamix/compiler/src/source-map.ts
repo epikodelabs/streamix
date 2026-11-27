@@ -199,3 +199,39 @@ export function composeStreamixSourceMaps(maps: TokenSourceMap[]) {
   // remapping's return type includes decoded mappings regardless of options.
   return { ...map, mappings: map.mappings as string };
 }
+
+/** Diagnostic emitted by a Streamix framework compiler transform. */
+export interface StreamixDiagnostic {
+  readonly category: "error" | "warning";
+  readonly message: string;
+  /** Character offset within the source; -1 when not positionable. */
+  readonly start: number;
+  readonly length: number;
+}
+
+/** Formats compiler diagnostics with a source location and one-line frame. */
+export function formatStreamixDiagnostics(
+  source: string,
+  fileName: string,
+  diagnostics: readonly StreamixDiagnostic[],
+): string {
+  // Keep each line terminator so offsets stay aligned on CRLF-authored files.
+  const lines = source.match(/.*(?:\r\n|\n|\r)|.+$/g) ?? [""];
+
+  return diagnostics.map(diagnostic => {
+    if (diagnostic.start < 0) {
+      return `${fileName} - ${diagnostic.category}: ${diagnostic.message}`;
+    }
+
+    let offset = 0;
+    let lineIndex = 0;
+    while (lineIndex < lines.length && lines[lineIndex].length > 0 && offset + lines[lineIndex].length <= diagnostic.start) {
+      offset += lines[lineIndex].length;
+      lineIndex++;
+    }
+    const column = diagnostic.start - offset;
+    const line = (lines[lineIndex] ?? "").replace(/[\r\n]+$/, "");
+    return `${fileName}:${lineIndex + 1}:${column + 1} - ${diagnostic.category}: ${diagnostic.message}\n` +
+      `  ${line}\n  ${" ".repeat(Math.max(0, column))}^`;
+  }).join("\n");
+}
