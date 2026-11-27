@@ -481,6 +481,13 @@ async function awaitCleanup(tasks: Iterable<MaybePromise<void>>): Promise<void> 
   throwCleanupErrors(results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
 }
 
+function startDisposalHandlers(atom: InternalAtomContainer): Promise<void>[] {
+  const handlers = atom[META].disposeHandlers;
+  const cleanup = Array.from(handlers, async handler => handler());
+  handlers.clear();
+  return cleanup;
+}
+
 function createTrackedAtomView<A>(owner: EvaluationOwner, atom: Readable<A>): Readable<A> {
   const view = {} as Record<PropertyKey, unknown>;
 
@@ -579,11 +586,12 @@ export function normalizeError(err: any): Error {
  */
 function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, conflate: boolean) {
   type Callback = (current: T, previous: T) => MaybePromise;
+  type Delivery = { current: T; previous: T };
 
   type Subscriber = {
     callback: Callback;
     busy: boolean;
-    pending: Array<{ current: T; previous: T }>;
+    pending: Delivery[];
   };
 
   const subs = new Set<Subscriber>();
@@ -593,9 +601,14 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
    * the same emission order; per-subscriber `busy`/`pending` alone lets the
    * nested write reach later subscribers before the outer emission does.
    */
-  type Broadcast = { delivery: { current: T; previous: T }; recipients: Subscriber[] };
+  type Broadcast = { delivery: Delivery; recipients: Subscriber[] };
   const pendingBroadcasts: Broadcast[] = [];
   let broadcasting = false;
+
+  const reportCallbackError = (reason: unknown): void => {
+    const error = normalizeError(reason);
+    for (const handler of [...errorHandlers]) try { handler(error); } catch {}
+  };
 
   const finish = (sub: Subscriber): void => {
     if (!subs.has(sub)) return;
@@ -604,9 +617,9 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     if (queued !== undefined) invoke(sub, queued);
   };
 
-  const invoke = (sub: Subscriber, initial: { current: T; previous: T }): void => {
+  const invoke = (sub: Subscriber, initial: Delivery): void => {
     sub.busy = true;
-    let queued: { current: T; previous: T } | undefined = initial;
+    let queued: Delivery | undefined = initial;
 
     while (queued !== undefined) {
       if (!subs.has(sub)) {
@@ -626,16 +639,14 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
           Promise.resolve(result).then(
             () => finish(sub),
             err => {
-              const e = normalizeError(err);
-              for (const h of Array.from(errorHandlers)) try { h(e); } catch {}
+              reportCallbackError(err);
               finish(sub);
             }
           );
           return;
         }
       } catch (err) {
-        const e = normalizeError(err);
-        for (const h of Array.from(errorHandlers)) try { h(e); } catch {}
+        reportCallbackError(err);
       }
 
       // Drain synchronously emitted follow-up values iteratively so feedback
@@ -646,6 +657,16 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     sub.busy = false;
   };
 
+  const deliver = (sub: Subscriber, delivery: Delivery): void => {
+    if (!subs.has(sub)) return;
+    if (sub.busy) {
+      if (conflate) sub.pending.length = 0;
+      sub.pending.push(delivery);
+    } else {
+      invoke(sub, delivery);
+    }
+  };
+
   return {
     get size() { return subs.size; },
     add(callback: Callback) {
@@ -654,13 +675,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
       return subscriber;
     },
     emit(sub: Subscriber, current: T, previous: T) {
-      if (!subs.has(sub)) return;
-      if (sub.busy) {
-        if (conflate) sub.pending.length = 0;
-        sub.pending.push({ current, previous });
-      } else {
-        invoke(sub, { current, previous });
-      }
+      deliver(sub, { current, previous });
     },
     delete(sub: Subscriber) {
       subs.delete(sub);
@@ -668,6 +683,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     },
     clear() { subs.clear(); },
     broadcast(current: T, previous: T) {
+      if (subs.size === 0) return;
       // A subscriber added after this write gets the latest value via replay.
       const emission = { delivery: { current, previous }, recipients: [...subs] };
       if (broadcasting) {
@@ -683,15 +699,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
       try {
         let next: Broadcast | undefined = emission;
         while (next !== undefined) {
-          for (const sub of next.recipients) {
-            if (!subs.has(sub)) continue;
-            if (sub.busy) {
-              if (conflate) sub.pending.length = 0;
-              sub.pending.push(next.delivery);
-            } else {
-              invoke(sub, next.delivery);
-            }
-          }
+          for (const sub of next.recipients) deliver(sub, next.delivery);
           next = pendingBroadcasts.shift();
         }
       } finally {
@@ -704,6 +712,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
 function notifyChangeHandlers(atom: Readable<any>): void {
   internalRuntime.changed(atom);
   const handlers = getAtomRuntimeMeta(atom).changeHandlers;
+  if (handlers.size === 0) return;
   for (const h of Array.from(handlers)) {
     try { h(); } catch { /* suppress dependent errors */ }
   }
@@ -717,6 +726,7 @@ export function onAtomDirtyChange(atom: Readable<any>, handler: (dirty: boolean)
 
 function notifyDirtyHandlers(atom: Readable<any>, dirty: boolean): void {
   const handlers = getAtomRuntimeMeta(atom).dirtyHandlers;
+  if (handlers.size === 0) return;
   for (const h of Array.from(handlers)) {
     try { h(dirty); } catch { /* suppress dirty observers */ }
   }
@@ -730,11 +740,20 @@ export function onAtomEmit(atom: Readable<any>, handler: () => void): () => void
   return () => handlers.delete(handler);
 }
 
-function notifyEmitHandlers(atom: Readable<any>): void {
+function emitAtomValue(atom: Readable<any>): void {
+  markAtomAsEmitted(atom);
   const handlers = getAtomRuntimeMeta(atom).emitHandlers;
+  if (handlers.size === 0) return;
   for (const h of Array.from(handlers)) {
     try { h(); } catch { /* suppress emit observers */ }
   }
+}
+
+function clearAtomObservers(atom: InternalAtomContainer): void {
+  const meta = atom[META];
+  meta.changeHandlers.clear();
+  meta.dirtyHandlers.clear();
+  meta.emitHandlers.clear();
 }
 
 /** Observes Streamix state transitions, including recovery without a value emission. @internal */
@@ -991,8 +1010,7 @@ function fromIteratorInternal<T>(
   let previous: T = current;
   let disposed = false;
   let lifecycle!: AtomLifecycle;
-  let errorValue: any = undefined;
-  let isErrorState = false;
+  let errorValue: Error | undefined;
   let hasNewValue = false;
   let dirty = false;
 
@@ -1011,12 +1029,6 @@ function fromIteratorInternal<T>(
     if (dirty === next) return;
     dirty = next;
     notifyDirtyHandlers(instance, next);
-  };
-
-  const cleanupRuntime = () => {
-    instance[META].changeHandlers.clear();
-    instance[META].dirtyHandlers.clear();
-    instance[META].emitHandlers.clear();
   };
 
   const broadcast = (val: T) => subs.broadcast(val, previous);
@@ -1070,7 +1082,7 @@ function fromIteratorInternal<T>(
     }
     subscriptions.clear();
 
-    cleanupRuntime();
+    clearAtomObservers(instance);
   };
 
   const run = async (session: AtomLifecycleSession) => {
@@ -1105,10 +1117,8 @@ function fromIteratorInternal<T>(
         previous = current;
         current = result.value;
         hasNewValue = true;
-        isErrorState = false;
         errorValue = undefined;
-        markAtomAsEmitted(instance as any);
-        notifyEmitHandlers(instance as any);
+        emitAtomValue(instance);
         notifyChangeHandlers(instance);
 
         if (conflate) {
@@ -1175,7 +1185,7 @@ function fromIteratorInternal<T>(
     getValue: () => {
       // A stored failure survives idle disposal: report the cause instead of
       // masking it with "Atom has been disposed".
-      if (isErrorState && errorValue) throw errorValue;
+      if (errorValue !== undefined) throw errorValue;
       if (disposed) throw new Error("Atom has been disposed");
       return current;
     },
@@ -1228,8 +1238,7 @@ function fromIteratorInternal<T>(
     }));
   }
   if (hasInitialValue) {
-    markAtomAsEmitted(instance as any);
-    notifyEmitHandlers(instance as any);
+    emitAtomValue(instance);
   }
   instance[META].startOnEmitObserve = () => lifecycle.activate();
   if (instance[META].emitHandlers.size > 0) {
@@ -1241,13 +1250,12 @@ function fromIteratorInternal<T>(
       if (disposed) return;
       const previousError = errorValue;
       errorValue = normalizeError(err);
-      isErrorState = true;
       for (const h of errorHandlers) try { h(errorValue); } catch {}
       if (options?.onError) try { options.onError(errorValue); } catch {}
 
       if (errorOptions?.terminate ?? false) {
         void lifecycle.dispose("error");
-      } else if (errorValue !== previousError && isErrorState && !disposed) {
+      } else if (errorValue !== undefined && errorValue !== previousError && !disposed) {
         notifyChangeHandlers(instance);
         getScheduler().flush();
       }
@@ -1550,19 +1558,11 @@ export function atom<T = any>(
   const propagateErrors = resolvedOptions?.propagateErrors ?? true;
 
   const hasInitialValue = arguments.length > 0 && initialValue !== NO_INITIAL_VALUE;
-  let current: T;
-  let previous: T;
-  if (hasInitialValue) {
-    current = initialValue as T;
-    previous = initialValue as T;
-  } else {
-    current = NO_INITIAL_VALUE as T;
-    previous = current;
-  }
+  let current = hasInitialValue ? initialValue as T : NO_INITIAL_VALUE as T;
+  let previous = current;
   let disposed = false;
   let lastNotified = current;
-  let errorValue: any = undefined;
-  let isErrorState = false;
+  let errorValue: Error | undefined;
   let dirty = false;
   let transactionTouched = false;
 
@@ -1575,12 +1575,6 @@ export function atom<T = any>(
     if (dirty === next) return;
     dirty = next;
     notifyDirtyHandlers(instance, next);
-  };
-
-  const cleanupRuntime = () => {
-    instance[META].changeHandlers.clear();
-    instance[META].dirtyHandlers.clear();
-    instance[META].emitHandlers.clear();
   };
 
   const flushInternal = () => {
@@ -1620,7 +1614,7 @@ export function atom<T = any>(
     getError: () => errorValue,
     getValue: () => {
       if (disposed) throw new Error("Atom has been disposed");
-      if (isErrorState && errorValue) throw errorValue;
+      if (errorValue !== undefined) throw errorValue;
       return current;
     },
     getSafeValue: () => current,
@@ -1643,13 +1637,12 @@ export function atom<T = any>(
       setDirty(false);
       getScheduler().remove(node);
       notifyProducerDisposal(instance);
-      const cleanup = Array.from(instance[META].disposeHandlers, async handler => handler());
-      instance[META].disposeHandlers.clear();
+      const cleanup = startDisposalHandlers(instance);
       for (const s of subscriptions) s();
       subscriptions.clear();
       subs.clear();
       errorHandlers.clear();
-      cleanupRuntime();
+      clearAtomObservers(instance);
       return awaitCleanup(cleanup);
     },
   });
@@ -1660,7 +1653,7 @@ export function atom<T = any>(
   Object.assign(instance, {
     next(value: T) {
       if (disposed) return;
-      if (isErrorState) { isErrorState = false; errorValue = undefined; }
+      errorValue = undefined;
 
       if (isTransactionActive()) {
         if (!transactionTouched) {
@@ -1672,8 +1665,7 @@ export function atom<T = any>(
         previous = current;
       }
       current = value;
-      markAtomAsEmitted(instance as any);
-      notifyEmitHandlers(instance as any);
+      emitAtomValue(instance);
 
       // Dependents are notified immediately. During a transaction they queue
       // their recomputation; otherwise derived state updates synchronously.
@@ -1697,7 +1689,6 @@ export function atom<T = any>(
       if (disposed) return;
       const previousError = errorValue;
       errorValue = normalizeError(err);
-      isErrorState = true;
 
       const shouldTerminate = errorOptions?.terminate ?? terminateOnError;
       for (const h of errorHandlers) try { h(errorValue); } catch {}
@@ -1716,18 +1707,17 @@ export function atom<T = any>(
         subscriptions.clear();
         subs.clear();
         errorHandlers.clear();
-        cleanupRuntime();
+        clearAtomObservers(instance);
       } else {
         if (propagateErrors) instance[MARK_DIRTY]();
-        if (errorValue !== previousError && isErrorState && !disposed) {
+        if (errorValue !== undefined && errorValue !== previousError && !disposed) {
           notifyChangeHandlers(instance);
           getScheduler().flush();
         }
       }
     },
     recover() {
-      if (disposed || !isErrorState) return;
-      isErrorState = false;
+      if (disposed || errorValue === undefined) return;
       errorValue = undefined;
       notifyChangeHandlers(instance);
       instance[MARK_DIRTY]();
@@ -1736,8 +1726,7 @@ export function atom<T = any>(
     clearError() { this.recover?.(); },
   });
   if (hasInitialValue) {
-    markAtomAsEmitted(instance as any);
-    notifyEmitHandlers(instance as any);
+    emitAtomValue(instance);
   }
   return instance;
 }
@@ -1902,8 +1891,7 @@ export function derived<T>(...args: any[]): Readable<T> {
   let disposed = false;
   let initialized = false;
   let running = false;
-  let errorValue: any = undefined;
-  let isErrorState = false;
+  let errorValue: Error | undefined;
   let notifyPending = false;
   let dirty = false;
   let transactionTouched = false;
@@ -1917,12 +1905,6 @@ export function derived<T>(...args: any[]): Readable<T> {
     if (dirty === next) return;
     dirty = next;
     notifyDirtyHandlers(instance, next);
-  };
-
-  const cleanupRuntime = () => {
-    instance[META].changeHandlers.clear();
-    instance[META].dirtyHandlers.clear();
-    instance[META].emitHandlers.clear();
   };
 
   const broadcast = () => subs.broadcast(current, previous);
@@ -1942,8 +1924,7 @@ export function derived<T>(...args: any[]): Readable<T> {
     current = next;
     node.version++;
     if (next !== NO_INITIAL_VALUE) {
-      markAtomAsEmitted(instance as any);
-      notifyEmitHandlers(instance as any);
+      emitAtomValue(instance);
     }
 
     notifyChangeHandlers(instance);
@@ -2042,8 +2023,7 @@ export function derived<T>(...args: any[]): Readable<T> {
     const { result: next } = compute();
     setDirty(false);
 
-    const recovered = isErrorState;
-    isErrorState = false;
+    const recovered = errorValue !== undefined;
     errorValue = undefined;
 
     if (recovered && Object.is(current, next)) notifyChangeHandlers(instance);
@@ -2054,7 +2034,6 @@ export function derived<T>(...args: any[]): Readable<T> {
     const previousError = errorValue;
     const error = normalizeError(reason);
     errorValue = error;
-    isErrorState = true;
     setDirty(false);
     notifyPending = false;
     if (error !== previousError && !terminateOnError) notifyChangeHandlers(instance);
@@ -2083,10 +2062,7 @@ export function derived<T>(...args: any[]): Readable<T> {
   const node: AtomNode = {
     depth: 0, version: 0, queued: false, flushing: false,
     isResource: false, conflate: false,
-    flush() {
-      if (disposed || (!dirty && !notifyPending) || node.flushing) return;
-      flushInternal();
-    },
+    flush: flushInternal,
   };
 
   const base = createAtomBase<T>({
@@ -2107,8 +2083,7 @@ export function derived<T>(...args: any[]): Readable<T> {
           current = result;
           previous = current;
           if (result !== NO_INITIAL_VALUE) {
-            markAtomAsEmitted(instance as any);
-            notifyEmitHandlers(instance as any);
+            emitAtomValue(instance);
           }
         } catch (err) {
           initialized = true;
@@ -2128,7 +2103,7 @@ export function derived<T>(...args: any[]): Readable<T> {
         }
       }
 
-      if (isErrorState && errorValue) throw errorValue;
+      if (errorValue !== undefined) throw errorValue;
       return current;
     },
     getSafeValue: () => {
@@ -2165,9 +2140,8 @@ export function derived<T>(...args: any[]): Readable<T> {
       subs.clear();
       errorHandlers.clear();
       notifyProducerDisposal(instance);
-      const cleanup = Array.from(instance[META].disposeHandlers, async handler => handler());
-      instance[META].disposeHandlers.clear();
-      cleanupRuntime();
+      const cleanup = startDisposalHandlers(instance);
+      clearAtomObservers(instance);
 
       if (typeof computable.onDispose === "function") cleanup.push((async () => computable.onDispose!())());
       return awaitCleanup(cleanup);
