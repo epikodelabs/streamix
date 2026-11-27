@@ -1,3 +1,5 @@
+import { ɵcreateDisposer, type ɵDisposalQueue } from '@epikodelabs/streamix';
+
 /**
  * Construction frames for compiled block factories.
  *
@@ -17,17 +19,11 @@ export interface SxConstructionResource {
   destroy(): void | Promise<void>;
 }
 
-interface SxConstructionFrame {
-  readonly resources: SxConstructionResource[];
-  /** Destroys the registered resources, last created first. */
-  dispose(): Promise<void>;
-}
-
-const constructionStack: SxConstructionFrame[] = [];
+const constructionStack: Array<{ readonly resources: SxConstructionResource[]; dispose(): Promise<void> }> = [];
 
 /** Opens a construction frame; pairs with {@link endSxConstruction}. @internal */
-export function beginSxConstruction(): SxConstructionFrame {
-  const frame: SxConstructionFrame = {
+export function beginSxConstruction() {
+  const frame: (typeof constructionStack)[number] = {
     resources: [],
     dispose: ɵcreateDisposer(queue => {
       for (const resource of frame.resources.reverse()) {
@@ -41,7 +37,7 @@ export function beginSxConstruction(): SxConstructionFrame {
 }
 
 /** Closes a construction frame without disposing its resources. @internal */
-export function endSxConstruction(frame: SxConstructionFrame): void {
+export function endSxConstruction(frame: (typeof constructionStack)[number]): void {
   const index = constructionStack.lastIndexOf(frame);
   if (index >= 0) {
     constructionStack.splice(index, 1);
@@ -76,7 +72,6 @@ export function constructSxBlock<T extends SxConstructionResource>(
     endSxConstruction(frame);
   }
 }
-import { ɵcreateDisposer, type ɵDisposalQueue } from '@epikodelabs/streamix';
 
 
 /** Starts all generated teardown callbacks and awaits every one. @internal */

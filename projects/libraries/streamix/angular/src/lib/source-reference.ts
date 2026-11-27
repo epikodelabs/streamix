@@ -44,10 +44,6 @@ class SourceReferenceCell implements SxSourceReference<unknown> {
   }
 }
 
-interface InstalledFieldObserver {
-  restore(): void;
-}
-
 /**
  * Creates compiler-owned source-reference channels for selected component
  * fields and observes field identity replacement for plain fields and for
@@ -66,7 +62,7 @@ export function ɵinstallSxSourceReferences<T extends object>(
 ): SxSourceReferenceMap {
   const destroyRef = inject(DestroyRef);
   const cells = Object.create(null) as Record<string, SourceReferenceCell>;
-  const installed = new Map<string, InstalledFieldObserver>();
+  const installed = new Map<string, { restore(): void }>();
   let destroyed = false;
 
   for (const field of uniqueFields(fields)) {
@@ -168,7 +164,7 @@ function installPlainFieldObserver<T extends object>(
   context: T,
   field: string,
   onChange: (value: unknown) => void,
-): InstalledFieldObserver {
+): { restore(): void } {
   const target = context as unknown as Record<string, unknown>;
   const ownDescriptor = Object.getOwnPropertyDescriptor(target, field);
 
@@ -259,7 +255,7 @@ function installAccessorObserver<T extends object>(
   descriptor: PropertyDescriptor,
   inherited: boolean,
   onChange: (value: unknown) => void,
-): InstalledFieldObserver {
+): { restore(): void } {
   const target = context as unknown as Record<string, unknown>;
   const { get, set } = descriptor;
 

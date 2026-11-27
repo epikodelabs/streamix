@@ -32,12 +32,6 @@ import { registerSxConstruction } from './block-construction';
 
 export type BindingSlot = number;
 
-type BindingWriter = ((value: unknown) => void) & { destroy?: () => void };
-type BindingEquals = (previous: unknown, next: unknown) => boolean;
-type BindingReader = () => unknown;
-/** Wrapper avoids the `error === undefined` ambiguity for stored failures. */
-type SlotError = { error: unknown };
-
 /**
  * Preallocated binding table used by compiler-generated Streamix Angular views.
  *
@@ -47,14 +41,14 @@ type SlotError = { error: unknown };
  * listener slots hold a DOM listener plus its remover for teardown.
  */
 export class SxBindingTable {
-  private readonly writers: Array<BindingWriter | undefined>;
-  private readonly equals: Array<BindingEquals | undefined>;
-  private readonly readers: Array<BindingReader | undefined>;
+  private readonly writers: Array<(((value: unknown) => void) & { destroy?: () => void }) | undefined>;
+  private readonly equals: Array<((previous: unknown, next: unknown) => boolean) | undefined>;
+  private readonly readers: Array<(() => unknown) | undefined>;
   private readonly labels: Array<string | undefined>;
   private readonly rendered: unknown[];
   private readonly pending: unknown[];
   /** Last source failure per slot, delivered through the error sink on flush. */
-  private readonly slotErrors: Array<SlotError | undefined>;
+  private readonly slotErrors: Array<{ error: unknown } | undefined>;
   private readonly subscriptions: Array<Subscription[] | undefined>;
   /** Listener removers, cleared on unbind so teardown needs no extra plumbing. */
   private readonly teardowns: Array<(() => void) | undefined>;
@@ -110,8 +104,8 @@ export class SxBindingTable {
     // bind undefined; a completed source keeps its final emission.
     const initial = ɵsxViewSource.read(source);
 
-    this.writers[slot] = write as BindingWriter;
-    this.equals[slot] = equal as BindingEquals;
+    this.writers[slot] = write as (value: unknown) => void;
+    this.equals[slot] = equal as (previous: unknown, next: unknown) => boolean;
     this.rendered[slot] = initial;
     this.pending[slot] = initial;
 
@@ -170,9 +164,9 @@ export class SxBindingTable {
     const readView = () => readViewExpression(sources, read);
     const initial = readView();
 
-    this.readers[slot] = readView as BindingReader;
-    this.writers[slot] = write as BindingWriter;
-    this.equals[slot] = equal as BindingEquals;
+    this.readers[slot] = readView;
+    this.writers[slot] = write as (value: unknown) => void;
+    this.equals[slot] = equal as (previous: unknown, next: unknown) => boolean;
     this.rendered[slot] = initial;
     this.pending[slot] = initial;
 
