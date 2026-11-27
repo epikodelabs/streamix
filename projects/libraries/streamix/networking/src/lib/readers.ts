@@ -1,14 +1,11 @@
 export type ParserFunction<T = unknown> = (response: Response) => AsyncIterable<T>;
 
-type ByteSource = AsyncIterable<Uint8Array>;
-type TextSource = AsyncIterable<string>;
-
 function bodyError(response: Response): Error {
   return new Error(`Response body for ${response.url || 'unknown'} is not readable`);
 }
 
 /** Streams raw response-body bytes. */
-export async function* responseBytes(response: Response): ByteSource {
+export async function* responseBytes(response: Response): AsyncIterable<Uint8Array> {
   if (!response.body) throw bodyError(response);
 
   const reader = response.body.getReader();
@@ -32,9 +29,9 @@ export async function* responseBytes(response: Response): ByteSource {
 
 /** Incrementally decodes byte chunks without splitting multi-byte characters. */
 export async function* decodeText(
-  source: ByteSource,
+  source: AsyncIterable<Uint8Array>,
   encoding = 'utf-8',
-): TextSource {
+): AsyncIterable<string> {
   const decoder = new TextDecoder(encoding);
 
   for await (const chunk of source) {
@@ -47,7 +44,7 @@ export async function* decodeText(
 }
 
 /** Frames arbitrary text chunks into lines and emits the final unterminated line. */
-export async function* splitLines(source: TextSource): TextSource {
+export async function* splitLines(source: AsyncIterable<string>): AsyncIterable<string> {
   let buffered = '';
 
   for await (const chunk of source) {
