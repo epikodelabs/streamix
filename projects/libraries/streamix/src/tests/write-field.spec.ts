@@ -1,5 +1,4 @@
-import { atom } from '@epikodelabs/streamix';
-import { ɵwriteAtomField } from '../lib/atoms/write-field';
+import { atom, ɵwriteAtomField } from '@epikodelabs/streamix';
 
 describe('ɵwriteAtomField', () => {
   it('publishes an immutable nested field and returns the assigned value', () => {
