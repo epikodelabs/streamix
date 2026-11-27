@@ -14,19 +14,9 @@ export type Context = {
   fetch: typeof fetch;
 };
 
-export type ResponseResult = {
-  kind: 'response';
-  request: Context;
-  response: Response;
-};
-
-export type DataResult = {
-  kind: 'data';
-  request: Context;
-  data: AsyncIterable<unknown>;
-};
-
-export type HttpResult = ResponseResult | DataResult;
+export type HttpResult =
+  | { kind: 'response'; request: Context; response: Response }
+  | { kind: 'data'; request: Context; data: AsyncIterable<unknown> };
 
 export type Middleware = (
   next: (context: Context) => Promise<HttpResult>,
@@ -51,11 +41,6 @@ export type HttpClientOptions = {
 type HttpContextError = Error & {
   context?: Context;
   status?: number;
-};
-
-type NormalizedHttpClientOptions = {
-  baseUrl?: string;
-  middlewares: readonly Middleware[];
 };
 
 const cloneRequest = (
@@ -107,7 +92,7 @@ const isMiddlewareList = (
 
 const normalizeHttpClientOptions = (
   options: readonly Middleware[] | HttpClientOptions | undefined,
-): NormalizedHttpClientOptions => {
+): { baseUrl?: string; middlewares: readonly Middleware[] } => {
   if (isMiddlewareList(options)) {
     return { middlewares: options };
   }

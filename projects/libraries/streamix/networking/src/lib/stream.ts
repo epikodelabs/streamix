@@ -52,15 +52,10 @@ export function flow<T>(
   };
 }
 
-type QueueWaiter<T> = {
-  resolve(result: IteratorResult<T>): void;
-  reject(error: unknown): void;
-};
-
 /** Internal single-consumer queue used by push-driven transports. */
 export class AsyncQueue<T> {
   private readonly values: T[] = [];
-  private waiter: QueueWaiter<T> | undefined;
+  private waiter: { resolve(result: IteratorResult<T>): void; reject(error: unknown): void } | undefined;
   private closed = false;
   private error: Error | undefined;
 
