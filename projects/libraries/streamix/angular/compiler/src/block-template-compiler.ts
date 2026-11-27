@@ -1305,14 +1305,8 @@ function sourceSlice(
   return template.slice(start, end);
 }
 
-type InterpolationPart =
-  | { readonly kind: 'text'; readonly value: string }
-  | { readonly kind: 'expression'; readonly value: string };
-
-function parseInterpolation(
-  raw: string,
-): readonly InterpolationPart[] {
-  const parts: InterpolationPart[] = [];
+function parseInterpolation(raw: string) {
+  const parts: ({ readonly kind: 'text' | 'expression'; readonly value: string })[] = [];
   const pattern = /\{\{\s*([^{}]+?)\s*\}\}/g;
   let cursor = 0;
   let match: RegExpExecArray | null;

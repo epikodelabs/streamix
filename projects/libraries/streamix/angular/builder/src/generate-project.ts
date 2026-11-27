@@ -176,17 +176,6 @@ async function sweepAbandonedTransactions(output: string): Promise<void> {
   }
 }
 
-/** Inputs for one staged compile pass over an authored source tree. */
-interface SxStagedCompileOptions {
-  readonly workspaceRoot: string;
-  readonly sourceDirectory: string;
-  readonly outputDirectory: string;
-  readonly program: ts.Program;
-  readonly checker: ts.TypeChecker;
-  readonly introspection: boolean;
-  readonly lowering: boolean;
-}
-
 /**
  * Compiles the authored tree into a freshly staged output directory. Every
  * intermediate write lands in the stage; the caller swaps it into the live
@@ -200,7 +189,15 @@ async function compileStagedOutput({
   checker,
   introspection,
   lowering,
-}: SxStagedCompileOptions): Promise<void> {
+}: {
+  readonly workspaceRoot: string;
+  readonly sourceDirectory: string;
+  readonly outputDirectory: string;
+  readonly program: ts.Program;
+  readonly checker: ts.TypeChecker;
+  readonly introspection: boolean;
+  readonly lowering: boolean;
+}): Promise<void> {
   await cp(sourceDirectory, outputDirectory, { recursive: true });
 
   const entry = introspection ? await findEntry(sourceDirectory) : undefined;
@@ -379,11 +376,6 @@ function scopeWritablePathsFor(
   });
 }
 
-interface ScopeMemberHelperAliases {
-  readonly method: ReadonlySet<string>;
-  readonly scope: ReadonlySet<string>;
-}
-
 /** Namespace imports of the Streamix package. */
 function streamixNamespaceAliases(file: ts.SourceFile): ReadonlySet<string> {
   const namespaces = new Set<string>();
@@ -398,18 +390,6 @@ function streamixNamespaceAliases(file: ts.SourceFile): ReadonlySet<string> {
   return namespaces;
 }
 
-interface ComponentScopeCreation {
-  readonly field: string;
-  readonly call: ts.CallExpression;
-  /**
-   * True when the assignment runs before the compiled view mounts
-   * (`ngAfterViewInit`): field initializers, constructors, and the
-   * `ngOnChanges`/`ngOnInit` hooks. Template member paths are only safe for
-   * these; destruction ownership applies to every creation.
-   */
-  readonly beforeView: boolean;
-}
-
 /**
  * Component-owned `scope(...)` creations in one source file.
  *
@@ -421,14 +401,18 @@ interface ComponentScopeCreation {
 function componentScopeCreations(
   program: ts.Program,
   sourcePath: string,
-): ComponentScopeCreation[] {
+) {
   const file = program.getSourceFile(sourcePath);
-  if (!file) return [];
+  const creations: {
+    readonly field: string;
+    readonly call: ts.CallExpression;
+    readonly beforeView: boolean;
+  }[] = [];
+  if (!file) return creations;
 
   const aliases = streamixMemberHelperAliases(file);
   const namespaces = streamixNamespaceAliases(file);
   const checker = program.getTypeChecker();
-  const creations: ComponentScopeCreation[] = [];
 
   const scopeCall = (expression: ts.Expression | undefined): ts.CallExpression | undefined => {
     if (!expression) return undefined;
@@ -533,7 +517,7 @@ function scopeFieldsFor(program: ts.Program, sourcePath: string): string[] {
 }
 
 /** Local names imported from Streamix for `method(...)` and `scope(...)`. */
-function streamixMemberHelperAliases(file: ts.SourceFile): ScopeMemberHelperAliases {
+function streamixMemberHelperAliases(file: ts.SourceFile) {
   const method = new Set<string>(['method']);
   const scope = new Set<string>(['scope']);
   for (const statement of file.statements) {
@@ -552,7 +536,7 @@ function streamixMemberHelperAliases(file: ts.SourceFile): ScopeMemberHelperAlia
 
 function isMethodMember(
   initializer: ts.Expression,
-  aliases: ScopeMemberHelperAliases,
+  aliases: ReturnType<typeof streamixMemberHelperAliases>,
 ): boolean {
   return ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression) &&
     aliases.method.has(initializer.expression.text);
@@ -561,7 +545,7 @@ function isMethodMember(
 /** An explicit `scope(...)` member, including factory forms. */
 function isNestedScopeCall(
   initializer: ts.Expression,
-  aliases: ScopeMemberHelperAliases,
+  aliases: ReturnType<typeof streamixMemberHelperAliases>,
 ): boolean {
   return ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression) &&
     aliases.scope.has(initializer.expression.text);
@@ -576,7 +560,7 @@ function isNestedScopeCall(
 function flattenScopeMembers(
   literal: ts.ObjectLiteralExpression,
   prefix: readonly string[],
-  aliases: ScopeMemberHelperAliases,
+  aliases: ReturnType<typeof streamixMemberHelperAliases>,
   accept: (initializer: ts.Expression) => boolean,
 ): string[] {
   const members: string[] = [];

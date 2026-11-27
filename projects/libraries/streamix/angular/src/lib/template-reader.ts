@@ -3,17 +3,12 @@ import { ɵcreateDisposer, ɵDisposalQueue, ɵtrackDisposal, type DependencySour
 import type { SxSourceReferenceMap } from './source-reference';
 import { combineSubscriptions, subscribeSourceError, ɵsxViewSource } from './view-value';
 
-interface SxTemplateReader {
-  <T>(slot: number, source: DependencySource<T> | undefined): T;
-  trackCollection<T>(collection: T): T;
-}
-
 /** @internal Bridges generated reads in Angular-owned bindings into Angular change detection. */
 export function ɵinstallSxTemplateReader(
   context: object,
   references: SxSourceReferenceMap,
   fields: readonly string[],
-): SxTemplateReader {
+) {
   const destroyRef = inject(DestroyRef);
   const app = inject(ApplicationRef, { optional: true });
   const version = signal(0);

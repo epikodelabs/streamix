@@ -917,23 +917,9 @@ function bindingExpression(input: TmplAstBoundAttribute): string | undefined {
 
 /**
  * Lowers writes to writable Streamix atoms into `.set(...)` calls, matching
- * the React and Vue compilers:
- *
- * `(click)="status = 'Saved'"` -> `(click)="status.set('Saved')"`
- *
- * A scope-member write keeps its property assignment because the scope setter
- * forwards to the backing atom. Assignments used as values call a writer
- * that also returns the assigned value.
- */
-type EventWriteContext = Pick<
-  WalkState,
-  'template' | 'resolveReactiveSource' | 'resolveReactiveWritable' | 'isTemplateLocal'
-> & { readonly useTemplateWriter?: () => void };
-
 /**
- * Removes the wrappers Angular's template parser allows in an assignment
- * target but that do not change which object is written: parentheses,
- * non-null assertions, and the `$any(...)` cast the editor guidance uses.
+ * Rewrites atom writes inside event handlers to `.set(...)` before structural
+ * lowering, matching the React and Vue compilers.
  */
 function unwrapWriteReceiver(node: AST): AST {
   let current = node;
@@ -984,7 +970,13 @@ function sourceApiMemberOwner(
   return undefined;
 }
 
-function eventWriteEdits(output: TmplAstBoundEvent, state: EventWriteContext): SxTemplateEdit[] {
+function eventWriteEdits(
+  output: TmplAstBoundEvent,
+  state: Pick<
+    WalkState,
+    'template' | 'resolveReactiveSource' | 'resolveReactiveWritable' | 'isTemplateLocal'
+  > & { readonly useTemplateWriter?: () => void },
+): SxTemplateEdit[] {
   const resolveSource = state.resolveReactiveSource;
   if (!resolveSource) return [];
 
@@ -1145,11 +1137,11 @@ export function lowerTemplateEventWrites(
   });
   const edits: SxTemplateEdit[] = [];
   const target = new R3TargetBinder(null).bind({ template: parsed.nodes });
-  const context: EventWriteContext = {
+  const context = {
     template,
     resolveReactiveSource,
     resolveReactiveWritable: options.resolveReactiveWritable,
-    isTemplateLocal: node => !!target.getExpressionTarget(node),
+    isTemplateLocal: (node: PropertyRead) => !!target.getExpressionTarget(node),
     useTemplateWriter,
   };
   const visitOutputs = (inputs: readonly TmplAstBoundAttribute[], outputs: readonly TmplAstBoundEvent[]): void => {
@@ -1272,13 +1264,6 @@ const TWO_WAY_REASON =
   'bound to a native `value`, `checked`, `selectedIndex`, or `valueAsNumber` ' +
   'property.';
 
-interface SxTwoWayBinding {
-  readonly property: string;
-  readonly readExpression: string;
-  readonly span: SxSourceSpan;
-  readonly bindings: readonly Omit<SxTemplateBinding, 'span'>[];
-}
-
 /**
  * Recognizes `[(property)]="source"` on a native element. Angular desugars the
  * sugar into an input and a `propertyChange` output sharing one span; when the
@@ -1289,8 +1274,13 @@ function collectTwoWayBindings(
   element: TmplAstElement,
   nodeId: string,
   state: WalkState,
-): ReadonlyMap<string, SxTwoWayBinding> {
-  const handled = new Map<string, SxTwoWayBinding>();
+) {
+  const handled = new Map<string, {
+    readonly property: string;
+    readonly readExpression: string;
+    readonly span: SxSourceSpan;
+    readonly bindings: readonly Omit<SxTemplateBinding, 'span'>[];
+  }>();
 
   if (element.name.includes('-')) {
     return handled;

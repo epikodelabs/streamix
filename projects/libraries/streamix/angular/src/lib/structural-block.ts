@@ -23,11 +23,6 @@ import { combineSubscriptions, readSourceState, readViewExpression, subscribeSou
  */
 const markerContentAttributes = new WeakMap<Node, readonly string[]>();
 
-/** Wrapper avoids the `error === undefined` ambiguity for stored failures. */
-interface BlockFailure {
-  error: unknown;
-}
-
 export interface SxBlockInstance {
   readonly first: Node;
   readonly last: Node;
@@ -59,12 +54,6 @@ export type SxTrackBy<T> = (
   item: T,
 ) => unknown;
 
-interface CollectionRecord<T> {
-  key: unknown;
-  item: T;
-  instance: SxBlockInstance;
-}
-
 const UNSET = Symbol('sx.unset');
 
 export class SxValueBlock<T> {
@@ -73,7 +62,7 @@ export class SxValueBlock<T> {
   private unsubscribe?: Subscription;
   private scheduled?: ScheduledBinding;
   private pending: T | undefined | typeof UNSET = UNSET;
-  private failure?: BlockFailure;
+  private failure?: { error: unknown };
   private instance?: SxBlockInstance;
   private current: T | undefined | typeof UNSET = UNSET;
   private generation = 0;
@@ -298,7 +287,7 @@ export class SxConditionalBlock {
   private generation = 0;
   private destroyed = false;
   private readonly disposals = new ɵDisposalQueue();
-  private failure?: BlockFailure;
+  private failure?: { error: unknown };
 
   constructor(
     private readonly anchor: Node,
@@ -500,12 +489,12 @@ export class SxKeyedBlock<T> {
   private pending?: SxValueOrExpression<Iterable<T> | undefined>;
   /** The bound collection, kept for context-driven refreshes. */
   private bound?: SxValueOrExpression<Iterable<T> | undefined>;
-  private records: CollectionRecord<T>[] = [];
+  private records: Array<{ key: unknown; item: T; instance: SxBlockInstance }> = [];
   private emptyInstance?: SxBlockInstance;
   private generation = 0;
   private destroyed = false;
   private readonly disposals = new ɵDisposalQueue();
-  private failure?: BlockFailure;
+  private failure?: { error: unknown };
 
   constructor(
     private readonly anchor: Node,
@@ -663,14 +652,14 @@ export class SxKeyedBlock<T> {
       this.emptyInstance = undefined;
     }
 
-    const available = new Map<unknown, CollectionRecord<T>>();
+    const available = new Map<unknown, (typeof this.records)[number]>();
 
     for (const record of this.records) {
       available.set(record.key, record);
     }
 
-    const next: CollectionRecord<T>[] = [];
-    const created: CollectionRecord<T>[] = [];
+    const next: typeof this.records = [];
+    const created: typeof this.records = [];
     let cursor: Node = this.anchor;
 
     try {
@@ -954,12 +943,8 @@ function resolveContentAttributes(
     .filter(name => name.startsWith('_ngcontent-'));
 }
 
-function removeInstance(
-  instance: SxBlockInstance,
-): void {  for (const node of collectRemovalRange(
-    instance.first,
-    instance.last,
-  )) {
+function removeInstance(instance: SxBlockInstance): void {
+  for (const node of collectRange(instance.first, instance.last, true)) {
     node.parentNode?.removeChild(node);
   }
 }
@@ -967,6 +952,7 @@ function removeInstance(
 function collectRange(
   first: Node,
   last: Node,
+  allowDetached = false,
 ): Node[] {
   const nodes: Node[] = [];
   let current: Node | null = first;
@@ -981,42 +967,10 @@ function collectRange(
     current = current.nextSibling;
   }
 
-  throw new Error(
-    'Invalid sx structural DOM range.',
-  );
-}
-
-/**
- * Like `collectRange`, but tolerates a sibling chain that was already broken
- * by removal. Destroying an instance after its enclosing range was removed
- * (a keyed row torn down before its nested blocks) walks a chain whose links
- * are nulled, so `last` stays unreachable; everything the enclosing removal
- * covered is detached already, and an all-detached walk needs no further
- * removal. A node that is still attached means the range was changed outside
- * the block runtime and remains invalid.
- */
-function collectRemovalRange(
-  first: Node,
-  last: Node,
-): Node[] {
-  const nodes: Node[] = [];
-  let current: Node | null = first;
-
-  while (current) {
-    nodes.push(current);
-
-    if (current === last) {
-      return nodes;
-    }
-
-    current = current.nextSibling;
-  }
-
-  if (nodes.every(node => node.parentNode === null)) {
+  // Removal tolerates a sibling chain already broken by enclosing detachment.
+  if (allowDetached && nodes.every(node => node.parentNode === null)) {
     return nodes;
   }
 
-  throw new Error(
-    'Invalid sx structural DOM range.',
-  );
+  throw new Error('Invalid sx structural DOM range.');
 }

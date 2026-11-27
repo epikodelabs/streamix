@@ -233,13 +233,6 @@ function applyEdits(
   return transformed;
 }
 
-/** A lowerable block: block syntax or a `*ngIf`/`*ngFor` template. */
-type SxLowerableBlock =
-  | TmplAstIfBlock
-  | TmplAstForLoopBlock
-  | TmplAstSwitchBlock
-  | TmplAstTemplate;
-
 /**
  * Collects blocks whose ancestry is static elements only. Blocks nested in
  * another block or in a dynamic region are skipped: their DOM position is not a
@@ -248,8 +241,8 @@ type SxLowerableBlock =
 function collectStaticBlocks(
   nodes: readonly TmplAstNode[],
   isComponentHost: (element: TmplAstElement) => boolean,
-): SxLowerableBlock[] {
-  const blocks: SxLowerableBlock[] = [];
+): Array<TmplAstIfBlock | TmplAstForLoopBlock | TmplAstSwitchBlock | TmplAstTemplate> {
+  const blocks: Array<TmplAstIfBlock | TmplAstForLoopBlock | TmplAstSwitchBlock | TmplAstTemplate> = [];
 
   for (const node of nodes) {
     if (

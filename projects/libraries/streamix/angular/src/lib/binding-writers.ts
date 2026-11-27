@@ -68,11 +68,6 @@ export function equalClass(previous: unknown, next: unknown): boolean {
  */
 export type SxClassMap = Readonly<Record<string, unknown>>;
 
-type OwnedMapWriter<T> = ((value: T | null | undefined) => void) & {
-  /** Releases only DOM state previously claimed by this generated writer. */
-  destroy?: () => void;
-};
-
 function assertClassToken(className: string): void {
   if (!className || /\s/.test(className)) {
     throw new Error(
@@ -91,7 +86,7 @@ export function writeClassMap(
 ): (value: SxClassMap | null | undefined) => void {
   let owned = new Set<string>();
 
-  const write: OwnedMapWriter<SxClassMap> = value => {
+  return Object.assign((value: SxClassMap | null | undefined) => {
     const entries = Object.entries(value ?? {});
 
     for (const [className] of entries) {
@@ -111,16 +106,15 @@ export function writeClassMap(
     }
 
     owned = next;
-  };
-
-  // A source-reference rebind creates a new table and therefore a new writer.
-  // Release the old writer's ownership before the replacement is installed;
-  // otherwise keys omitted by the replacement remain stuck in the DOM.
-  write.destroy = () => {
-    for (const className of owned) target.classList.remove(className);
-    owned.clear();
-  };
-  return write;
+  }, {
+    // A source-reference rebind creates a new table and therefore a new writer.
+    // Release the old writer's ownership before the replacement is installed;
+    // otherwise keys omitted by the replacement remain stuck in the DOM.
+    destroy() {
+      for (const className of owned) target.classList.remove(className);
+      owned.clear();
+    },
+  });
 }
 
 /**
@@ -217,7 +211,7 @@ export function writeStyleMap(
 ): (value: SxStyleMap | null | undefined) => void {
   let owned = new Set<string>();
 
-  const write: OwnedMapWriter<SxStyleMap> = value => {
+  return Object.assign((value: SxStyleMap | null | undefined) => {
     const entries = Object.entries(value ?? {}).map(([rawProperty, current]) => {
       const property = normalizeStyleProperty(rawProperty);
       assertSafeStyleProperty(property);
@@ -241,11 +235,10 @@ export function writeStyleMap(
     }
 
     owned = next;
-  };
-
-  write.destroy = () => {
-    for (const property of owned) target.style.removeProperty(property);
-    owned.clear();
-  };
-  return write;
+  }, {
+    destroy() {
+      for (const property of owned) target.style.removeProperty(property);
+      owned.clear();
+    },
+  });
 }

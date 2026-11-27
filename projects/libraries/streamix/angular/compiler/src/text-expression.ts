@@ -23,13 +23,6 @@ export interface SxTextExpressionAnalysis {
   readonly sourceTransparent: boolean;
 }
 
-interface DependencyRead {
-  readonly start: number;
-  readonly end: number;
-  readonly source: string;
-  readonly text: string;
-}
-
 const SIMPLE_VALUE_READ =
   /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.value$/;
 
@@ -613,8 +606,8 @@ function longestReactiveSourcePrefix(
   return undefined;
 }
 
-function findDependencyReads(expression: string): DependencyRead[] {
-  const reads: DependencyRead[] = [];
+function findDependencyReads(expression: string) {
+  const reads: Array<{ readonly start: number; readonly end: number; readonly source: string; readonly text: string }> = [];
   let quote: '"' | "'" | '`' | undefined;
   let escaped = false;
 
@@ -670,7 +663,7 @@ function findDependencyReads(expression: string): DependencyRead[] {
 
 function isSupportedDirectExpression(
   expression: string,
-  reads: readonly DependencyRead[],
+  reads: ReturnType<typeof findDependencyReads>,
   samplePlainState = false,
 ): boolean {
   // Angular pipes, template strings and mutations need Angular-specific
@@ -723,7 +716,7 @@ function isSupportedDirectExpression(
 
 function maskStringsAndReads(
   expression: string,
-  reads: readonly DependencyRead[],
+  reads: ReturnType<typeof findDependencyReads>,
 ): string {
   const chars = [...expression];
   let quote: '"' | "'" | undefined;

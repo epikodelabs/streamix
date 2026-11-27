@@ -17,23 +17,11 @@ import {
 
 const SOURCE_WATCH_DEBOUNCE_MS = 50;
 
-interface RegeneratorContext {
-  readonly workspaceRoot: string;
-  readonly logger: { warn(message: string): void; error(message: string): void };
-}
-
-/**
- * Watches the application source root and reports batched source-root-relative
- * paths (or null when the platform reports no names). Recursive watching is
- * preferred so components anywhere below the root trigger regeneration;
- * editors that save via rename would otherwise invalidate a direct file
- * watcher on Windows, so a thrown recursive watch falls back to one watch per
- * existing directory. Directories created after startup are not picked up
- * until the builder restarts. Events inside the debounce window coalesce, so
- * a burst of saves regenerates each changed file exactly once.
- */
 function startSourceWatcher(
-  context: RegeneratorContext,
+  context: {
+    readonly workspaceRoot: string;
+    readonly logger: { warn(message: string): void; error(message: string): void };
+  },
   sourceRoot: string,
   onEvent: (paths: string[] | null) => void,
 ): { ready: Promise<void>; stop(): void } {
