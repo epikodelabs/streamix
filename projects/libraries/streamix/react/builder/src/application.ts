@@ -8,15 +8,6 @@ import { readdir } from "node:fs/promises";
 import { virtualApplicationPathOverrides } from "@epikodelabs/streamix/compiler";
 import { join, relative, resolve } from "node:path";
 
-interface ObservableLike<T> {
-  subscribe(observer: { next(value: T): void; error(error: unknown): void; complete(): void }): { unsubscribe(): void };
-}
-
-interface WatcherContext {
-  readonly workspaceRoot: string;
-  readonly logger: { warn(message: string): void; error(message: string): void };
-}
-
 const SOURCE_WATCH_DEBOUNCE_MS = 50;
 
 /**
@@ -30,7 +21,7 @@ const SOURCE_WATCH_DEBOUNCE_MS = 50;
  * a burst of saves regenerates each changed file exactly once.
  */
 function startSourceWatcher(
-  context: WatcherContext,
+  context: { readonly workspaceRoot: string; readonly logger: { warn(message: string): void; error(message: string): void } },
   sourceRoot: string,
   onEvent: (paths: string[] | null) => void,
 ): { ready: Promise<void>; stop(): void } {
@@ -125,7 +116,10 @@ function startSourceWatcher(
 
 export const applicationBuilder = createBuilder((options, context) => new Observable<BuilderOutput>((subscriber) => {
   let stopped = false;
-  let run: { stop(): Promise<void>; output: ObservableLike<BuilderOutput> } | undefined;
+  let run: {
+    stop(): Promise<void>;
+    output: { subscribe(observer: { next(value: BuilderOutput): void; error(error: unknown): void; complete(): void }): { unsubscribe(): void } };
+  } | undefined;
   let stopWatcher: (() => void) | undefined;
   let stopLibraries: (() => void) | undefined;
   let outputSubscription: { unsubscribe(): void } | undefined;

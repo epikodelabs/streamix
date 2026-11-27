@@ -12,19 +12,29 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { Readable, DependencySource, Writable } from "@epikodelabs/streamix";
-import { NO_INITIAL_VALUE, __streamixRuntime, ɵcreateDisposer, ɵobserveAtomChange, ɵtrackDisposal, waitForDisposal } from "@epikodelabs/streamix";
+import {
+  __streamixRuntime,
+  type ɵAtomSnapshot,
+  type ɵAtomSnapshotPayload,
+  ɵcompletedSourceValue,
+  ɵcreateAtomSnapshot,
+  ɵcreateDisposer,
+  ɵhydrateAtomPayload,
+  ɵhydrateAtomSnapshot,
+  ɵhydrateAtomSnapshotFromDocument,
+  ɵobserveAtomChange,
+  ɵparseAtomSnapshot,
+  ɵreadSourceState,
+  ɵrenderAtomSnapshotScript,
+  ɵserializeAtomSnapshot,
+  ɵtrackDisposal,
+  ɵviewValue,
+  waitForDisposal,
+} from "@epikodelabs/streamix";
 import { recordStreamixDevtoolsEvent, streamixDevtoolsEnabled } from "./devtools";
 
-export type AtomSnapshot = Record<string, unknown>;
-
-export interface AtomSnapshotPayload {
-  /** Version 1 payloads are plain JSON; version 2 tags `undefined` values. */
-  readonly version: 1 | 2;
-  readonly atoms: AtomSnapshot;
-}
-
-type Disposable = { dispose(): void | Promise<void> };
-type Listener = () => void;
+export type AtomSnapshot = ɵAtomSnapshot;
+export type AtomSnapshotPayload = ɵAtomSnapshotPayload;
 
 async function settleSubscriptionTeardown(stop: () => unknown): Promise<void> {
   try {
@@ -35,7 +45,7 @@ async function settleSubscriptionTeardown(stop: () => unknown): Promise<void> {
 }
 
 type CompilerSubscriptionEntry = {
-  listeners: Set<Listener>;
+  listeners: Set<() => void>;
   stop: (() => void | Promise<void>) | null;
   generation: number;
   version: number;
@@ -54,65 +64,6 @@ type CompilerSubscriptionEntry = {
 const compilerSubscriptions = new WeakMap<object, Map<boolean, CompilerSubscriptionEntry>>();
 const compilerLocalDisposals = new WeakMap<object, object>();
 
-// Framework reads expose pending state as undefined, never as the core sentinel.
-function viewValue<T>(value: T): T {
-  return value === NO_INITIAL_VALUE ? undefined as T : value;
-}
-
-/**
- * Retained emission of a completed source. `.value` throws after disposal, so
- * completed reads go through `safeValue`. Explicit undefined emissions remain
- * distinguishable from a source that never emitted.
- */
-function completedSourceValue(source: DependencySource<unknown>): { found: boolean; value?: unknown } {
-  if (!("safeValue" in source)) return { found: false };
-  if ((source as { readonly hasValue?: unknown }).hasValue === false) return { found: false };
-  try {
-    const value = (source as { readonly safeValue: unknown }).safeValue;
-    // `undefined` is a real final emission; only readiness distinguishes it
-    // from a pending source.
-    return { found: true, value };
-  } catch {
-    return { found: false };
-  }
-}
-
-/**
- * Framework delivery contract, shared with the Vue and Angular adapters:
- * a failed source read delivers its error through React's error boundary,
- * pending reads stay undefined, and a completed source (`disposed` without
- * an error) keeps its last emission — completion is never failure.
- */
-type SourceState =
-  | { status: "value"; value: unknown }
-  | { status: "pending" }
-  | { status: "completed" }
-  | { status: "failed"; error: unknown };
-
-function isDisposedSource(source: DependencySource<unknown>): boolean {
-  return (source as { disposed?: unknown }).disposed === true;
-}
-
-function readSourceState(source: DependencySource<unknown>): SourceState {
-  // `disposed && error !== undefined` is the only failure discriminator for a
-  // terminated atom; a disposed atom without an error completed normally.
-  const disposed = isDisposedSource(source);
-  const storedError = (source as { error?: unknown }).error;
-  if (disposed && storedError !== undefined) return { status: "failed", error: storedError };
-  if (disposed) return { status: "completed" };
-  try {
-    // Reading computes a lazy derived. A pending read throws PendingAtomError,
-    // which is state, not failure.
-    const value = source.value;
-    return value === NO_INITIAL_VALUE ? { status: "pending" } : { status: "value", value };
-  } catch (error) {
-    const currentError = (source as { error?: unknown }).error;
-    if (currentError !== undefined) return { status: "failed", error: currentError };
-    if ((source as { hasValue?: unknown }).hasValue === false) return { status: "pending" };
-    return { status: "failed", error: storedError !== undefined ? storedError : error };
-  }
-}
-
 /**
  * Explicit lifetime for compiler-owned atom and scope instances beneath
  * React Activity/Offscreen. React effect cleanup is not an unmount signal:
@@ -129,7 +80,7 @@ export interface StreamixLifetime {
 }
 
 export function createStreamixLifetime(): StreamixLifetime {
-  const owned = new Set<Disposable>();
+  const owned = new Set<{ dispose(): void | Promise<void> }>();
   let disposed = false;
   const lifetime: StreamixLifetime = {
     get disposed() { return disposed; },
@@ -157,9 +108,9 @@ export function StreamixLifetimeProvider(props: {
   return createElement(StreamixLifetimeContext.Provider, { value: props.lifetime }, props.children);
 }
 
-function isDisposable(value: unknown): value is Disposable {
+function isDisposable(value: unknown): value is { dispose(): void | Promise<void> } {
   return (typeof value === "object" || typeof value === "function") && value !== null &&
-    typeof (value as Partial<Disposable>).dispose === "function";
+    typeof (value as { dispose?: unknown }).dispose === "function";
 }
 
 function isObjectLike(value: unknown): value is object {
@@ -355,10 +306,10 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
     if (!entry) {
       // A failed source must not throw while the entry is being built: the
       // error is stored and getSnapshot delivers it during render.
-      const state = readSourceState(source);
-      const completed = state.status === "completed" ? completedSourceValue(source) : undefined;
+      const state = ɵreadSourceState(source);
+      const completed = state.status === "completed" ? ɵcompletedSourceValue(source) : undefined;
       const value = state.status === "value"
-        ? viewValue(state.value)
+        ? ɵviewValue(state.value)
         : completed?.found ? completed.value : undefined;
       entry = {
         listeners: new Set(),
@@ -373,7 +324,7 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
     }
     return entry;
   };
-  const subscribe = useCallback((notify: Listener) => {
+  const subscribe = useCallback((notify: () => void) => {
       __streamixTrace("subscription", sourceName);
       const sourceKey = source as unknown as object;
       const entry = entryFor();
@@ -385,11 +336,11 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
       if (!entry.stop) {
         let replaying = true;
         entry.stop = source.subscribe(() => {
-          const state = readSourceState(source);
+          const state = ɵreadSourceState(source);
           if (state.status === "failed") {
             entry!.error = state.error;
           } else if (state.status === "value") {
-            const next = viewValue(state.value);
+            const next = ɵviewValue(state.value);
             entry!.error = undefined;
             // Angular parity: the binding equals gate skips unchanged values.
             // An equal emission is not a write — it schedules no render and
@@ -468,7 +419,7 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
   const getSnapshot = useCallback(() => {
     const entry = entryFor();
     // Accommodate stores changed before their first subscriber attaches.
-    const state = readSourceState(source);
+    const state = ɵreadSourceState(source);
     if (state.status === "failed") {
       entry.error = state.error;
       // Delivery through the framework: the render that reads this snapshot
@@ -476,7 +427,7 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
       throw state.error;
     }
     if (state.status === "value") {
-      const value = viewValue(state.value);
+      const value = ɵviewValue(state.value);
       entry.error = undefined;
       if (!Object.is(entry.value, value)) {
         entry.version++;
@@ -484,7 +435,7 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
         entry.snapshot = { version: entry.version, value: entry.value };
       }
     } else if (state.status === "completed") {
-      const completed = completedSourceValue(source);
+      const completed = ɵcompletedSourceValue(source);
       if (completed.found) {
         entry.error = undefined;
         if (!Object.is(entry.value, completed.value)) {
@@ -517,17 +468,17 @@ export function read<T>(source: DependencySource<T>): T {
   // Vue parity: the escape hatch is a trace event, but it triggers no render,
   // so it never counts as a write or consumes render attribution.
   __streamixTrace("read", "explicit atom read");
-  const state = readSourceState(source);
+  const state = ɵreadSourceState(source);
   // Delivery contract: failed reads throw to the caller, pending reads are
   // undefined, and a completed source keeps its final emission (`.value`
   // throws once the backing atom is disposed).
   if (state.status === "failed") throw state.error;
   if (state.status === "pending") return undefined as T;
   if (state.status === "completed") {
-    const completed = completedSourceValue(source);
+    const completed = ɵcompletedSourceValue(source);
     return (completed.found ? completed.value : undefined) as T;
   }
-  return viewValue(state.value) as T;
+  return ɵviewValue(state.value) as T;
 }
 
 /** Writes an atom explicitly, without compiler involvement. */
@@ -565,7 +516,7 @@ export function useWritable<T>(source: Writable<T>): [T, (value: WritableUpdate<
     // sentinel and never a thrown read: writing to a failed atom is the
     // recovery path, and next() clears the error state.
     let previous: T = undefined as T;
-    try { previous = viewValue(source.safeValue) as T; } catch { /* keep undefined */ }
+    try { previous = ɵviewValue(source.safeValue) as T; } catch { /* keep undefined */ }
     source.next(typeof next === "function" ? (next as (previous: T) => T)(previous) : next);
   }, [source]);
   return [value, setValue];
@@ -622,7 +573,7 @@ export function createResource<T>(loader: (signal: AbortSignal) => Promise<T>): 
    * wait for a loader that ignores its abort signal. */
   let settlePending: (() => void) | undefined;
   let disposed = false;
-  const listeners = new Set<Listener>();
+  const listeners = new Set<() => void>();
   const notify = () => { for (const listener of listeners) listener(); };
 
   const preload = () => {
@@ -712,7 +663,7 @@ export function usePreloadedResource<T>(resource: PreloadedResource<T>): Resourc
       // Snapshot reads are pure, cached primitive reads. Changes are recorded
       // by notifications, including a change between render and subscribing.
       getSnapshot: () => revision,
-      subscribe(notify: Listener) {
+      subscribe(notify: () => void) {
         const stop = resource.subscribe(() => { if (update()) notify(); });
         if (update()) notify();
         return stop;
@@ -803,149 +754,28 @@ export function useResource<T>(
 }
 
 /** Captures current values and the final emissions of completed atoms. */
-export function createAtomSnapshot(sources: Record<string, DependencySource<unknown>>): AtomSnapshot {
-  const snapshot: AtomSnapshot = {};
-  for (const [name, source] of Object.entries(sources)) {
-    const state = readSourceState(source);
-    let value: unknown;
-    if (state.status === "value") {
-      value = state.value;
-    } else if (state.status === "completed" && "safeValue" in source) {
-      // A completed Streamix flow no longer exposes .value. Its cached
-      // emission is still readable, including an explicitly emitted undefined.
-      if ((source as { readonly hasValue?: unknown }).hasValue === false) continue;
-      value = source.safeValue;
-    } else {
-      continue;
-    }
-    Object.defineProperty(snapshot, name, { value, enumerable: true, configurable: true, writable: true });
-  }
-  return snapshot;
-}
+export const createAtomSnapshot = ɵcreateAtomSnapshot;
 
 /** Applies a validated SSR payload to named writable atoms before hydration. */
-export function hydrateAtomSnapshot(
-  targets: Record<string, Writable<unknown>>,
-  snapshot: AtomSnapshot,
-): void {
-  const entries = Object.entries(snapshot);
-  // Validate the whole payload before writing anything, so a bad trailing key
-  // cannot leave earlier atoms partially hydrated.
-  for (const [name] of entries) {
-    if (!Object.prototype.hasOwnProperty.call(targets, name)) throw new Error(`Unknown atom snapshot key: ${name}`);
-  }
-  for (const [name, value] of entries) targets[name].next(value);
-}
-
-/** Version-2 wire encoding for one atom: JSON values stay verbatim and
- * `undefined` is tagged so its key survives serialization. */
-type EncodedSnapshotAtom = { readonly t: "json"; readonly v: unknown } | { readonly t: "undefined" };
-
-/** Rejects values JSON would silently coerce (NaN → null, Date → string, Map
- * → {}) instead of emitting a payload that hydrates different values. */
-function assertSnapshotValue(value: unknown, path: string, ancestors: Set<object>): void {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return;
-  if (typeof value === "number") {
-    if (Object.is(value, -0)) throw new Error(`Readable snapshot is not serializable: ${path} is negative zero`);
-    if (!Number.isFinite(value)) throw new Error(`Readable snapshot is not serializable: ${path} is ${String(value)}`);
-    return;
-  }
-  if (value === undefined) throw new Error(`Readable snapshot is not serializable: ${path} contains undefined; only a top-level atom value may be undefined`);
-  if (typeof value === "bigint") throw new Error(`Readable snapshot is not serializable: ${path} is a bigint`);
-  if (typeof value === "symbol" || typeof value === "function") throw new Error(`Readable snapshot is not serializable: ${path} is a ${typeof value}`);
-  if (ancestors.has(value)) throw new Error(`Readable snapshot is not serializable: ${path} contains a circular reference`);
-  const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
-    throw new Error(`Readable snapshot is not serializable: ${path} is not a plain object or array`);
-  }
-  if (Object.getOwnPropertySymbols(value).some(key => Object.prototype.propertyIsEnumerable.call(value, key))) {
-    throw new Error(`Atom snapshot is not serializable: ${path} contains an enumerable symbol key`);
-  }
-  ancestors.add(value);
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index++) assertSnapshotValue(value[index], `${path}[${index}]`, ancestors);
-  } else {
-    for (const [key, item] of Object.entries(value)) assertSnapshotValue(item, `${path}.${key}`, ancestors);
-  }
-  ancestors.delete(value);
-}
-
-function encodeSnapshotValue(name: string, value: unknown): EncodedSnapshotAtom {
-  if (value === undefined) return { t: "undefined" };
-  assertSnapshotValue(value, name, new Set());
-  return { t: "json", v: value };
-}
+export const hydrateAtomSnapshot = ɵhydrateAtomSnapshot;
 
 /** Creates a JSON-safe, versioned SSR payload from named atom snapshots.
  * Values that JSON cannot round-trip are rejected before emitting a payload. */
 export function serializeAtomSnapshot(sources: Record<string, DependencySource<unknown>>): string {
-  const encoded: Record<string, EncodedSnapshotAtom> = {};
-  for (const [name, value] of Object.entries(createAtomSnapshot(sources))) {
-    Object.defineProperty(encoded, name, { value: encodeSnapshotValue(name, value), enumerable: true, configurable: true, writable: true });
-  }
-  const payload = { version: 2 as const, atoms: encoded };
-  let json: string | undefined;
-  try {
-    json = JSON.stringify(payload);
-  } catch (error) {
-    throw new Error(`Readable snapshot is not serializable: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (json === undefined) throw new Error("Readable snapshot is not serializable");
-  // Safe for embedding in a non-executable <script type="application/json">.
-  return json.replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
+  return ɵserializeAtomSnapshot(sources, "Readable snapshot");
 }
 
 /** Parses and validates a versioned SSR payload before client hydration.
  * Version 1 (plain JSON) payloads remain readable; version 2 restores tagged
  * `undefined` values. */
-export function parseAtomSnapshot(serialized: string): AtomSnapshotPayload {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(serialized);
-  } catch {
-    throw new Error("Invalid Streamix atom snapshot JSON");
-  }
-  const version = typeof parsed === "object" && parsed !== null ? (parsed as { version?: unknown }).version : undefined;
-  const rawAtoms = typeof parsed === "object" && parsed !== null ? (parsed as { atoms?: unknown }).atoms : undefined;
-  if (
-    (version !== 1 && version !== 2) ||
-    typeof rawAtoms !== "object" || rawAtoms === null || Array.isArray(rawAtoms)
-  ) {
-    throw new Error("Invalid Streamix atom snapshot payload");
-  }
-  if (version === 1) return { version: 1, atoms: rawAtoms as AtomSnapshot };
-  const atoms: AtomSnapshot = {};
-  for (const [name, encoded] of Object.entries(rawAtoms)) {
-    if (typeof encoded !== "object" || encoded === null || Array.isArray(encoded)) {
-      throw new Error("Invalid Streamix atom snapshot payload");
-    }
-    const tag = (encoded as { t?: unknown }).t;
-    if (tag === "undefined") {
-      Object.defineProperty(atoms, name, { value: undefined, enumerable: true, configurable: true, writable: true });
-    } else if (tag === "json" && Object.prototype.hasOwnProperty.call(encoded, "v")) {
-      Object.defineProperty(atoms, name, { value: (encoded as { v: unknown }).v, enumerable: true, configurable: true, writable: true });
-    } else {
-      throw new Error("Invalid Streamix atom snapshot payload");
-    }
-  }
-  return { version: 2, atoms };
-}
+export const parseAtomSnapshot = ɵparseAtomSnapshot;
 
 /** Validates matching server/client atom keys, then applies the payload. */
 export function hydrateAtomPayload(
   targets: Record<string, Writable<unknown>>,
   payload: AtomSnapshotPayload,
 ): void {
-  // Sources without a capturable value leave their client targets pending.
-  // Unknown payload keys indicate a server/client target mismatch.
-  const unknown = Object.keys(payload.atoms)
-    .filter(name => !Object.prototype.hasOwnProperty.call(targets, name))
-    .sort();
-  if (unknown.length > 0) {
-    const expected = Object.keys(targets).sort();
-    throw new Error(`Readable snapshot keys do not match hydration targets (expected: ${expected.join(", ")}; received: ${Object.keys(payload.atoms).sort().join(", ")})`);
-  }
-  hydrateAtomSnapshot(targets, payload.atoms);
+  ɵhydrateAtomPayload(targets, payload, "Readable snapshot");
 }
 
 /**
@@ -956,10 +786,7 @@ export function renderAtomSnapshotScript(
   sources: Record<string, DependencySource<unknown>>,
   id = "__streamix_snapshot",
 ): string {
-  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(id)) {
-    throw new Error("Streamix snapshot element id must contain only letters, numbers, underscores, or hyphens");
-  }
-  return `<script id="${id}" type="application/json">${serializeAtomSnapshot(sources)}</script>`;
+  return ɵrenderAtomSnapshotScript(sources, id, "Readable snapshot");
 }
 
 /**
@@ -972,9 +799,5 @@ export function hydrateAtomSnapshotFromDocument(
   id = "__streamix_snapshot",
   documentRoot: Pick<Document, "getElementById"> | undefined = typeof document === "undefined" ? undefined : document,
 ): void {
-  if (!documentRoot) throw new Error("Cannot hydrate a Streamix snapshot without a document");
-  const element = documentRoot.getElementById(id);
-  if (!element) throw new Error(`Missing Streamix snapshot element: #${id}`);
-  hydrateAtomPayload(targets, parseAtomSnapshot(element.textContent ?? ""));
-  element.remove();
+  ɵhydrateAtomSnapshotFromDocument(targets, id, documentRoot, "Readable snapshot");
 }
