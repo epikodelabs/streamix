@@ -3,9 +3,10 @@ import { captureOrigin } from "../runtime/origin";
 import { internalRuntime, type ExecutionSpan, type FlowExit } from "../runtime/runtime";
 import { DefaultScheduler, finalizeAfterTransaction, getScheduler, isTransactionActive, setScheduler, type Scheduler } from "../runtime/scheduling";
 import { createAsyncCoordinator, getIterator, raceNext, type AsyncCoordinator } from "../utils/coordinator";
-import { isAtom } from "../utils/helpers";
+import { isAtom, NO_INITIAL_VALUE } from "../utils/helpers";
 import { iterate } from "./iterate";
 import { DONE, isPromiseLike, NEXT, type MaybePromise } from "./operator";
+export { NO_INITIAL_VALUE };
 export type { Scheduler } from "../runtime/scheduling";
 
 import { ANALOG_DELIVERY, bindProducerCompletion, forwardProducerCompletion, notifyProducerDisposal, waitForIteratorDrain } from "./delivery";
@@ -24,8 +25,6 @@ const NODE = Symbol("engine.node");
 const META = Symbol("engine.meta");
 const MARK_DIRTY = Symbol("engine.markDirty");
 const FLUSH = Symbol("engine.flush");
-
-export const NO_INITIAL_VALUE = Symbol("streamix.noInitialValue");
 
 /**
  * Thrown when `.value` is read before a source has produced a value.
@@ -204,13 +203,11 @@ interface AtomNode {
   flushing?: boolean;
 }
 
-type DisposeHandler = () => MaybePromise<void>;
-
 interface AtomRuntimeMeta {
   changeHandlers: Set<() => void>;
   dirtyHandlers: Set<(dirty: boolean) => void>;
   emitHandlers: Set<() => void>;
-  disposeHandlers: Set<DisposeHandler>;
+  disposeHandlers: Set<() => MaybePromise<void>>;
   startOnEmitObserve?: () => void;
   readableView?: Readable<any>;
 }
@@ -221,7 +218,7 @@ interface InternalAtomContainer {
   [META]: AtomRuntimeMeta;
   [MARK_DIRTY](): void;
   [FLUSH](): void;
-  _onDispose?: Set<DisposeHandler>;
+  _onDispose?: Set<() => MaybePromise<void>>;
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -585,11 +582,10 @@ export function normalizeError(err: any): Error {
  *   intermediate values are dropped.
  */
 function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, conflate: boolean) {
-  type Callback = (current: T, previous: T) => MaybePromise;
   type Delivery = { current: T; previous: T };
 
   type Subscriber = {
-    callback: Callback;
+    callback: (current: T, previous: T) => MaybePromise;
     busy: boolean;
     pending: Delivery[];
   };
@@ -601,8 +597,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
    * the same emission order; per-subscriber `busy`/`pending` alone lets the
    * nested write reach later subscribers before the outer emission does.
    */
-  type Broadcast = { delivery: Delivery; recipients: Subscriber[] };
-  const pendingBroadcasts: Broadcast[] = [];
+  const pendingBroadcasts: { delivery: Delivery; recipients: Subscriber[] }[] = [];
   let broadcasting = false;
 
   const reportCallbackError = (reason: unknown): void => {
@@ -669,7 +664,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
 
   return {
     get size() { return subs.size; },
-    add(callback: Callback) {
+    add(callback: Subscriber["callback"]) {
       const subscriber: Subscriber = { callback, busy: false, pending: [] };
       subs.add(subscriber);
       return subscriber;
@@ -697,7 +692,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
 
       broadcasting = true;
       try {
-        let next: Broadcast | undefined = emission;
+        let next: (typeof pendingBroadcasts)[number] | undefined = emission;
         while (next !== undefined) {
           for (const sub of next.recipients) deliver(sub, next.delivery);
           next = pendingBroadcasts.shift();
@@ -789,8 +784,6 @@ function observeDependencyChange(dep: DependencySource<any>, handler: () => void
   return createSubscription(() => {});
 }
 
-type AtomSubscriber<T> = (current: T, previous: T) => MaybePromise;
-
 interface AtomBaseConfig<T> {
   /** Diagnostics-only: read stored state without evaluating or tracking dependencies. */
   getCachedValue: () => T;
@@ -808,26 +801,19 @@ interface AtomBaseConfig<T> {
   markDirty: (instance: Readable<T> & InternalAtomContainer) => void;
   beforeSubscribe?: (instance: Readable<T> & InternalAtomContainer) => void;
   onSubscribed?: (
-    callback: AtomSubscriber<T> | undefined,
+    callback: ((current: T, previous: T) => MaybePromise) | undefined,
     unsubscribe: Subscription,
     instance: Readable<T> & InternalAtomContainer,
   ) => void;
   onUnsubscribe?: (
-    callback: AtomSubscriber<T> | undefined,
+    callback: ((current: T, previous: T) => MaybePromise) | undefined,
     unsubscribe: Subscription,
     instance: Readable<T> & InternalAtomContainer,
   ) => MaybePromise<void>;
   onDispose: (instance: Readable<T> & InternalAtomContainer) => MaybePromise<void>;
 }
 
-interface AtomBaseResult<T> {
-  instance: Readable<T> & InternalAtomContainer;
-  meta: AtomRuntimeMeta;
-  errorHandlers: Set<(error: any) => void>;
-  subs: ReturnType<typeof createSubscriberSet<T>>;
-}
-
-function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
+function createAtomBase<T>(config: AtomBaseConfig<T>) {
   const meta = createAtomRuntimeMeta();
   const errorHandlers = new Set<(error: any) => void>();
   const subs = createSubscriberSet<T>(errorHandlers, config.conflate);
@@ -1735,19 +1721,17 @@ export function atom<T = any>(
  * Computable helpers - manufactured class around callback
  * ───────────────────────────────────────────────────────────────────────────*/
 
-type AnyFn = (...args: any[]) => any;
-
 interface ComputableInstance {
   compute(self?: DerivedScope): unknown;
   onInit?(self?: DerivedScope): void;
   onDispose?(): void;
 }
 
-function isGeneratorFunction(fn: AnyFn): boolean {
+function isGeneratorFunction(fn: (...args: any[]) => any): boolean {
   return fn.constructor?.name === "GeneratorFunction";
 }
 
-function bindComputableMembers(target: Record<string, unknown>, fn: AnyFn): void {
+function bindComputableMembers(target: Record<string, unknown>, fn: (...args: any[]) => any): void {
   const excluded = new Set([
     "length",
     "name",
@@ -1794,7 +1778,7 @@ function runGenerator(gen: Generator<unknown, unknown, unknown>, self: DerivedSc
   return step();
 }
 
-function createFunctionComputable(fn: AnyFn): ComputableInstance {
+function createFunctionComputable(fn: (...args: any[]) => any): ComputableInstance {
   const state = Object.create(fn.prototype ?? Object.prototype) as ComputableInstance & Record<string, unknown>;
   const bound = fn.bind(state);
 
