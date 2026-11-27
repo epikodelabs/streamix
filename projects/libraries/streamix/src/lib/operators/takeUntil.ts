@@ -1,8 +1,7 @@
-import { createOperator, DONE, NEXT, normalizeError, type Operator } from "../atoms";
+import { createOperator, NEXT, type Operator } from "../atoms";
 import type { PipeInput } from "../atoms/pipe";
 import { from } from "../factories";
-import { createAsyncCoordinator } from "../utils";
-import type { SourceCapabilities, SyncPoll } from "../utils/source-protocol";
+import { createAsyncCoordinator, createCoordinatedIterator } from "../utils";
 
 /**
  * Take values from the source until a notifier emits.
@@ -37,92 +36,13 @@ export function takeUntil<T = any, N = any>(
     ]);
     const SOURCE_INDEX = 1;
 
-    let isDone = false;
-
-    const close = () => {
-      isDone = true;
-      runner.return?.().catch(() => {});
-      return DONE;
-    };
-
-    const iterator: AsyncIterator<T> & SourceCapabilities<T> = {
-      async next() {
-        if (isDone) return DONE;
-
-        while (true) {
-          const result = await runner.next();
-          
-          if (result.done) {
-            isDone = true;
-            return DONE;
-          }
-
-          const event = result.value;
-
-          if (event.type === 'error') {
-            close();
-            throw normalizeError(event.error);
-          }
-
-          if (event.type === 'complete') {
-            if (event.sourceIndex === SOURCE_INDEX) return close();
-            continue;
-          }
-
-          if (event.sourceIndex === SOURCE_INDEX) return NEXT(event.value as T);
-          return close();
+    return createCoordinatedIterator<T | N, T>(runner, {
+      handleEvent(event, close) {
+        if (event.type === 'complete') {
+          return event.sourceIndex === SOURCE_INDEX ? close() : null;
         }
+        return event.sourceIndex === SOURCE_INDEX ? NEXT(event.value as T) : close();
       },
-
-      pollSync(): SyncPoll<T> {
-        if (isDone) return { status: "available", result: DONE };
-
-        while (true) {
-          const poll = runner.pollSync();
-          if (poll.status === 'unavailable') break;
-          if (poll.result.done) return { status: "available", result: close() };
-
-          const event = poll.result.value;
-
-          if (event.type === 'error') {
-            close();
-            throw normalizeError(event.error);
-          }
-
-          if (event.type === 'complete') {
-            if (event.sourceIndex === SOURCE_INDEX) return { status: "available", result: close() };
-            continue;
-          }
-
-          if (event.sourceIndex === SOURCE_INDEX) return { status: "available", result: NEXT(event.value as T) };
-          return { status: "available", result: close() };
-        }
-        
-        return isDone ? { status: "available", result: DONE } : { status: "unavailable" };
-      },
-
-      hasBufferedEvents: () => runner.hasBufferedEvents?.() ?? false,
-
-      isTerminal: () => isDone,
-
-      async return(value?: any) {
-        if (isDone) return value !== undefined ? { value, done: true } : DONE;
-        isDone = true;
-        await runner.return?.();
-        
-        return value !== undefined ? { value, done: true } : DONE;
-      },
-
-      async throw(err?: any) {
-        const error = normalizeError(err);
-        if (isDone) return Promise.reject(error);
-        isDone = true;
-        await runner.return?.();
-        
-        return Promise.reject(error);
-      }
-    };
-
-    return iterator;
+    });
   });
 }

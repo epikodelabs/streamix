@@ -4,24 +4,12 @@ import { toAsyncIterable } from '../atoms/pipe';
 import { createAsyncCoordinator } from '../utils';
 import { isAtomLike } from '../utils/helpers';
 
-/**
- * Auxiliary input accepted by {@link withLatestFrom}. The scalar branch is guarded
- * so that atoms/iterables are not inferred as the element type itself.
- */
-type WithLatestScalar<T> = T extends AsyncIterable<any>
-  ? never
-  : T extends Iterable<any>
-  ? never
-  : T extends Readable<any>
-  ? never
-  : T;
-
 type WithLatestInput<T> =
   | Readable<T>
   | AsyncIterable<T>
   | Iterable<T>
   | Promise<WithLatestInput<T>>
-  | WithLatestScalar<T>;
+  | (T extends AsyncIterable<any> | Iterable<any> | Readable<any> ? never : T);
 
 /**
  * Combines the source stream with the latest values from one or more auxiliary streams or promises.

@@ -1,9 +1,5 @@
 import { createOperator, DONE, isPromiseLike, NEXT, type MaybePromise, type Operator } from "../atoms";
 
-type BufferRecord<T> = {
-  result: IteratorResult<T>;
-};
-
 /**
  * Buffers values while the provided predicate returns `true`.
  *
@@ -24,55 +20,36 @@ export const bufferWhile = <T>(
     let completed = false;
     let index = 0;
 
-    const buffer: BufferRecord<T>[] = [];
+    const buffer: T[] = [];
+
+    const flushBuffer = (): IteratorResult<T[]> => NEXT(buffer.splice(0));
 
     const iterator: AsyncIterator<any> = {
       next: async () => {
-        const flushBuffer = (): IteratorResult<T[]> => {
-          const records = buffer.splice(0);
-          if (records.length === 0) return NEXT([]);
-
-          return NEXT(records.map((record) => record.result.value!));
-        };
-
         if (completed) {
-          if (buffer.length > 0) {
-            return flushBuffer();
-          }
-          return DONE;
+          return buffer.length > 0 ? flushBuffer() : DONE;
         }
 
         while (true) {
           const result = await source.next();
           if (result.done) {
             completed = true;
-            if (buffer.length > 0) {
-              return flushBuffer();
-            }
-            return DONE;
+            return buffer.length > 0 ? flushBuffer() : DONE;
           }
 
-          const record = { result };
-
-          const values = buffer.map((item) => item.result.value!);
+          const values = buffer.slice();
           const predicateResult = predicate(result.value, index++, values);
           const shouldKeep = isPromiseLike(predicateResult) ? await predicateResult : predicateResult;
 
           // Always start a buffer with the first value.
-          if (buffer.length === 0) {
-            buffer.push(record);
-            continue;
-          }
-
-          if (shouldKeep) {
-            buffer.push(record);
+          if (buffer.length === 0 || shouldKeep) {
+            buffer.push(result.value);
             continue;
           }
 
           // Boundary: flush the current buffer and start a new one with this value.
           const flushed = flushBuffer();
-          buffer.push(record);
-
+          buffer.push(result.value);
           return flushed;
         }
       },

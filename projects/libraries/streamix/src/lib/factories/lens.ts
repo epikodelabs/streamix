@@ -14,18 +14,16 @@ export interface Lens<T> extends Readable<T> {
   next(value: T): void;
 }
 
-type OptionalAt<T> = undefined extends T ? undefined : never;
-
 /** Infers the selected value for a property or a literal tuple path. */
 export type LensValue<T, P> =
   P extends readonly [infer Key, ...infer Rest]
     ? Key extends keyof NonNullable<T>
-      ? LensValue<NonNullable<T>[Key], Rest> | OptionalAt<T>
+      ? LensValue<NonNullable<T>[Key], Rest> | (undefined extends T ? undefined : never)
       : unknown
     : P extends readonly []
       ? T
       : P extends keyof NonNullable<T>
-        ? NonNullable<T>[P] | OptionalAt<T>
+        ? NonNullable<T>[P] | (undefined extends T ? undefined : never)
         : unknown;
 
 function keysOf(path: LensPath): readonly PropertyKey[] {
