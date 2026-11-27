@@ -16,7 +16,7 @@ export * from './merge';
 export * from './of';
 export * from './race';
 export * from './range';
-export * from './retry';
+export { retry } from './retry';
 export * from './timer';
 export * from './unfold';
 export * from './using';

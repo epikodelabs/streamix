@@ -7,12 +7,6 @@ import { SerialInnerExecution } from '../runtime/serial-inner-execution';
 import { raceNext } from '../utils/coordinator';
 
 /**
- * Result type accepted from a fork handler. Includes stream/atom/iterable/promise
- * and scalar values. A promised result can resolve to any of those shapes.
- */
-type ForkHandlerResult<R> = MaybePromise<Readable<R> | AsyncIterable<R> | Iterable<R> | R>;
-
-/**
  * Represents a conditional branch for the `fork` operator.
  *
  * Each `ForkOption` defines:
@@ -44,7 +38,7 @@ export interface ForkOption<T = any, R = any> {
    * @param value The source value that matched the predicate.
    * @returns A stream, atom, iterable, promise, or scalar to be flattened and emitted.
    */
-  handler: (value: T) => ForkHandlerResult<R>;
+  handler: (value: T) => MaybePromise<Readable<R> | AsyncIterable<R> | Iterable<R> | R>;
 }
 
 /**

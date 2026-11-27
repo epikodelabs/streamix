@@ -1,6 +1,7 @@
 import { isPromiseLike, type MaybePromise } from '../atoms';
 import { flow, type Readable } from '../atoms/atom';
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { forwardAsyncIterable } from '../utils/coordinator';
 
 /**
  * Creates an atom that chooses between two streams based on a condition.
@@ -20,28 +21,8 @@ export function iif<T = any>(
   falseStream: PipeInput<T>
 ): Readable<T> {
   return flow<T>(async function* generator(): AsyncGenerator<T, void, unknown> {
-    // Evaluate condition lazily when the stream starts
     const conditionResult = condition();
     const resolvedCondition = isPromiseLike(conditionResult) ? await conditionResult : conditionResult;
-    const chosen = resolvedCondition ? trueStream : falseStream;
-    const source = toAsyncIterable(chosen);
-    const iterator = source[Symbol.asyncIterator]() as AsyncIterator<T>;
-
-    try {
-      while (true) {
-        const result = await iterator.next();
-        if (result.done) break;
-        yield result.value;
-      }
-    } finally {
-      // Ensure proper cleanup of the iterator
-      if (iterator.return) {
-        try {
-          await iterator.return(undefined);
-        } catch {
-          // Ignore any errors during cleanup
-        }
-      }
-    }
+    yield* forwardAsyncIterable(toAsyncIterable(resolvedCondition ? trueStream : falseStream));
   });
 }

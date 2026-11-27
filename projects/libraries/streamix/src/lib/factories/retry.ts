@@ -1,6 +1,71 @@
-import { flow, type Readable } from "../atoms/atom";
+import { flow, normalizeError, type Readable } from "../atoms/atom";
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
 import { raceNext } from '../utils/coordinator';
+
+/** Shared retry-loop engine used by both streaming `retry()` and buffered `commit()`. */
+export function runWithRetries<T>(
+  factory: (signal: AbortSignal) => PipeInput<T>,
+  maxRetries: number,
+  delay: number,
+  buffered: boolean,
+): Readable<T> {
+  return flow<T>(async function* (signal) {
+    let retryCount = 0;
+    let lastError: Error | null = null;
+
+    while (!signal.aborted && retryCount <= maxRetries) {
+      let iterator: AsyncIterator<T> | null = null;
+
+      try {
+        const produced = factory(signal);
+        const source = toAsyncIterable(produced);
+        iterator = source[Symbol.asyncIterator]() as AsyncIterator<T>;
+
+        const batch: T[] | null = buffered ? [] : null;
+        while (!signal.aborted) {
+          const next = await (buffered ? iterator.next() : raceNext(iterator, signal));
+          if (next.done || signal.aborted) break;
+          if (batch) batch.push(next.value);
+          else yield next.value;
+        }
+
+        if (signal.aborted) return;
+        if (batch) yield* batch;
+        lastError = null;
+        break;
+      } catch (error) {
+        if (signal.aborted) break;
+
+        lastError = normalizeError(error);
+        retryCount++;
+
+        if (retryCount <= maxRetries && delay !== undefined && delay > 0) {
+          await new Promise<void>(resolve => {
+            const finish = () => {
+              clearTimeout(timer);
+              signal.removeEventListener("abort", finish);
+              resolve();
+            };
+            const timer = setTimeout(finish, delay);
+            signal.addEventListener("abort", finish, { once: true });
+          });
+        }
+      } finally {
+        if (iterator?.return) {
+          try {
+            await iterator.return(undefined);
+          } catch {
+            // Suppress secondary exceptions to protect the core error trace
+          }
+        }
+      }
+    }
+
+    if (lastError && !signal.aborted) {
+      throw lastError;
+    }
+  });
+}
 
 /**
  * Creates an atom that subscribes to a source factory and retries the entire sequence on error.
@@ -19,73 +84,5 @@ export function retry<T = any>(
   maxRetries: number = 3,
   delay: number = 1000
 ): Readable<T> {
-  return flow<T>(async function* (signal) {
-    let retryCount = 0;
-    let lastError: Error | null = null;
-
-    while (!signal.aborted && retryCount <= maxRetries) {
-      let iterator: AsyncIterator<T> | null = null;
-
-      try {
-        let produced: PipeInput<T>;
-        try {
-          produced = factory(signal);
-        } catch (factoryError) {
-          throw factoryError instanceof Error ? factoryError : new Error(String(factoryError));
-        }
-
-        const source = toAsyncIterable(produced);
-        iterator = source[Symbol.asyncIterator]() as AsyncIterator<T>;
-
-        while (true) {
-          const next = await raceNext(iterator, signal);
-          if (next.done || signal.aborted) break;
-
-          yield next.value;
-        }
-
-        lastError = null;
-        break;
-      } catch (error) {
-        if (signal.aborted) {
-          break;
-        }
-
-        lastError = error instanceof Error ? error : new Error(String(error));
-        retryCount++;
-
-        if (retryCount <= maxRetries && delay !== undefined && delay > 0) {
-          try {
-            await new Promise<void>((resolve, reject) => {
-              const onAbort = () => {
-                clearTimeout(id);
-                reject(new Error("Aborted"));
-              };
-
-              const id = setTimeout(() => {
-                signal?.removeEventListener("abort", onAbort);
-                resolve();
-              }, delay);
-
-              signal.addEventListener("abort", onAbort, { once: true });
-            });
-          } catch {
-            break;
-          }
-        }
-      } finally {
-        if (iterator?.return) {
-          try {
-            await iterator.return(undefined);
-          } catch {
-            // Suppress secondary exceptions to protect the core error trace
-          }
-        }
-      }
-    }
-
-    if (lastError && !signal.aborted) {
-      throw lastError;
-    }
-  });
+  return runWithRetries(factory, maxRetries, delay, false);
 }

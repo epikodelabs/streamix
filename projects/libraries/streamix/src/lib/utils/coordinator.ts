@@ -9,7 +9,7 @@
 import { DONE } from "../atoms";
 import { normalizeError } from "../atoms/atom";
 import { RuntimeSourceExecution } from "../runtime/source-execution";
-import { asStreamixSource, type StreamixSource, type SyncPoll } from "./source-protocol";
+import { asStreamixSource, type SourceCapabilities, type StreamixSource, type SyncPoll } from "./source-protocol";
 
 /**
 
@@ -641,4 +641,123 @@ export function raceNext<T>(
       }
     );
   });
+}
+
+/** Forwards values from an async iterable and tears down its iterator in finally. */
+export async function* forwardAsyncIterable<T>(source: AsyncIterable<T>): AsyncGenerator<T, void, unknown> {
+  const iterator = source[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const result = await iterator.next();
+      if (result.done) break;
+      yield result.value;
+    }
+  } finally {
+    if (iterator.return) {
+      try {
+        await iterator.return(undefined);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+}
+
+/** Shared driver for multi-source operators backed by an AsyncCoordinator. */
+export function createCoordinatedIterator<E, T>(
+  runner: AsyncCoordinator<E>,
+  options: {
+    handleEvent(event: Exclude<RunnerEvent<E>, { type: "error" }>, close: () => IteratorResult<T>): IteratorResult<T> | null;
+    beforePull?(): IteratorResult<T> | null;
+    onRunnerDone?(): IteratorResult<T>;
+    hasBufferedEvents?(): boolean;
+    isTerminal?(): boolean;
+    onClose?(): void;
+  },
+): AsyncIterator<T> & SourceCapabilities<T> {
+  let isDone = false;
+
+  const close = (): IteratorResult<T> => {
+    if (!isDone) {
+      isDone = true;
+      options.onClose?.();
+      runner.return?.().catch(() => {});
+    }
+    return DONE;
+  };
+
+  const step = (result: IteratorResult<RunnerEvent<E>>): IteratorResult<T> | null => {
+    if (result.done) {
+      isDone = true;
+      return options.onRunnerDone ? options.onRunnerDone() : DONE;
+    }
+    const event = result.value;
+    if (event.type === "error") {
+      close();
+      throw normalizeError(event.error);
+    }
+    return options.handleEvent(event, close);
+  };
+
+  const pollSync = (): SyncPoll<T> => {
+    if (isDone) return { status: "available", result: DONE };
+
+    const pre = options.beforePull?.();
+    if (pre) return { status: "available", result: pre };
+
+    while (true) {
+      const poll = runner.pollSync();
+      if (poll.status === "unavailable") break;
+
+      const out = step(poll.result);
+      if (out) return { status: "available", result: out };
+
+      const post = options.beforePull?.();
+      if (post) return { status: "available", result: post };
+    }
+
+    return isDone ? { status: "available", result: DONE } : { status: "unavailable" };
+  };
+
+  const iterator: AsyncIterator<T> & SourceCapabilities<T> = {
+    async next() {
+      if (isDone) return DONE;
+      while (true) {
+        const pre = options.beforePull?.();
+        if (pre) return pre;
+
+        const sync = pollSync();
+        if (sync.status === "available") return sync.result;
+
+        const out = step(await runner.next());
+        if (out) return out;
+      }
+    },
+
+    pollSync,
+
+    hasBufferedEvents: () => options.hasBufferedEvents?.() ?? (runner.hasBufferedEvents?.() ?? false),
+    isTerminal: () => isDone || (options.isTerminal?.() ?? false),
+
+    async return(value?: any) {
+      if (!isDone) {
+        isDone = true;
+        options.onClose?.();
+        await runner.return?.();
+      }
+      return value !== undefined ? { value, done: true } : DONE;
+    },
+
+    async throw(err?: any) {
+      const error = normalizeError(err);
+      if (!isDone) {
+        isDone = true;
+        options.onClose?.();
+        await runner.return?.();
+      }
+      return Promise.reject(error);
+    },
+  };
+
+  return iterator;
 }
