@@ -1,16 +1,10 @@
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode.js';
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
-import { applyMappedEdits, insertMappedText, createVueSourceMap, type VueSourceMap } from './source-map';
-import { SOURCE_API_MEMBERS, findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { applyMappedEdits, insertMappedText, createVueSourceMap, type MappedEdit, type VueSourceMap } from './source-map';
+import { SOURCE_API_MEMBERS, formatStreamixDiagnostics, findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath, type StreamixDiagnostic } from '@epikodelabs/streamix/compiler';
 
-export interface VueSfcDiagnostic {
-  readonly category: 'error' | 'warning';
-  readonly message: string;
-  /** Offset within the whole SFC source; -1 when not positionable. */
-  readonly start: number;
-  readonly length: number;
-}
+export type VueSfcDiagnostic = StreamixDiagnostic;
 
 export interface VueSfcTransformResult {
   /** Transformed SFC source. */
@@ -26,53 +20,12 @@ export interface VueSfcTransformResult {
 }
 
 /** Formats transform diagnostics with a source location and one-line frame. */
-export function formatVueSfcDiagnostics(
-  source: string,
-  fileName: string,
-  diagnostics: readonly VueSfcDiagnostic[],
-): string {
-  // Keep each line terminator so offsets remain offsets into the original
-  // source. Splitting CRLF as one character made every later column drift by
-  // one on Windows-authored SFCs.
-  const lines = source.match(/.*(?:\r\n|\n|\r)|.+$/g) ?? [''];
-
-  return diagnostics.map(diagnostic => {
-    if (diagnostic.start < 0) {
-      return `${fileName} - ${diagnostic.category}: ${diagnostic.message}`;
-    }
-
-    let offset = 0;
-    let lineIndex = 0;
-    while (lineIndex < lines.length && offset + lines[lineIndex].length <= diagnostic.start) {
-      offset += lines[lineIndex].length;
-      lineIndex++;
-    }
-    const column = diagnostic.start - offset;
-    const line = (lines[lineIndex] ?? '').replace(/[\r\n]+$/, '');
-    return `${fileName}:${lineIndex + 1}:${column + 1} - ${diagnostic.category}: ${diagnostic.message}\n` +
-      `  ${line}\n  ${' '.repeat(Math.max(0, column))}^`;
-  }).join('\n');
-}
-
-interface FactoryImports {
-  aliases: Map<string, FactoryKind>;
-  namespaces: Set<string>;
-  /** Local names for Streamix's `method(...)` scope-member helper. */
-  methodAliases: Set<string>;
-}
-
-type FactoryKind = 'atom' | 'derived' | 'flow' | 'scope';
-
-/**
- * How a `scope({...})` member behaves at runtime. The compiler must not pass
- * a nested scope or a `method(...)` member to a source bridge: both are
- * callable, and the `useIterable` factory overload would invoke them.
- */
-type ScopeMemberKind = 'source' | 'nested' | 'method';
+export const formatVueSfcDiagnostics = formatStreamixDiagnostics;
 
 interface ScopeMemberDeclaration {
   readonly name: string;
-  readonly kind: ScopeMemberKind;
+  /** Methods and nested scopes are callable, never reactive source bridges. */
+  readonly kind: 'source' | 'nested' | 'method';
   /** Members of a nested scope, when its literal is statically available. */
   readonly members: readonly ScopeMemberDeclaration[];
   /** A nested scope built by a factory the compiler cannot inspect. */
@@ -83,7 +36,7 @@ interface ScopeMemberDeclaration {
 interface ReactiveDeclaration {
   /** Declared binding name. */
   readonly name: string;
-  readonly kind: FactoryKind;
+  readonly kind: 'atom' | 'derived' | 'flow' | 'scope';
   readonly valueMembers?: ReadonlySet<string>;
   /** Declaration offsets within the script-setup content. */
   readonly callExpressionStart: number;
@@ -93,12 +46,6 @@ interface ReactiveDeclaration {
   readonly statementEnd: number;
   /** Classified scope members, for scope declarations. */
   readonly members: readonly ScopeMemberDeclaration[];
-}
-
-interface SpanEdit {
-  readonly start: number;
-  readonly end: number;
-  readonly replacement: string;
 }
 
 interface ScopeMemberRead {
@@ -115,37 +62,8 @@ interface ScopeMemberRead {
   readonly sourceArgument?: boolean;
 }
 
-interface ScopeMemberWrite {
-  readonly start: number;
-  readonly end: number;
-  readonly scope: string;
-  readonly path: readonly string[];
-  readonly rhs: string;
-  /** The assignment result is consumed, so the write must return the value. */
-  readonly valueUsed?: boolean;
-  /** Quote of the containing template attribute, for generated accessors. */
-  readonly attribute?: string;
-}
-
-interface SourceScopeWrite {
-  readonly scope: string;
-  readonly path: readonly string[];
-}
-
-interface ChainedWriteEdit extends SpanEdit {
-  readonly scopeWrites: readonly SourceScopeWrite[];
-  readonly atomFields: number;
-}
-
-interface TemplateUsage {
-  readonly reads: readonly ScopeMemberRead[];
-  readonly writes: readonly ScopeMemberWrite[];
-  readonly atomFieldEdits: readonly SpanEdit[];
-  readonly chainedWrites: readonly ChainedWriteEdit[];
-}
-
 const STREAMIX_MODULE = /^@epikodelabs\/streamix(?:\/|$)/;
-const FACTORY_NAMES = new Set<FactoryKind>(['atom', 'derived', 'flow', 'scope']);
+const FACTORY_NAMES = new Set<ReactiveDeclaration['kind']>(['atom', 'derived', 'flow', 'scope']);
 const BRIDGE_PREFIX = '__sx_';
 /** Composables the compiler emits; the import inserter only ships used ones. */
 const BRIDGE_COMPOSABLES = new Set(['useIterable', 'useScope', 'useScopeMember', 'useWritable']);
@@ -263,7 +181,7 @@ export function transformVueSfc(
   const templateAst = (descriptor.template as { ast?: TemplateAstNode }).ast;
   const localScopes = collectTemplateLocalScopes(templateAst, templateOffset);
   const template = templateSyntax(templateContent, templateAst, templateOffset);
-  const localsAt: TemplateLocalsAt = (offset: number) => templateLocalsAt(localScopes, offset);
+  const localsAt = (offset: number): ReadonlySet<string> => templateLocalsAt(localScopes, offset);
 
   diagnostics.push(...unsupportedTemplateDiagnostics(template, templateOffset, declarations, localsAt));
   diagnostics.push(...readonlyTemplateDiagnostics(template, templateOffset, declarations, localsAt));
@@ -284,8 +202,8 @@ export function transformVueSfc(
   const reactive = declarations.filter(declaration => declaration.kind !== 'scope');
   const bridgedScopes: Record<string, readonly string[]> = {};
 
-  const scriptEdits: SpanEdit[] = [];
-  const templateEdits: SpanEdit[] = [
+  const scriptEdits: MappedEdit[] = [];
+  const templateEdits: MappedEdit[] = [
     ...templateUsage.atomFieldEdits,
     ...templateUsage.chainedWrites,
   ];
@@ -728,7 +646,7 @@ function scopeRootName(node: ts.Expression, scopes: ReadonlySet<string>): string
 
 function templateAtomFieldTarget(
   node: ts.Node,
-  span: TemplateExpressionSpan,
+  span: ReturnType<typeof templateSyntax>['expressions'][number],
   atoms: ReadonlySet<string>,
   shadowed: (node: ts.Node, name: string) => boolean,
 ): ReturnType<typeof staticFieldPath> {
@@ -740,10 +658,10 @@ function templateAtomFieldTarget(
 
 /** Reject shapes the compiler cannot lower without changing Vue semantics. */
 function unsupportedTemplateDiagnostics(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   templateOffset: number,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
+  localsAt: (offset: number) => ReadonlySet<string>,
 ): readonly VueSfcDiagnostic[] {
   const scopes = new Set(declarations.filter(item => item.kind === 'scope').map(item => item.name));
   const reactiveNames = new Set(declarations.filter(item => item.kind !== 'scope').map(item => item.name));
@@ -873,10 +791,10 @@ function unsupportedTemplateDiagnostics(
 
 /** Vue's setup auto-unwrapping cannot make derived values and flows writable. */
 function readonlyTemplateDiagnostics(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   templateOffset: number,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
+  localsAt: (offset: number) => ReadonlySet<string>,
 ): readonly VueSfcDiagnostic[] {
   const readonlyNames = new Set(declarations.filter(item =>
     item.kind === 'derived' || item.kind === 'flow').map(item => item.name));
@@ -1006,13 +924,6 @@ function scopeSetCall(scope: string, path: readonly string[]): string {
   return `${scopePathAccess(scope, path.slice(0, -1))}.set('${escapeSingleQuotes(last)}', `;
 }
 
-type ScopePathResolution =
-  | { readonly kind: 'source'; readonly depth: number; readonly primitiveValue?: boolean }
-  | { readonly kind: 'method'; readonly depth: number }
-  | { readonly kind: 'nested'; readonly depth: number }
-  | { readonly kind: 'missing'; readonly depth: number }
-  | { readonly kind: 'opaque'; readonly depth: number };
-
 /**
  * Resolves a template member path through the statically known scope tree.
  *
@@ -1024,7 +935,9 @@ type ScopePathResolution =
 function resolveScopePath(
   members: readonly ScopeMemberDeclaration[],
   path: readonly string[],
-): ScopePathResolution {
+):
+  | { readonly kind: 'source'; readonly depth: number; readonly primitiveValue?: boolean }
+  | { readonly kind: 'method' | 'nested' | 'missing' | 'opaque'; readonly depth: number } {
   let current = members;
 
   for (let index = 0; index < path.length; index++) {
@@ -1056,7 +969,7 @@ function escapeSingleQuotes(text: string): string {
 }
 
 /** Applies non-overlapping edits right-to-left so earlier offsets stay valid. */
-function applyEdits(source: string, edits: readonly SpanEdit[]): string {
+function applyEdits(source: string, edits: readonly MappedEdit[]): string {
   for (let index = 1; index < edits.length; index++) {
     const previous = edits[index - 1];
     const current = edits[index];
@@ -1126,8 +1039,8 @@ function withRuntimeImport(
   return { insertion: { offset: scriptSetup.loc.start.offset + (pragma?.[0].length ?? 0), text: statement } };
 }
 
-function factoryImports(script: string): FactoryImports {
-  const aliases = new Map<string, FactoryKind>();
+function factoryImports(script: string) {
+  const aliases = new Map<string, ReactiveDeclaration['kind']>();
   const methodAliases = new Set<string>();
   const namespaces = new Set<string>();
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -1150,8 +1063,8 @@ function factoryImports(script: string): FactoryImports {
           methodAliases.add(item.name.text);
         } else if (imported === 'pipe') {
           aliases.set(item.name.text, 'flow');
-        } else if (FACTORY_NAMES.has(imported as FactoryKind)) {
-          aliases.set(item.name.text, imported as FactoryKind);
+        } else if (FACTORY_NAMES.has(imported as ReactiveDeclaration['kind'])) {
+          aliases.set(item.name.text, imported as ReactiveDeclaration['kind']);
         }
       }
     }
@@ -1160,7 +1073,7 @@ function factoryImports(script: string): FactoryImports {
   return { aliases, methodAliases, namespaces };
 }
 
-function importedFactory(call: ts.CallExpression, imports: FactoryImports): FactoryKind | 'method' | undefined {
+function importedFactory(call: ts.CallExpression, imports: ReturnType<typeof factoryImports>): ReactiveDeclaration['kind'] | 'method' | undefined {
   const callee = unwrapCast(call.expression);
   const file = call.getSourceFile();
   if (ts.isIdentifier(callee)) {
@@ -1175,7 +1088,7 @@ function importedFactory(call: ts.CallExpression, imports: FactoryImports): Fact
     : ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression.text : undefined;
   if (name === 'method') return 'method';
   if (name === 'pipe') return 'flow';
-  return FACTORY_NAMES.has(name as FactoryKind) ? name as FactoryKind : undefined;
+  return FACTORY_NAMES.has(name as ReactiveDeclaration['kind']) ? name as ReactiveDeclaration['kind'] : undefined;
 }
 
 /**
@@ -1201,7 +1114,7 @@ function unwrapCast(node: ts.Expression): ts.Expression {
 
 function collectReactiveDeclarations(
   script: string,
-  imports: FactoryImports,
+  imports: ReturnType<typeof factoryImports>,
   scriptOffset: number,
   diagnostics: VueSfcDiagnostic[],
 ): ReactiveDeclaration[] {
@@ -1304,22 +1217,14 @@ function unwrapIntrospectionWrapper(call: ts.CallExpression): ts.Expression {
   return call;
 }
 
-interface TemplateReactiveRead {
-  readonly start: number;
-  readonly end: number;
-  readonly name: string;
-  /** Object shorthand needs to retain the authored object key. */
-  readonly replacement?: string;
-}
-
 /** Finds bare reactive identifiers in template expressions, excluding scope paths. */
 function collectTemplateReactiveReads(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
-): readonly TemplateReactiveRead[] {
+  localsAt: (offset: number) => ReadonlySet<string>,
+) {
   const names = new Map(declarations.map(declaration => [declaration.name, declaration.valueMembers]));
-  const reads: TemplateReactiveRead[] = [];
+  const reads: { readonly start: number; readonly end: number; readonly name: string; readonly replacement?: string }[] = [];
 
   for (const span of template.expressions) {
     const { expression, sourceOffset } = span;
@@ -1386,14 +1291,14 @@ function collectTemplateReactiveReads(
 function scriptAtomValueReadEdits(
   script: string,
   declarations: readonly ReactiveDeclaration[],
-  imports: FactoryImports,
+  imports: ReturnType<typeof factoryImports>,
   scriptOffset: number,
   diagnostics: VueSfcDiagnostic[],
-): readonly SpanEdit[] {
+): readonly MappedEdit[] {
   const atoms = new Map(declarations.filter(item => item.kind !== 'scope').map(item => [item.name, item.valueMembers]));
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true);
   const checker = getLexicalChecker(file);
-  const edits: SpanEdit[] = [];
+  const edits: MappedEdit[] = [];
   const isDerivedCall = (node: ts.Node): node is ts.CallExpression =>
     ts.isCallExpression(node) && importedFactory(node, imports) === 'derived';
   const localFormulas = findLocalFormulaCallbacks(file, unwrapCast, isDerivedCall, checker);
@@ -1597,7 +1502,7 @@ function bridgeableScopePaths(
 
 function scopeMemberDeclarations(
   call: ts.CallExpression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof factoryImports>,
 ): readonly ScopeMemberDeclaration[] {
   const argument = call.arguments[0] && unwrapCast(call.arguments[0]);
 
@@ -1608,7 +1513,7 @@ function scopeMemberDeclarations(
 
 function objectLiteralScopeMembers(
   literal: ts.ObjectLiteralExpression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof factoryImports>,
 ): readonly ScopeMemberDeclaration[] {
   const members: ScopeMemberDeclaration[] = [];
 
@@ -1648,7 +1553,7 @@ function staticPropertyName(name: ts.PropertyName): string | undefined {
 function classifyScopeMember(
   name: string,
   initializer: ts.Expression,
-  imports: FactoryImports,
+  imports: ReturnType<typeof factoryImports>,
 ): ScopeMemberDeclaration {
   const value = unwrapCast(initializer);
 
@@ -1688,14 +1593,8 @@ function classifyScopeMember(
   return { name, kind: 'source', members: [], primitiveValue };
 }
 
-interface ScopeMemberChain {
-  readonly scope: string;
-  /** Dotted member path below the scope. */
-  readonly path: readonly string[];
-}
-
 /** Reads a whole `scope.member.path` chain; optional segments stop the walk. */
-function scopeMemberChain(node: ts.Node, scopeNames: ReadonlySet<string>): ScopeMemberChain | undefined {
+function scopeMemberChain(node: ts.Node, scopeNames: ReadonlySet<string>): { readonly scope: string; readonly path: readonly string[] } | undefined {
   if (!ts.isPropertyAccessExpression(node)) return undefined;
 
   const path: string[] = [];
@@ -1712,7 +1611,7 @@ function scopeMemberChain(node: ts.Node, scopeNames: ReadonlySet<string>): Scope
 }
 
 /** A literal `scope.get(key).value` reads the atom rather than a field of its value. */
-function explicitScopeValueRead(node: ts.Node, scopeNames: ReadonlySet<string>): ScopeMemberChain | undefined {
+function explicitScopeValueRead(node: ts.Node, scopeNames: ReadonlySet<string>): { readonly scope: string; readonly path: readonly string[] } | undefined {
   const access = ts.isPropertyAccessExpression(node) && node.name.text === 'value' ||
     ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) &&
       node.argumentExpression.text === 'value';
@@ -1729,17 +1628,28 @@ function explicitScopeValueRead(node: ts.Node, scopeNames: ReadonlySet<string>):
 }
 
 function collectTemplateUsage(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
-): TemplateUsage {
+  localsAt: (offset: number) => ReadonlySet<string>,
+) {
   const scopeNames = new Set(declarations.filter(item => item.kind === 'scope').map(item => item.name));
   const reactiveNames = new Map(declarations.filter(item => item.kind !== 'scope').map(item => [item.name, item.valueMembers]));
   const atoms = new Set(declarations.filter(item => item.kind === 'atom').map(item => item.name));
   const reads: ScopeMemberRead[] = [];
-  const writes: ScopeMemberWrite[] = [];
-  const atomFieldEdits: SpanEdit[] = [];
-  const chainedWrites: ChainedWriteEdit[] = [];
+  const writes: {
+    readonly start: number;
+    readonly end: number;
+    readonly scope: string;
+    readonly path: readonly string[];
+    readonly rhs: string;
+    readonly valueUsed?: boolean;
+    readonly attribute?: string;
+  }[] = [];
+  const atomFieldEdits: MappedEdit[] = [];
+  const chainedWrites: (MappedEdit & {
+    readonly scopeWrites: readonly { readonly scope: string; readonly path: readonly string[] }[];
+    readonly atomFields: number;
+  })[] = [];
 
   for (const span of template.expressions) {
     const { expression, sourceOffset } = span;
@@ -1749,13 +1659,27 @@ function collectTemplateUsage(
     const shadowed = (node: ts.Node, name: string): boolean =>
       shadowedName(sourceOffset(node.getStart(file) - prefix), name) ||
       isShadowedIn(node, file, name);
-    type ChainTarget =
-      | { readonly kind: 'scope'; readonly scope: string; readonly path: readonly string[] }
-      | { readonly kind: 'field'; readonly root: string; readonly fields: readonly string[] };
+    const rewriteRhsFragment = (fragment: string, startOffset: number): string => {
+      const locals = (offset: number, name: string) => shadowedName(sourceOffset(offset), name);
+      const fragmentReads: ScopeMemberRead[] = [];
+      const rewritten = rewriteReactiveReadsInText(
+        rewriteReadsInText(fragment, declarations, fragmentReads, startOffset, locals),
+        reactiveNames,
+        startOffset,
+        locals,
+      );
+      reads.push(...fragmentReads.map(read => ({
+        ...read, start: sourceOffset(read.start), end: sourceOffset(read.end),
+      })));
+      return rewritten;
+    };
     const collectChainedWrite = (
       node: ts.BinaryExpression,
-    ): { targets: ChainTarget[]; value: ts.Expression } | undefined => {
-      const targets: ChainTarget[] = [];
+    ) => {
+      const targets: (
+        | { readonly kind: 'scope'; readonly scope: string; readonly path: readonly string[] }
+        | { readonly kind: 'field'; readonly root: string; readonly fields: readonly string[] }
+      )[] = [];
       let current: ts.Expression = node;
       while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
         const scopeTarget = scopeMemberChain(current.left, scopeNames);
@@ -1781,20 +1705,11 @@ function collectTemplateUsage(
         const chained = collectChainedWrite(node);
         if (chained) {
           const valueStart = chained.value.getStart(file) - prefix;
-          const valueText = expression.slice(valueStart, chained.value.end - prefix);
-          const valueLocals = (offset: number, name: string) => shadowedName(sourceOffset(offset), name);
-          const valueReads: ScopeMemberRead[] = [];
-          const rewrittenValue = rewriteReactiveReadsInText(
-            rewriteReadsInText(valueText, declarations, valueReads, valueStart, valueLocals),
-            reactiveNames,
+          let replacement = rewriteRhsFragment(
+            expression.slice(valueStart, chained.value.end - prefix),
             valueStart,
-            valueLocals,
           );
-          reads.push(...valueReads.map(read => ({
-            ...read, start: sourceOffset(read.start), end: sourceOffset(read.end),
-          })));
-          let replacement = rewrittenValue;
-          const scopeWrites: SourceScopeWrite[] = [];
+          const scopeWrites: { readonly scope: string; readonly path: readonly string[] }[] = [];
           let atomFields = 0;
           for (const target of [...chained.targets].reverse()) {
             if (target.kind === 'scope') {
@@ -1832,18 +1747,10 @@ function collectTemplateUsage(
         const target = scopeMemberChain(node.left, scopeNames);
         if (target && !shadowed(node.left, target.scope)) {
           const rhsStart = node.right.getStart(file) - prefix;
-          const rhs = expression.slice(rhsStart, node.right.end - prefix);
-          const rhsLocals = (offset: number, name: string) => shadowedName(sourceOffset(offset), name);
-          const rhsReads: ScopeMemberRead[] = [];
-          const rewritten = rewriteReactiveReadsInText(
-            rewriteReadsInText(rhs, declarations, rhsReads, rhsStart, rhsLocals),
-            reactiveNames,
+          const rewritten = rewriteRhsFragment(
+            expression.slice(rhsStart, node.right.end - prefix),
             rhsStart,
-            rhsLocals,
           );
-          reads.push(...rhsReads.map(read => ({
-            ...read, start: sourceOffset(read.start), end: sourceOffset(read.end),
-          })));
           writes.push({
             start: sourceOffset(node.getStart(file) - prefix),
             end: sourceOffset(node.end - prefix),
@@ -1932,7 +1839,7 @@ function rewriteReactiveReadsInText(
 ): string {
   if (reactiveNames.size === 0) return fragment;
   const { file, prefix } = parseTemplateExpression(fragment);
-  const edits: SpanEdit[] = [];
+  const edits: MappedEdit[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isIdentifier(node) && reactiveNames.has(node.text) && isValueIdentifier(node, reactiveNames.get(node.text)) &&
         !shadowedName(absoluteStart + node.getStart(file) - prefix, node.text) &&
@@ -1964,7 +1871,7 @@ function rewriteReadsInText(
   );
   const scopeNames = new Set(scopes.keys());
   const { file, prefix } = parseTemplateExpression(fragment);
-  const edits: SpanEdit[] = [];
+  const edits: MappedEdit[] = [];
   const visit = (node: ts.Node): void => {
     if (explicitScopeValueRead(node, scopeNames)) return;
     const chain = scopeMemberChain(node, scopeNames);
@@ -2013,23 +1920,21 @@ function rewriteReadsInText(
     : applyEdits(fragment, edits.sort((a, b) => b.start - a.start));
 }
 
-interface VModelScopeBinding {
-  readonly element: string;
-  readonly component: boolean;
-  readonly attributes: string;
-  readonly scope: string;
-  readonly path: readonly string[];
-  readonly start: number;
-  readonly end: number;
-}
-
 function collectVModelScopeBindings(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
-): readonly VModelScopeBinding[] {
+  localsAt: (offset: number) => ReadonlySet<string>,
+) {
   const scopeNames = new Set(declarations.filter(item => item.kind === 'scope').map(item => item.name));
-  const bindings: VModelScopeBinding[] = [];
+  const bindings: {
+    readonly element: string;
+    readonly component: boolean;
+    readonly attributes: string;
+    readonly scope: string;
+    readonly path: readonly string[];
+    readonly start: number;
+    readonly end: number;
+  }[] = [];
 
   for (const tag of template.tags) {
     for (const model of matchAttributes(tag.attributes, /^\s*(v-model)\s*=\s*(["'])([\s\S]*?)\2/g)) {
@@ -2051,65 +1956,31 @@ function collectVModelScopeBindings(
   return bindings;
 }
 
-interface TemplateTag {
-  readonly name: string;
-  readonly component: boolean;
-  readonly attributes: string;
-  readonly attributesStart: number;
-}
-
-interface TemplateSyntax {
-  readonly tags: readonly TemplateTag[];
-  readonly expressions: readonly TemplateExpressionSpan[];
-}
-
-interface TemplateExpressionSpan {
-  readonly event?: boolean;
-  readonly attribute?: string;
-  readonly expression: string;
-  readonly sourceOffset: (offset: number) => number;
-}
-
 /** Minimal structural view of Vue's parsed template AST. */
 interface TemplateAstNode {
   readonly type: number;
   readonly tag?: string;
   readonly tagType?: number;
-  readonly content?: TemplateAstProp['exp'];
+  readonly content?: {
+    readonly content?: string;
+    readonly loc?: { readonly start: { readonly offset: number }; readonly end: { readonly offset: number } };
+  };
   readonly loc?: {
     readonly start: { readonly offset: number };
     readonly end: { readonly offset: number };
   };
-  readonly props?: readonly TemplateAstProp[];
+  readonly props?: readonly {
+    readonly type: number;
+    readonly name?: string;
+    readonly exp?: {
+      readonly content?: string;
+      readonly loc?: { readonly start: { readonly offset: number }; readonly end: { readonly offset: number } };
+    };
+  }[];
   readonly children?: readonly TemplateAstNode[];
 }
 
-interface TemplateAstProp {
-  readonly type: number;
-  readonly name?: string;
-  readonly exp?: {
-    readonly content?: string;
-    readonly loc?: {
-      readonly start: { readonly offset: number };
-      readonly end: { readonly offset: number };
-    };
-  };
-}
-
-/** A template-local binding range (`v-for` aliases or slot props). */
-interface TemplateLocalScope {
-  /** Template-relative offsets. */
-  readonly start: number;
-  readonly end: number;
-  readonly names: ReadonlySet<string>;
-  /** The `v-for` expression where its own aliases are not in scope. */
-  readonly exclude?: { readonly start: number; readonly end: number };
-}
-
 const EMPTY_TEMPLATE_LOCALS: ReadonlySet<string> = new Set();
-
-/** Template-local names in scope at a template-relative offset. */
-type TemplateLocalsAt = (offset: number) => ReadonlySet<string>;
 
 function collectBindingIdentifiers(name: ts.BindingName, names: string[]): void {
   if (ts.isIdentifier(name)) {
@@ -2212,9 +2083,14 @@ function slotAliasNames(expression: string | undefined): ReadonlySet<string> {
 function collectTemplateLocalScopes(
   ast: TemplateAstNode | undefined,
   templateOffset: number,
-): readonly TemplateLocalScope[] {
-  if (!ast) return [];
-  const scopes: TemplateLocalScope[] = [];
+) {
+  const scopes: {
+    readonly start: number;
+    readonly end: number;
+    readonly names: ReadonlySet<string>;
+    readonly exclude?: { readonly start: number; readonly end: number };
+  }[] = [];
+  if (!ast) return scopes;
 
   const visit = (node: TemplateAstNode): void => {
     const forDirective = node.props?.find(prop => prop.type === 7 && prop.name === 'for');
@@ -2256,7 +2132,7 @@ function collectTemplateLocalScopes(
 
 /** Union of template-local names in scope at one template-relative offset. */
 function templateLocalsAt(
-  scopes: readonly TemplateLocalScope[],
+  scopes: ReturnType<typeof collectTemplateLocalScopes>,
   offset: number,
 ): ReadonlySet<string> {
   let names: Set<string> | undefined;
@@ -2320,10 +2196,20 @@ function decodeTemplateExpression(raw: string, start: number, attribute: boolean
   return { expression, sourceOffset: offset => offsets[offset] ?? start + raw.length };
 }
 
-function templateSyntax(text: string, ast: TemplateAstNode | undefined, offset: number): TemplateSyntax {
-  const tags: TemplateTag[] = [];
-  const expressions: TemplateExpressionSpan[] = [];
-  const addExpression = (expression: TemplateAstProp['exp'], directive?: string): void => {
+function templateSyntax(text: string, ast: TemplateAstNode | undefined, offset: number) {
+  const tags: {
+    readonly name: string;
+    readonly component: boolean;
+    readonly attributes: string;
+    readonly attributesStart: number;
+  }[] = [];
+  const expressions: {
+    readonly event?: boolean;
+    readonly attribute?: string;
+    readonly expression: string;
+    readonly sourceOffset: (offset: number) => number;
+  }[] = [];
+  const addExpression = (expression: TemplateAstNode['content'], directive?: string): void => {
     if (!expression?.loc) return;
     const start = expression.loc.start.offset - offset;
     const end = expression.loc.end.offset - offset;
@@ -2367,14 +2253,14 @@ function templateSyntax(text: string, ast: TemplateAstNode | undefined, offset: 
  * value.
  */
 function sameNameBindingEdits(
-  template: TemplateSyntax,
+  template: ReturnType<typeof templateSyntax>,
   declarations: readonly ReactiveDeclaration[],
-  localsAt: TemplateLocalsAt,
-): readonly SpanEdit[] {
+  localsAt: (offset: number) => ReadonlySet<string>,
+): readonly MappedEdit[] {
   const reactiveNames = new Set(
     declarations.filter(item => item.kind !== 'scope').map(item => item.name),
   );
-  const edits: SpanEdit[] = [];
+  const edits: MappedEdit[] = [];
 
   for (const tag of template.tags) {
     for (const match of matchAttributes(tag.attributes,
