@@ -7,17 +7,12 @@ import type {
   DependencySource,
   Subscription,
 } from '@epikodelabs/streamix';
-import { NO_INITIAL_VALUE, ɵcreateDisposer, ɵobserveAtomChange } from '@epikodelabs/streamix';
+import { NO_INITIAL_VALUE, ɵcompletedSourceValue, ɵcreateDisposer, ɵobserveAtomChange, ɵreadSourceState } from '@epikodelabs/streamix';
 import {
   ɵrecordStreamixDevtoolsWrite,
   recordStreamixDevtoolsEvent,
 } from './devtools';
 import { registerVueDisposal } from './ssr-disposal';
-
-type Disposable = { dispose(): void | Promise<void> };
-type ErrorSource = {
-  onError(handler: (error: unknown) => void): Subscription;
-};
 
 /**
  * Read-only Vue ref returned by {@link useIterable}.
@@ -51,19 +46,19 @@ function isAsyncIterable<T>(source: unknown): source is AsyncIterable<T> {
   return typeof (source as AsyncIterable<T>)[Symbol.asyncIterator] === 'function';
 }
 
-function isDisposable(source: unknown): source is Disposable {
+function isDisposable(source: unknown): source is { dispose(): void | Promise<void> } {
   return (
     (typeof source === 'object' || typeof source === 'function') &&
     source !== null &&
-    typeof (source as Partial<Disposable>).dispose === 'function'
+    typeof (source as { dispose?: unknown }).dispose === 'function'
   );
 }
 
-function isErrorSource(source: unknown): source is ErrorSource {
+function isErrorSource(source: unknown): source is { onError(handler: (error: unknown) => void): Subscription } {
   return (
     (typeof source === 'object' || typeof source === 'function') &&
     source !== null &&
-    typeof (source as Partial<ErrorSource>).onError === 'function'
+    typeof (source as { onError?: unknown }).onError === 'function'
   );
 }
 
@@ -133,15 +128,6 @@ function dependencyRef<T>(
     failure = undefined;
     storedFailure = false;
   };
-  const completedValue = (): { found: boolean; value?: T } => {
-    if (!('safeValue' in source)) return { found: false };
-    if ((source as { readonly hasValue?: unknown }).hasValue === false) return { found: false };
-    try {
-      return { found: true, value: (source as { readonly safeValue: T }).safeValue };
-    } catch {
-      return { found: false };
-    }
-  };
   const withInitialFallback = (value: T | undefined): T =>
     (value === undefined && initialValue !== undefined ? initialValue : value) as T;
 
@@ -149,29 +135,14 @@ function dependencyRef<T>(
     if (failed && storedFailure && sourceError() === undefined) clearFailure();
     if (failed) throw failure;
 
-    if (isDisposed(source)) {
-      // A source terminated by failure keeps its error even though disposal
-      // cleared the onError handlers before this bridge attached; only a
-      // completion without an error serves its retained emission.
-      const retainedError = sourceError();
-      if (retainedError !== undefined) throw retainedError;
+    const state = ɵreadSourceState(source);
+    if (state.status === 'failed') throw state.error;
+    if (state.status === 'completed') {
       if (lastKnown) return withInitialFallback(lastValue);
-      // Completed before this bridge attached: keep the retained emission.
-      const completed = completedValue();
+      const completed = ɵcompletedSourceValue(source);
       return completed.found ? withInitialFallback(completed.value) : initialValue as T;
     }
-
-    try {
-      // Reading computes a lazy derived; a pending read is state, not failure.
-      const value = source.value;
-      return value === NO_INITIAL_VALUE ? initialValue as T : withInitialFallback(value);
-    } catch (error) {
-      const currentError = sourceError();
-      // A failed read delivers instead of serving the stale prior value.
-      if (currentError !== undefined) throw currentError;
-      if ((source as { readonly hasValue?: unknown }).hasValue === false) return initialValue as T;
-      throw error;
-    }
+    return state.status === 'pending' ? initialValue as T : withInitialFallback(state.value as T);
   });
 
   const readTraceValue = (): unknown => {
