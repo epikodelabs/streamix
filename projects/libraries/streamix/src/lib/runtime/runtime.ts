@@ -55,13 +55,8 @@ export interface AtomStateReader {
 }
 
 /** One live flow as listed by the diagnostics port. */
-export interface FlowSnapshot {
+export interface FlowSnapshot extends FlowDiagnosticsState {
   readonly node: RuntimeNode;
-  readonly started: boolean;
-  readonly awaitingNext: boolean;
-  readonly subscribers: number;
-  readonly hasValue: boolean;
-  readonly value: unknown;
   readonly origin?: RuntimeOrigin;
   readonly execution?: ExecutionRecordSnapshot;
   readonly dependencies: readonly RuntimeNode[];
@@ -69,33 +64,11 @@ export interface FlowSnapshot {
 }
 
 /** Per-node diagnostics merged from the graph, the scheduler, and execution records. */
-export interface NodeDiagnostics {
-  /** The node these diagnostics describe. */
-  readonly node: RuntimeNode;
-  /** Label captured at execution start (operator name) or read from the node's `name` property. */
-  readonly name?: string;
-  /** Creation site of the node, captured automatically in dev builds. */
-  readonly origin?: RuntimeOrigin;
+export interface NodeDiagnostics extends Omit<ExecutionRecordSnapshot, "error"> {
   /** Scheduler depth (shallow dependencies first). Present only for schedulable nodes. */
   readonly depth?: number;
   /** True when invalidation work is queued but not flushed yet. */
   readonly queued: boolean;
-  /** True while an execution started by this node is still running. */
-  readonly active: boolean;
-  /** Number of executions started by this node since registration. */
-  readonly runs: number;
-  /** Values emitted across all executions of this node. */
-  readonly emitted: number;
-  /** Executions of this node that completed since registration. */
-  readonly completed: number;
-  /** Executions of this node cancelled since registration. */
-  readonly cancelled: number;
-  /** Executions of this node that failed since registration. */
-  readonly errors: number;
-  /** Exit kind of the most recently finished execution. */
-  readonly lastExit?: FlowExit;
-  /** Error captured by the most recently failed execution, if any. */
-  readonly lastError?: unknown;
   /** Current upstream dependency count from the graph. */
   readonly dependencies: number;
   /** Current downstream dependent count from the graph. */
