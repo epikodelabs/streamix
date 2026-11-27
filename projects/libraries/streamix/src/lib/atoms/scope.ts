@@ -56,29 +56,21 @@ const RESERVED_SCOPE_KEYS = new Set<PropertyKey>([
  */
 const RESERVED_ATOM_KEYS = new Set<PropertyKey>(["loading", "dirty"]);
 
-interface DynamicExpr<T = any, Self = any> {
-  [DYNAMIC_EXPR]: true;
-  fn: (self: Self, atoms?: any) => Readable<T> | T;
-}
-
-type MethodCallback<TSelf = any, TArgs extends any[] = any[], TResult = any> = (self: TSelf, ...args: TArgs) => TResult;
-type MethodReturn<T> = T extends (self: any, ...args: infer TArgs) => infer TResult ? (...args: TArgs) => TResult : never;
-
-interface Method<T extends MethodCallback = MethodCallback> {
+interface Method<T extends (self: any, ...args: any[]) => any = (self: any, ...args: any[]) => any> {
   [METHOD]: true;
   fn: T;
 }
 
-function isDynamicExpr(value: any): value is DynamicExpr {
-  return value?. [DYNAMIC_EXPR] === true;
+function isDynamicExpr(value: any): value is { [DYNAMIC_EXPR]: true; fn: (self: any, atoms?: any) => Readable<any> | any } {
+  return value?.[DYNAMIC_EXPR] === true;
 }
 
-function dynamicExpr<T, Self = any>(fn: (self: Self, atoms?: any) => Readable<T> | T): DynamicExpr<T, Self> {
-  return { [DYNAMIC_EXPR]: true, fn };
+function dynamicExpr<T, Self = any>(fn: (self: Self, atoms?: any) => Readable<T> | T) {
+  return { [DYNAMIC_EXPR]: true as const, fn };
 }
 
 function isMethod(value: any): value is Method {
-  return value?. [METHOD] === true;
+  return value?.[METHOD] === true;
 }
 
 /**
@@ -90,7 +82,7 @@ export function method<TSelf, TArgs extends any[], TResult>(
   return { [METHOD]: true, fn };
 }
 
-function isExprMarkerOrDynamic(value: any): value is AtomExpr | DerivedExpr | PipeExpr | FlowExpr | DynamicExpr {
+function isExprMarkerOrDynamic(value: any): value is AtomExpr | DerivedExpr | PipeExpr | FlowExpr | { [DYNAMIC_EXPR]: true; fn: (self: any, atoms?: any) => Readable<any> | any } {
   return isExprMarkerBase(value) || isDynamicExpr(value);
 }
 
@@ -105,8 +97,6 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
     (typeof value === "object" || typeof value === "function") &&
     typeof (value as { then?: unknown }).then === "function";
 }
-
-type ScopeAtomReader = <T>(atom: Readable<T>) => T;
 
 /**
  * Reads an atom's current value. When called while evaluating a derived scope
@@ -132,19 +122,14 @@ function isRuntimeAtom(value: unknown): value is Readable<any> {
   return isAtom(value) && typeof (value as Readable<any>).dispose === "function";
 }
 
-function createTrackedScope(scopeRef: Scope, reader: ScopeAtomReader): any {
+function createTrackedScope(scopeRef: Scope, reader: <T>(atom: Readable<T>) => T): any {
+  const readValue = (item: unknown) =>
+    isRuntimeAtom(item) ? reader(item) : isAtomLike(item) ? item.value : item;
+
   return new Proxy(scopeRef as any, {
     get(target, prop, receiver) {
       const resolved = Reflect.get(target, prop, receiver);
-      if (isRuntimeAtom(resolved)) {
-        return reader(resolved);
-      }
-
-      if (isAtomLike(resolved)) {
-        return resolved.value;
-      }
-
-      return Reflect.get(target, prop, receiver);
+      return isAtomLike(resolved) ? readValue(resolved) : resolved;
     },
     set(_target, prop, _value, _receiver) {
       throw new TypeError(
@@ -153,36 +138,13 @@ function createTrackedScope(scopeRef: Scope, reader: ScopeAtomReader): any {
       );
     },
     apply(_target, _thisArg, argArray) {
-      if (argArray.length > 1) {
-        return argArray.map((item) => {
-          if (isRuntimeAtom(item)) {
-            return reader(item);
-          }
-
-          if (isAtomLike(item)) {
-            return item.value;
-          }
-
-          return item;
-        });
-      }
-
-      const [first] = argArray;
-      if (isRuntimeAtom(first)) {
-        return reader(first);
-      }
-
-      if (isAtomLike(first)) {
-        return first.value;
-      }
-
-      return first;
+      return argArray.length > 1 ? argArray.map(readValue) : readValue(argArray[0]);
     },
   });
 }
 
 function evaluateExprMarker(
-  marker: AtomExpr | DerivedExpr | PipeExpr | FlowExpr | DynamicExpr,
+  marker: AtomExpr | DerivedExpr | PipeExpr | FlowExpr | { [DYNAMIC_EXPR]: true; fn: (self: any, atoms?: any) => Readable<any> | any },
   scopeRef: Scope,
   atoms?: any,
 ): Readable<any> {
@@ -284,231 +246,108 @@ type UnwrapSnapshotValues<T> = {
         : T[K];
 };
 
-export type WidenValue<T> = T;
+type Simplify<T> = { [K in keyof T]: T[K] } & {};
 
-export type ScopeInstance<T> = T extends Record<string, any>
-  ? Simplify<{
-      [K in keyof T]:
-        T[K] extends Scope<infer U> ? ScopeInstance<U>
-        : T[K] extends Readable<infer U> ? U
-        : T[K] extends Writable<infer U> ? U
-        : T[K];
-    }>
-  : T;
-
-/**
- * Converts atom-backed scope members into their public value shape.
- */
-export type UnwrapScopeValues<T> = {
-  [K in keyof T]: T[K] extends Readable<infer U> ? WidenValue<U> : T[K];
-};
-
-/**
- * Resolves the atom type associated with a scope field.
- */
-export type AtomOf<T> = T extends Writable<infer U> ? Writable<U> : T extends Readable<infer U> ? Readable<U> : never;
-/**
- * Extracts the runtime value type from an atom.
- */
-export type AtomValueOf<T> = T extends Readable<infer U> ? U : T extends Readable<infer U> ? U : never;
-
-type ScopeAtomOf<T> =
-  T extends Scope<infer U> ? ScopeAtoms<U>
-  : T extends Writable<infer U> ? Writable<U>
-  : T extends Readable<infer U> ? Readable<U>
-  : T extends Readable<infer U> ? Readable<U>
-  : never;
-
-/**
- * Readable graph available to scope expressions. Scope properties are the atoms;
- * nested scopes retain their own atom graph.
- */
-export type ScopeAtoms<T> = { [K in keyof T]: ScopeAtomOf<T[K]> } &
-  (<K extends keyof T>(key: K) => ScopeAtomOf<T[K]>);
-
-type DefinedScopeAtoms<Shape extends Record<string, any>> = {
-  [K in keyof Shape]: Shape[K] extends Record<string, any>
-    ? DefinedScopeAtoms<Shape[K]>
-    : Readable<Shape[K]>;
-} & (<K extends keyof Shape>(key: K) =>
-  Shape[K] extends Record<string, any> ? DefinedScopeAtoms<Shape[K]> : Readable<Shape[K]>);
-
-type DefinedValue<Top extends Record<string, any>, T> =
-  | T
-  | Method<T extends (...args: any[]) => infer TResult ? (self: any, ...args: Parameters<T>) => TResult : never>
-  | AtomExpr<T>
-  | DerivedExpr<T, Top>
-  | PipeExpr<T, Top>
-  | FlowExpr<T, Top>
-  | ((self: Top, atoms: DefinedScopeAtoms<Top>) => T | Readable<T>);
-
-type ScopeValue<T> =
-  | T extends ScopeReturn<any> ? T
-  : T extends Readable<any> ? T
-  : T extends Scope<infer U> ? ScopeReturn<ScopeOf<U>>
-  : T extends Method<infer TFn> ? MethodReturn<TFn>
-  : T extends (...args: any[]) => any ? T
-  : T extends readonly any[] ? Writable<T>
-  : T extends DerivedExpr<infer U, any> ? Readable<U>
-  : T extends PipeExpr<infer U, any> ? Readable<U>
-  : T extends FlowExpr<infer U, any> ? Readable<U>
-  : T extends AtomExpr<infer U> ? Writable<U>
-  : T extends Record<string, any> ? ScopeReturn<ScopeOf<T>>
-  : Writable<T>;
-
-type ScopeOf<T extends Record<string, any>> = { [K in keyof T]: ScopeValue<T[K]>; };
-
-type ScopeResolvedFunctionValue<TResult> =
-  Awaited<TResult> extends ScopeReturn<any> ? Awaited<TResult>
-  : Awaited<TResult> extends Scope<infer U> ? ScopeReturn<ScopeOf<U>>
-  : Awaited<TResult> extends Writable<any> ? Awaited<TResult>
-  : Awaited<TResult> extends Readable<any> ? Awaited<TResult>
-  : Awaited<TResult> extends AtomExpr<infer U> ? Writable<WidenValue<U>>
-  : Awaited<TResult> extends DerivedExpr<infer U, any> ? Readable<U>
-  : Awaited<TResult> extends PipeExpr<infer U, any> ? Readable<U>
-  : Awaited<TResult> extends FlowExpr<infer U, any> ? Readable<U>
-  : Readable<WidenValue<Awaited<TResult>>>;
-
-type ScopeResolvedValue<T> =
+type ScopeExprBase<T, Fallback> =
   T extends ScopeReturn<any> ? T
   : T extends Scope<infer U> ? ScopeReturn<ScopeOf<U>>
-  : T extends Method<infer TFn> ? MethodReturn<TFn>
   : T extends Writable<any> ? T
   : T extends Readable<any> ? T
-  : T extends AtomExpr<infer U> ? Writable<WidenValue<U>>
+  : T extends AtomExpr<infer U> ? Writable<U>
   : T extends DerivedExpr<infer U, any> ? Readable<U>
   : T extends PipeExpr<infer U, any> ? Readable<U>
   : T extends FlowExpr<infer U, any> ? Readable<U>
-  : T extends (...args: any[]) => infer TResult ? ScopeResolvedFunctionValue<TResult>
-  : T extends readonly any[] ? Writable<WidenValue<T>>
-  : T extends Record<string, any> ? ScopeReturnFromDefinition<T>
-  : Writable<WidenValue<T>>;
+  : Fallback;
 
-/**
- * Applies the internal `ScopeResolvedValue` mapping across a config object.
- */
-export type ScopeOfConfig<T extends Record<string, any>> = { [K in keyof T]: ScopeResolvedValue<T[K]>; };
-/**
- * Converts an atom-backed member into the value shape exposed on the scope proxy.
- */
-export type ScopePublicValue<T> = T extends Readable<infer U> ? WidenValue<U> : T;
-/**
- * Return type allowed from the optional `scope(..., setup)` callback.
- */
+type ScopeValue<T> =
+  T extends Method<infer TFn>
+    ? (TFn extends (self: any, ...args: infer A) => infer R ? (...args: A) => R : never)
+    : T extends (...args: any[]) => any ? T
+    : ScopeExprBase<
+        T,
+        T extends readonly any[] ? Writable<T>
+        : T extends Record<string, any> ? ScopeReturn<ScopeOf<T>>
+        : Writable<T>
+      >;
+
+type ScopeOf<T extends Record<string, any>> = { [K in keyof T]: ScopeValue<T[K]> };
+
+type ScopeResolvedValue<T> =
+  T extends Method<infer TFn>
+    ? (TFn extends (self: any, ...args: infer A) => infer R ? (...args: A) => R : never)
+    : ScopeExprBase<
+        T,
+        T extends (...args: any[]) => infer TResult
+          ? ScopeExprBase<Awaited<TResult>, Readable<Awaited<TResult>>>
+          : T extends readonly any[] ? Writable<T>
+          : T extends Record<string, any> ? ScopeProxy<ScopeOfConfig<T>, UnwrapScopeValuesFromConfig<T>>
+          : Writable<T>
+      >;
+
+export type ScopeOfConfig<T extends Record<string, any>> = { [K in keyof T]: ScopeResolvedValue<T[K]> };
+export type UnwrapScopeValues<T> = { [K in keyof T]: T[K] extends Readable<infer U> ? U : T[K] };
 export type ScopeSetupResult = Record<string | symbol, any> | void;
-type ScopeSetupReturn<T> = T extends void ? {} : T;
-/**
- * Wrapped scope surface exposed as the first `self` parameter in setup callbacks.
- */
-export type ScopeSetupSelf<T extends Record<string, any>> = T & Scope;
-/**
- * Wrapped scope surface exposed as the first `self` parameter in config-form setup callbacks.
- */
-export type ScopeSetupSelfFromConfig<T extends Record<string, any>> = T & Scope;
-type ScopeSetupCallback<TSelf, TScope, TResult extends ScopeSetupResult = ScopeSetupResult> =
-  (self: TSelf, scope: TScope) => TResult;
-
-/**
- * Built-in atoms that every scope owns in addition to user-defined state.
- */
-export type ScopeReservedAtoms = {
-  loading: Readable<boolean>;
-  dirty: Readable<boolean>;
-};
+export type ScopeReservedAtoms = { loading: Readable<boolean>; dirty: Readable<boolean> };
 
 type IsReadonlyScopeConfigValue<T> =
-  T extends DerivedExpr<any, any> ? true
-  : T extends PipeExpr<any, any> ? true
-  : T extends FlowExpr<any, any> ? true
-  : T extends (...args: any[]) => any ? true
-  : T extends AtomExpr<any> ? false
-  : T extends Writable<any> ? false
+  T extends DerivedExpr<any, any> | PipeExpr<any, any> | FlowExpr<any, any> | ((...args: any[]) => any) ? true
+  : T extends AtomExpr<any> | Writable<any> ? false
   : T extends Readable<any> ? true
   : false;
 
-type ReadonlyScopeConfigKeys<T extends Record<string, any>> = {
-  [K in keyof T]-?: IsReadonlyScopeConfigValue<T[K]> extends true ? K : never;
-}[keyof T];
-
-type WritableScopeConfigKeys<T extends Record<string, any>> = Exclude<keyof T, ReadonlyScopeConfigKeys<T>>;
 type IfEquals<X, Y, A = X, B = never> =
-  (<T>() => T extends X ? 1 : 2) extends
-  (<T>() => T extends Y ? 1 : 2) ? A : B;
+  (<T>() => T extends X ? 1 : 2) extends (<T>() => T extends Y ? 1 : 2) ? A : B;
+
 type ReadonlyKeysOf<T extends Record<string, any>> = {
   [K in keyof T]-?: IfEquals<{ [Q in K]: T[K] }, { -readonly [Q in K]: T[K] }, never, K>;
 }[keyof T];
-type WritableKeysOf<T extends Record<string, any>> = Exclude<keyof T, ReadonlyKeysOf<T>>;
-type ScopeRuntimeValueFromPublicValue<T, TReadonly extends boolean> =
-  T extends Scope<any> ? T
-  : T extends (...args: any[]) => any ? T
-  : TReadonly extends true ? Readable<WidenValue<T>> : Writable<WidenValue<T>>;
+
 type ScopeRuntimeFromPublicShape<T extends Record<string, any>> = Simplify<{
-  readonly [K in ReadonlyKeysOf<T>]: ScopeRuntimeValueFromPublicValue<T[K], true>;
+  readonly [K in ReadonlyKeysOf<T>]: T[K] extends Scope<any> | ((...args: any[]) => any) ? T[K] : Readable<T[K]>;
 } & {
-  -readonly [K in WritableKeysOf<T>]: ScopeRuntimeValueFromPublicValue<T[K], false>;
+  -readonly [K in Exclude<keyof T, ReadonlyKeysOf<T>>]: T[K] extends Scope<any> | ((...args: any[]) => any) ? T[K] : Writable<T[K]>;
 }>;
 
-/**
- * Public proxy shape produced from config-form scope definitions.
- */
 export type UnwrapScopeValuesFromConfig<T extends Record<string, any>> = Simplify<{
-  readonly [K in ReadonlyScopeConfigKeys<T>]: ScopePublicValue<ScopeResolvedValue<T[K]>>;
+  readonly [K in { [P in keyof T]-?: IsReadonlyScopeConfigValue<T[P]> extends true ? P : never }[keyof T]]:
+    ScopeResolvedValue<T[K]> extends Readable<infer U> ? U : ScopeResolvedValue<T[K]>;
 } & {
-  -readonly [K in WritableScopeConfigKeys<T>]: ScopePublicValue<ScopeResolvedValue<T[K]>>;
+  -readonly [K in Exclude<keyof T, { [P in keyof T]-?: IsReadonlyScopeConfigValue<T[P]> extends true ? P : never }[keyof T]>]:
+    ScopeResolvedValue<T[K]> extends Readable<infer U> ? U : ScopeResolvedValue<T[K]>;
 }>;
 
-/**
- * Maps a scope state shape to the atom graph used by expression helpers.
- */
+/** Maps a scope state shape to the atom graph used by expression helpers. */
 export type ScopeAtomGraph<T> = T extends Record<string, any>
-  ? { [K in keyof T]: T[K] extends Scope<infer U> ? ScopeAtomGraph<U> : AtomOf<ScopeValue<T[K]>> }
+  ? {
+      [K in keyof T]: T[K] extends Scope<infer U>
+        ? ScopeAtomGraph<U>
+        : ScopeValue<T[K]> extends Writable<infer U> ? Writable<U>
+        : ScopeValue<T[K]> extends Readable<infer U> ? Readable<U>
+        : never;
+    }
   : any;
 
-type ScopeRuntimeShape<T extends Record<string, any>> = Scope<T>;
 type ScopeProxy<TRuntime extends Record<string, any>, TValues extends Record<string, any>> =
-  ScopeRuntimeShape<TRuntime> &
-  TValues &
-  ScopeApi<TRuntime>;
-type ScopeValueShape<T extends Record<string, any>> = UnwrapScopeValues<T>;
-type ScopeConfigValueShape<T extends Record<string, any>> = UnwrapScopeValuesFromConfig<T>;
-type NormalizedScope<T extends Record<string, any>> = ScopeProxy<T, ScopeValueShape<T>>;
-type ConfiguredScope<T extends Record<string, any>> = ScopeProxy<ScopeRuntimeFromPublicShape<T>, T>;
-type ConfiguredScopeDefinition<T extends Record<string, any>> = ScopeProxy<ScopeOfConfig<T>, ScopeConfigValueShape<T>>;
-type ScopeReturnFromDefinition<T extends Record<string, any>> = ConfiguredScopeDefinition<T>;
-type ScopeWithSetup<TScope, TSetup extends ScopeSetupResult> = TScope & ScopeSetupReturn<TSetup>;
-type WritableScopeKey<T extends Record<string, any>> = {
-  [K in keyof T]-?: T[K] extends Writable<any> ? K : never;
-}[keyof T];
-type WritableScopeValue<T extends Record<string, any>, K extends keyof T> =
-  T[K] extends Writable<infer TValue> ? TValue : never;
+  Scope<TRuntime> &
+  TValues & {
+    /** Returns the atom reference for a named scope member. */
+    get<K extends keyof (TRuntime & ScopeReservedAtoms)>(key: K): (TRuntime & ScopeReservedAtoms)[K];
+    /** Pushes a value into a named writable scope atom. */
+    set<K extends { [P in keyof TRuntime]-?: TRuntime[P] extends Writable<any> ? P : never }[keyof TRuntime]>(
+      key: K,
+      value: TRuntime[K] extends Writable<infer TValue> ? TValue : never,
+    ): void;
+    subscribeTo<K extends keyof (TRuntime & ScopeReservedAtoms)>(
+      key: K,
+      callback: (value: (TRuntime & ScopeReservedAtoms)[K] extends Readable<infer U> ? U : never) => void
+    ): Subscription;
+  };
 
-interface ScopeApi<T extends Record<string, any>> {
-  /** Returns the atom reference for a named scope member. */
-  get<K extends keyof (T & ScopeReservedAtoms)>(
-    key: K,
-  ): (T & ScopeReservedAtoms)[K];
-  /** Pushes a value into a named writable scope atom. */
-  set<K extends WritableScopeKey<T>>(
-    key: K,
-    value: WritableScopeValue<T, K>,
-  ): void;
-  subscribeTo<K extends keyof (T & ScopeReservedAtoms)>(
-    key: K,
-    callback: (value: AtomValueOf<(T & ScopeReservedAtoms)[K]>) => void
-  ): Subscription;
-}
+/** Runtime proxy type returned from `scope()` when the state shape is already normalized. */
+export type ScopeReturn<T extends Record<string, any>> = ScopeProxy<T, UnwrapScopeValues<T>>;
 
-/**
- * Runtime proxy type returned from `scope()` when the state shape is already normalized.
- */
-export type ScopeReturn<T extends Record<string, any>> = NormalizedScope<T>;
-
-/**
- * Runtime proxy type returned from `scope()` when using config-form shorthand definitions.
- */
-export type ScopeReturnFromConfig<T extends Record<string, any>> = ConfiguredScope<T>;
-
-type ScopeAtomValue<T> = T extends Readable<infer U> ? U : never;
+/** Runtime proxy type returned from `scope()` when using config-form shorthand definitions. */
+export type ScopeReturnFromConfig<T extends Record<string, any>> = ScopeProxy<ScopeRuntimeFromPublicShape<T>, T>;
 
 /**
  * Runtime scope instance.
@@ -517,16 +356,14 @@ type ScopeAtomValue<T> = T extends Readable<infer U> ? U : never;
  * values as properties, and provides lifecycle cleanup through {@link dispose}.
  */
 export interface Scope<T extends Record<string, any> = Record<string, any>> {
-  <A extends Readable<any>>(atom: A): ScopeAtomValue<A>;
-  <A extends Readable<any>[]>(...atoms: A): { [K in keyof A]: ScopeAtomValue<A[K]> };
+  <A extends Readable<any>>(atom: A): A extends Readable<infer U> ? U : never;
+  <A extends Readable<any>[]>(...atoms: A): { [K in keyof A]: A[K] extends Readable<infer U> ? U : never };
   type: "scope";
   cleanups: Set<() => unknown>;
   parent: Scope | RootScope | null;
   readonly loading: boolean;
   readonly dirty: boolean;
-  /**
-   * Current member values. Pending members are omitted, so keys may be absent.
-   */
+  /** Current member values. Pending members are omitted, so keys may be absent. */
   snapshot(): Partial<UnwrapSnapshotValues<T>>;
   dispose(): Promise<void>;
   _pendingCount: number;
@@ -537,22 +374,29 @@ export interface Scope<T extends Record<string, any> = Record<string, any>> {
   _ownedAtoms: Set<Readable<any> | Scope>;
 }
 
-type Simplify<T> = { [K in keyof T]: T[K] } & {};
+type DefinedScopeValue<Top extends Record<string, any>, T> =
+  | T
+  | Method<T extends (...args: any[]) => infer TResult ? (self: any, ...args: Parameters<T>) => TResult : never>
+  | AtomExpr<T>
+  | DerivedExpr<T, Top>
+  | PipeExpr<T, Top>
+  | FlowExpr<T, Top>
+  | ((self: Top, atoms: {
+      [K in keyof Top]: Top[K] extends Record<string, any> ? ScopeAtomGraph<Top[K]> : Readable<Top[K]>;
+    } & (<K extends keyof Top>(key: K) => Top[K] extends Record<string, any> ? ScopeAtomGraph<Top[K]> : Readable<Top[K]>)) => T | Readable<T>);
+
 type DefinedInput<Top extends Record<string, any>, Shape extends Record<string, any> = Top> = {
   [K in keyof Shape]: Shape[K] extends Scope<any>
     ? Shape[K]
     : Shape[K] extends readonly any[]
-      ? DefinedValue<Top, Shape[K]>
+      ? DefinedScopeValue<Top, Shape[K]>
       : Shape[K] extends Record<string, any>
-        ? DefinedInput<Top, Shape[K]> | DefinedValue<Top, Shape[K]>
-        : DefinedValue<Top, Shape[K]>;
+        ? DefinedInput<Top, Shape[K]> | DefinedScopeValue<Top, Shape[K]>
+        : DefinedScopeValue<Top, Shape[K]>;
 };
 
 /**
  * Accepted normalized definition shape for `scope<T>(...)`.
- *
- * Values become writable atoms, function values become derived values, nested
- * objects become nested scopes, and `method(...)` marks imperative actions.
  */
 export type ScopeConfig<T extends Record<string, any>> = DefinedInput<T> & ThisType<ScopeReturn<ScopeOf<T>>>;
 
@@ -909,10 +753,10 @@ function createScopeInternal<T extends Record<string, any>>(
 export function scope<TConfig extends Record<string, any>, TSetup extends ScopeSetupResult>(
   definition: (this: Simplify<ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>>>) => TConfig,
   setup: (
-    self: ScopeSetupSelfFromConfig<Simplify<UnwrapScopeValuesFromConfig<TConfig>>>,
+    self: Simplify<UnwrapScopeValuesFromConfig<TConfig>> & Scope,
     scope: ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>>
   ) => TSetup
-): ScopeWithSetup<ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>>, TSetup>;
+): ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>> & (TSetup extends void ? {} : TSetup);
 
 /**
  * Creates a scope from a plain object definition and optional setup extension.
@@ -920,10 +764,10 @@ export function scope<TConfig extends Record<string, any>, TSetup extends ScopeS
 export function scope<TConfig extends Record<string, any>, TSetup extends ScopeSetupResult>(
   definition: TConfig,
   setup: (
-    self: ScopeSetupSelfFromConfig<Simplify<UnwrapScopeValuesFromConfig<TConfig>>>,
+    self: Simplify<UnwrapScopeValuesFromConfig<TConfig>> & Scope,
     scope: ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>>
   ) => TSetup
-): ScopeWithSetup<ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>>, TSetup>;
+): ScopeReturnFromConfig<UnwrapScopeValuesFromConfig<TConfig>> & (TSetup extends void ? {} : TSetup);
 
 /**
  * Creates a scope from a config factory.
@@ -944,12 +788,11 @@ export function scope<TConfig extends Record<string, any>>(
  */
 export function scope<T extends Record<string, any>, TSetup extends ScopeSetupResult>(
   definition: (this: ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>) => ScopeConfig<T>,
-  setup: ScopeSetupCallback<
-    ScopeSetupSelf<Simplify<UnwrapScopeValues<ScopeOf<T>>>>,
-    ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>,
-    TSetup
-  >
-): ScopeWithSetup<ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>, TSetup>;
+  setup: (
+    self: Simplify<UnwrapScopeValues<ScopeOf<T>>> & Scope,
+    scope: ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>
+  ) => TSetup
+): ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>> & (TSetup extends void ? {} : TSetup);
 
 /**
  * Creates a scope with an explicit normalized state shape.
@@ -963,12 +806,11 @@ export function scope<T extends Record<string, any>>(
  */
 export function scope<T extends Record<string, any>, TSetup extends ScopeSetupResult>(
   definition: ScopeConfig<T>,
-  setup: ScopeSetupCallback<
-    ScopeSetupSelf<Simplify<UnwrapScopeValues<ScopeOf<T>>>>,
-    ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>,
-    TSetup
-  >
-): ScopeWithSetup<ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>, TSetup>;
+  setup: (
+    self: Simplify<UnwrapScopeValues<ScopeOf<T>>> & Scope,
+    scope: ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>>
+  ) => TSetup
+): ScopeReturnFromConfig<Simplify<UnwrapScopeValues<ScopeOf<T>>>> & (TSetup extends void ? {} : TSetup);
 
 /**
  * Creates a scope with an explicit normalized state shape from an object definition.
@@ -1041,14 +883,6 @@ function updateScopeHierarchy(
 
     current = current.parent;
   }
-}
-
-function updatePendingHierarchy(startNode: Scope | RootScope | null, dynamicDelta: number): void {
-  updateScopeHierarchy(startNode, { pending: dynamicDelta });
-}
-
-function updateDirtyHierarchy(startNode: Scope | RootScope | null, dynamicDelta: number): void {
-  updateScopeHierarchy(startNode, { dirty: dynamicDelta });
 }
 
 const scopeDisposals = new WeakMap<Scope, () => Promise<void>>();
@@ -1152,7 +986,7 @@ function attachToScope(atomInstance: Readable<any>, targetContext: Scope): void 
 
   const stopDirtyTracking = onAtomDirtyChange(atomInstance, (dirty) => {
     if (targetContext._disposed) return;
-    updateDirtyHierarchy(targetContext, dirty ? 1 : -1);
+    updateScopeHierarchy(targetContext, { dirty: dirty ? 1 : -1 });
   });
   addTrackingCleanup(stopDirtyTracking);
 }
@@ -1171,7 +1005,7 @@ function settleAtomLoading(atomInstance: Readable<any>): void {
   if (settledAtomsRegistry.has(atomInstance)) return;
   settledAtomsRegistry.add(atomInstance);
   const contextRef = atomScopeRegistry.get(atomInstance);
-  if (contextRef && !contextRef._disposed) updatePendingHierarchy(contextRef, -1);
+  if (contextRef && !contextRef._disposed) updateScopeHierarchy(contextRef, { pending: -1 });
 }
 
 /**
@@ -1190,7 +1024,7 @@ function trackReferencedWritableLoading(scopeRef: Scope): void {
     if (tracked.has(item) || hasAtomEmitted(item)) continue;
 
     tracked.add(item);
-    updatePendingHierarchy(scopeRef, 1);
+    updateScopeHierarchy(scopeRef, { pending: 1 });
 
     let settled = false;
     let stopEmitTracking: () => void;
@@ -1206,7 +1040,7 @@ function trackReferencedWritableLoading(scopeRef: Scope): void {
       }
 
       if (!scopeRef._disposed) {
-        updatePendingHierarchy(scopeRef, -1);
+        updateScopeHierarchy(scopeRef, { pending: -1 });
       }
     };
 

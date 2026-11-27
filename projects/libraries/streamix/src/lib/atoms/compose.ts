@@ -2,22 +2,6 @@ import { BOUNDED_ITERATION } from './delivery';
 import { createOperator, Operator, ValidateChain } from "./operator";
 
 /**
- * Extracts the input type of an operator.
- */
-export type OperatorInput<O> =
-  O extends Operator<infer T, any>
-    ? T
-    : never;
-
-/**
- * Extracts the output type of an operator.
- */
-export type OperatorOutput<O> =
-  O extends Operator<any, infer R>
-    ? R
-    : never;
-
-/**
  * Computes the resulting operator type after composition.
  */
 export type ComposeResult<
