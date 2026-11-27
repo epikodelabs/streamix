@@ -4,7 +4,7 @@ An interactive React visualizer for FIFO buffering and cooperative backpressure.
 It drives a push producer into a bounded buffer, showing admissions, blocked
 producers, overflow policies, consumer flow, and live metrics.
 
-The engine is the real Streamix `fromPush` source: admission, the blocked
+The engine is the real Streamix source backed by `pushChannel`: admission, the blocked
 producer queue, overflow handling, completion, and delivery all come from the
 runtime, with `prefetch: false` so the asynchronous iterator pulls directly
 from the single bounded buffer. The visualizer keeps a presentation mirror of

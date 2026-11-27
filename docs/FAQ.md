@@ -213,15 +213,13 @@ has other owners.
 ## 2. Backpressure
 
 **It depends on the source model.** Flow-backed atoms run at the source’s
-pace: consumers cannot block the producer. Shared sources are push-based —
-their `connect` function receives a `PushSink` whose `next()` is awaitable —
-so a producer that awaits it **is** paced by consumers. That is the runtime’s
-only blocking backpressure.
+pace: consumers cannot block the producer. Bounded push channels support blocking backpressure. A producer
+that awaits `channel.push()` with `overflow: "block"` waits for buffer space.
 
 | Source kind                                                                   | Producer paced by consumers?                      | Slow consumer behavior                                                                                                             |
 | ----------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | Flow-backed (`flow`, `pipe`, `from`, …)                                        | No                                                 | Per-subscriber FIFO queue (unbounded); `mode: "analog"` keeps only the latest pending value                                         |
-| Shared source (`fromPush`, `timer`, `interval`, `addListener`, DOM)            | Yes, when `connect` awaits `sink.next()` in discrete mode | `next()` waits only for buffer admission, not delivery or subscriber callbacks; `analog` never blocks and coalesces the newest pending value; async iterators prefetch drained values by default, while `prefetch: false` pulls directly from the bounded buffer so producer backpressure reflects the pull rate |
+| Bounded push channel (`pushChannel`) | Yes, when the producer awaits `push()` with `overflow: "block"` | `push()` waits for buffer space. `conflate: true` retains only the latest buffered value. |
 
 The atom’s `.value` always reflects the newest emission.
 
@@ -270,23 +268,18 @@ A push-based producer can be paced, but only cooperatively:
   pending prefix when `capacity > 1`) and returns immediately; consumers never
   slow the producer.
 
-A cooperative timer producer awaits admission before scheduling its next tick:
+A batch producer awaits admission before pushing the next reading:
 
 ```ts
-const readings = fromPush<number>(sink => {
-  let timer: ReturnType<typeof setTimeout>;
-  const tick = async () => {
-    await sink.next(readSensor());
-    timer = setTimeout(tick, 16);
-  };
-  timer = setTimeout(tick, 16);
-  return () => clearTimeout(timer);
-});
+const readings = pushChannel<number>({ capacity: 4 });
+for (const reading of batch) {
+  await readings.push(reading);
+}
+readings.complete();
 ```
 
-Calling `sink.next()` from `setInterval` as fire-and-forget defeats
-backpressure: with `overflow: "block"`, the ignored promises accumulate in the
-session without bound. Awaiting `next()` is the blocking boundary.
+The consumer pulls from `readings` concurrently. Awaiting `push()` lets the
+producer pause when the buffer fills.
 
 DOM event sources cannot be paced by the browser: `addEventListener` ignores
 the listener’s returned promise. Awaiting `push` in discrete mode preserves
@@ -313,11 +306,9 @@ pressures a flow producer, and it does not pressure a shared-source producer
 either — a shared source’s ring buffer drains into this queue, so its producer
 is paced only by admission into the ring buffer.
 
-`fromPush(..., { prefetch: false })` opts a single async-iterator consumer out
-of that prefetch queue. Accepted values stay in the bounded admission buffer
+The app8 FIFO visualizer uses a channel-backed source with prefetching disabled. Accepted values stay in the bounded admission buffer
 until the iterator pulls one, so producer backpressure reflects the consumer’s
-pull rate. This is the mode the app8 FIFO visualizer uses to keep one visible
-buffer and one source of truth.
+pull rate. The visualizer displays that single buffer.
 
 ### Choosing a mode
 
@@ -439,8 +430,8 @@ Streamix multicasts in three related ways:
    default for `pipe()`, `flow()`, writable atoms, and derived atoms.
 
 2. **Shared sources (resource-level multicasting)**  
-   Factories such as `timer`, `interval`, `addListener`, DOM `on`, and the
-   lower-level `fromPush` own one underlying resource. They are
+   Factories such as `timer`, `interval`, `addListener`, and DOM `on` own one
+   underlying resource. They are
    ref-counted: the first consumer starts the resource, the last consumer
    leaving stops it and runs cleanup, and a new consumer reconnects it (unless
    the source already completed).
