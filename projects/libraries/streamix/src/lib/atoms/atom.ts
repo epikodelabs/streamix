@@ -752,7 +752,12 @@ function observeDependencyChange(dep: DependencySource<any>, handler: () => void
   if (subscription) return subscription;
 
   if (typeof dep.subscribe === "function") {
-    const unsubscribe = dep.subscribe(() => handler());
+    let subscribing = true;
+    const unsubscribe = dep.subscribe((current, previous) => {
+      // Stateful foreign sources can synchronously replay their current value.
+      if (!subscribing || !Object.is(current, previous)) handler();
+    });
+    subscribing = false;
     return createSubscription(() => {
       try {
         return unsubscribe();
@@ -971,7 +976,10 @@ export interface FromIteratorOptions<T> extends AtomOptions {
  * Values yielded by the iterable become atom emissions.
  */
 function fromIteratorInternal<T>(
-  acquire: (reportError: (error: unknown) => void) => AsyncIterator<T>,
+  acquire: (
+    reportError: (error: unknown) => void,
+    retainCleanupError: (error: unknown) => void,
+  ) => AsyncIterator<T>,
   options: FromIteratorOptions<T> | undefined,
   conflate: boolean,
 ): Readable<T> {
@@ -994,6 +1002,7 @@ function fromIteratorInternal<T>(
   let acquiringIterator: Promise<void> | undefined;
   let closingIterator: Promise<void> | undefined;
   const cleanupErrors: unknown[] = [];
+  const supersededCleanupErrors: unknown[] = [];
   let awaitingNext = false;
   let execution: ExecutionSpan | undefined;
   let executionExit: FlowExit = "cancel";
@@ -1074,7 +1083,7 @@ function fromIteratorInternal<T>(
       try {
         iterator = acquire(error => {
           if (lifecycle.canEmit(session)) instance.fail(error, { terminate: false });
-        });
+        }, error => supersededCleanupErrors.push(error));
       } finally {
         acquiringIterator = undefined;
         acquisition.resolve();
@@ -1185,11 +1194,11 @@ function fromIteratorInternal<T>(
       if (!subscriptions.delete(unsubscribe)) return;
       const releasesProducer = lifecycle.subscriberCount === 1 && !lifecycle.disposed;
       await lifecycle.removeSubscriber();
-      if (releasesProducer) throwCleanupErrors(cleanupErrors);
+      if (releasesProducer) throwCleanupErrors([...cleanupErrors, ...supersededCleanupErrors]);
     },
     onDispose: async () => {
       await lifecycle.dispose();
-      throwCleanupErrors(cleanupErrors);
+      throwCleanupErrors([...cleanupErrors, ...supersededCleanupErrors]);
     },
   });
 
@@ -1261,15 +1270,11 @@ export function fromIterator<T>(
 
 function watchDependencies(
   deps: Iterable<DependencySource<any>>,
-  callback: (dep: DependencySource<any>) => void
+  callback: () => void,
 ): () => void {
   const subscriptions = new Map<DependencySource<any>, Subscription>();
   for (const dep of deps) {
-    const handler = () => {
-      cleanup();
-      callback(dep);
-    };
-    subscriptions.set(dep, observeDependencyChange(dep, handler));
+    subscriptions.set(dep, observeDependencyChange(dep, callback));
   }
   function cleanup() {
     for (const unsubscribe of subscriptions.values()) {
@@ -1343,7 +1348,10 @@ export function flow<T>(
     } catch {}
   }
 
-  const acquire = (reportError: (error: unknown) => void): AsyncIterator<T> => {
+  const acquire = (
+    reportError: (error: unknown) => void,
+    retainCleanupError: (error: unknown) => void,
+  ): AsyncIterator<T> => {
     let controller: AbortController | undefined;
     const latest = createLatestAsyncCoordinator<T>();
     let stopped = false;
@@ -1394,14 +1402,28 @@ export function flow<T>(
         if (setupFailure && error !== UNAVAILABLE_DEPENDENCY &&
             (!context.dependencies.size || options?.terminateOnError)) throw error;
 
-        cleanupDeps = watchDependencies(context.dependencies, () => {
-          if (stopped) return;
+        let changedDuringSetup = false;
+        const restart = () => {
+          if (stopped || signal.aborted) return;
+          if (!cleanupDeps) {
+            changedDuringSetup = true;
+            return;
+          }
 
-          controller?.abort();
+          localController.abort();
           latest.addLatestSource(makeSource());
-        });
-
-        signal.addEventListener("abort", () => cleanupDeps?.(), { once: true });
+        };
+        cleanupDeps = watchDependencies(context.dependencies, restart);
+        if (signal.aborted) {
+          cleanupDeps();
+          return;
+        }
+        signal.addEventListener("abort", cleanupDeps, { once: true });
+        if (changedDuringSetup) {
+          // Let the coordinator finish registering this run before adding its replacement.
+          queueMicrotask(restart);
+          return;
+        }
 
         if (setupFailure) {
           if (error !== UNAVAILABLE_DEPENDENCY) reportError(error);
@@ -1435,7 +1457,8 @@ export function flow<T>(
           cleanupDeps?.();
           try { await iterator?.return?.(); }
           catch (error) {
-            if (stopped) cleanupErrors.push(error);
+            if (controller !== localController) retainCleanupError(error);
+            else if (stopped) cleanupErrors.push(error);
             else if (completed && !signal.aborted) throw error;
           }
         }
