@@ -41,6 +41,15 @@ export interface ForkOption<T = any, R = any> {
   handler: (value: T) => MaybePromise<Readable<R> | AsyncIterable<R> | Iterable<R> | R>;
 }
 
+/** Keep a failed diagnostic conversion from masking the no-match error. */
+function describeUnmatchedValue(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '<unprintable value>';
+  }
+}
+
 /**
  * Creates a stream operator that routes each source value through a specific handler
  * based on matching predicates defined in the provided `ForkOption`s.
@@ -106,7 +115,7 @@ export const fork = <T = any, R = any>(...options: Array<ForkOption<T, R>>) =>
               }
 
               if (!matched) {
-                throw new Error(`No handler found for value: ${String(outerValue)}`);
+                throw new Error(`No handler found for value: ${describeUnmatchedValue(outerValue)}`);
               }
 
               const { handler } = matched;

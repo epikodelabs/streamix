@@ -80,6 +80,33 @@ describe('fork', () => {
     await expectAsync(iterate(stream).next()).toBeRejectedWithError('No handler found for value: Symbol(unmatched)');
   });
 
+  it('preserves the no-handler error for objects that cannot be converted to strings', async () => {
+    const values = [
+      { toString() { throw new TypeError('toString failed'); } },
+      { [Symbol.toPrimitive]() { throw new TypeError('toPrimitive failed'); } },
+      Object.create(null) as object,
+    ];
+    for (const value of values) {
+      const handler = jasmine.createSpy('handler').and.callFake(() => of('unused'));
+      const stream = pipe(of(value), fork({ on: () => false, handler }));
+      try {
+        await expectAsync(iterate(stream).next()).toBeRejectedWithError(Error, 'No handler found for value: <unprintable value>');
+        expect(handler).not.toHaveBeenCalled();
+      } finally {
+        await stream.dispose();
+      }
+    }
+  });
+
+  it('preserves ordinary object descriptions in the no-handler error', async () => {
+    const stream = pipe(of({ name: 'ordinary' }), fork({ on: () => false, handler: () => of('unused') }));
+    try {
+      await expectAsync(iterate(stream).next()).toBeRejectedWithError('No handler found for value: [object Object]');
+    } finally {
+      await stream.dispose();
+    }
+  });
+
   it('should handle a custom stream correctly for each case', async () => {
     const atom = pipe(
       of(10),
