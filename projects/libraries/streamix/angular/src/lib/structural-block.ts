@@ -49,6 +49,7 @@ export interface SxCollectionBlockFactory<T> {
   ): void;
 }
 
+/** Evaluated once per item per render; return a stable, unique key for each item. */
 export type SxTrackBy<T> = (
   index: number,
   item: T,

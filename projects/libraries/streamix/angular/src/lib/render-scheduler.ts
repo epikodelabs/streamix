@@ -215,19 +215,19 @@ export class RendererScheduler {
     id: number,
     generation: number,
   ): void {
-    if (
-      this.generations[id] !== generation ||
-      this.dirtyFlags[id]
-    ) {
+    if (this.generations[id] !== generation) {
       return;
     }
 
-    this.dirtyFlags[id] = true;
-    this.dirtyIds.push(id);
-    this.dirtyGenerations.push(generation);
+    if (!this.dirtyFlags[id]) {
+      this.dirtyFlags[id] = true;
+      this.dirtyIds.push(id);
+      this.dirtyGenerations.push(generation);
+      this.warnAboutZoneScheduling();
+    }
 
-    this.warnAboutZoneScheduling();
-
+    // A failed frame registration leaves the binding dirty but unscheduled.
+    // Retry on a later mark without adding a duplicate queue entry.
     if (!this.cancelFrame && !this.flushing) {
       this.scheduleFlush();
     }

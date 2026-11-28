@@ -46,6 +46,37 @@ describe('RendererScheduler flush failure', () => {
 });
 
 describe('RendererScheduler delegate failure', () => {
+  it('retries the same dirty binding without duplicating its queue entry', () => {
+    const frame = new ManualFrameScheduler();
+    const failure = new Error('transient scheduling failure');
+    let attempts = 0;
+    const scheduler = new RendererScheduler({
+      schedule(callback) {
+        if (++attempts === 1) throw failure;
+        return frame.schedule(callback);
+      },
+    });
+    const flush = jasmine.createSpy('flush');
+    const binding = scheduler.register(flush);
+    expect(() => binding.markDirty()).toThrow(failure);
+    expect(scheduler.pendingCount).toBe(1);
+    expect(frame.callback).toBeUndefined();
+
+    binding.markDirty();
+    binding.markDirty();
+    expect(attempts).toBe(2);
+    expect(scheduler.pendingCount).toBe(1);
+    frame.flush();
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(scheduler.pendingCount).toBe(0);
+
+    binding.markDirty();
+    frame.flush();
+    expect(attempts).toBe(3);
+    expect(flush).toHaveBeenCalledTimes(2);
+    binding.destroy();
+  });
+
   it('retries scheduling and drains both dirty bindings after a transient failure', () => {
     const frame = new ManualFrameScheduler();
     let attempts = 0;

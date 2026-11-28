@@ -110,17 +110,28 @@ idescribe('sx structural runtime', () => {
     const host = document.createElement('div');
     const anchor = host.appendChild(document.createComment('sx'));
     const source = atom([1, 2]);
-    const trackBy = jasmine.createSpy('trackBy').and.callFake((_index: number, item: number) => item);
+    const seen = new Set<number>();
+    const trackBy = jasmine.createSpy('trackBy').and.callFake((_index: number, item: number) => {
+      // A second evaluation of a key in the same render would change it.
+      if (seen.has(item)) return item + 100;
+      seen.add(item);
+      return item;
+    });
     const block = ɵcreateSxKeyedBlock(anchor, source, {
       create(item) { return elementBlock('span', String(item)); },
     }, trackBy);
     try {
       expect(trackBy.calls.allArgs()).toEqual([[0, 1], [1, 2]]);
+      const first = host.querySelectorAll('span')[0];
+      const second = host.querySelectorAll('span')[1];
       trackBy.calls.reset();
+      seen.clear();
       source.next([2, 1]);
       rendererScheduler.flushNow();
       expect(trackBy.calls.allArgs()).toEqual([[0, 2], [1, 1]]);
       expect(host.textContent).toBe('21');
+      expect(host.querySelectorAll('span')[0]).toBe(second);
+      expect(host.querySelectorAll('span')[1]).toBe(first);
     } finally {
       block.destroy();
       source.dispose();
