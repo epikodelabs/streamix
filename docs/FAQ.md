@@ -420,6 +420,20 @@ therefore behaves more like an RxJS `BehaviorSubject` (or a source shared with
   disposing the retained state, so a later subscriber receives the final value
   once. `from([...])` is the exception: it replays its cached sequence.
 
+```ts
+import { derived, flow } from '@epikodelabs/streamix';
+
+const count = flow(() => [2]);
+const doubled = derived(() => count.value * 2);
+const stop = doubled.subscribe(value => console.log(value));
+
+// Iterating count starts its producer. The derived subscriber logs 4.
+for await (const value of count) {
+  console.log(value); // 2
+}
+await stop();
+```
+
 ### Multicasting
 
 Streamix multicasts in three related ways:
