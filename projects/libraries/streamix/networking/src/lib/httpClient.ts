@@ -218,7 +218,12 @@ export const useOauth = ({
  * The default policy retries only idempotent methods (`GET`, `HEAD`,
  * `OPTIONS`, `PUT`, `DELETE`, `TRACE`) and only for transport failures or
  * statuses `408`, `425`, `429`, `500`, `502`, `503`, `504`. Aborts are never
- * retried. Pass `shouldRetry` to override the method/status decision.
+ * retried by the default policy. A custom `shouldRetry` replaces the default
+ * policy, for example to retry a POST with an idempotency key that the server
+ * honors. An aborted request signal always stops retries.
+ *
+ * Each attempt reuses the request body from `RequestInit`. Use replayable
+ * bodies such as strings or blobs. A consumed `ReadableStream` cannot be reused.
  */
 export const useRetry = (
   maxRetries = 3,

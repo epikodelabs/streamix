@@ -358,15 +358,43 @@ describe('execution middleware', () => {
       .toBeRejected();
     expect(postAttempts).toBe(1);
 
-    let getAttempts = 0;
-    const getFetch = jasmine.createSpy('fetch').and.callFake(async () => {
-      getAttempts += 1;
-      return new Response('missing', { status: 404 });
-    });
-    const getClient = withFetch(getFetch).withDefaults(useRetry(2, 0));
+    for (const status of [401, 404]) {
+      const getFetch = jasmine.createSpy('fetch').and.callFake(async () => new Response(null, { status }));
+      const getClient = withFetch(getFetch).withDefaults(useRetry(2, 0));
 
-    await expectAsync(collect(getClient.request('/missing', readJson))).toBeRejected();
-    expect(getAttempts).toBe(1);
+      await expectAsync(collect(getClient.get('/not-retryable', readJson))).toBeRejected();
+      expect(getFetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('retries a GET after a transport failure', async () => {
+    const fetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      if (fetch.calls.count() === 1) throw new TypeError('network unavailable');
+      return jsonResponse({ ok: true });
+    });
+    const client = withFetch(fetch).withDefaults(useRetry(2, 0));
+
+    expect(await collect(client.get('/retry', readJson))).toEqual([{ ok: true }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('can opt an idempotency-keyed POST into retries with a replayable body', async () => {
+    const bodies: string[] = [];
+    const fetch = jasmine.createSpy('fetch').and.callFake(async (request: Request) => {
+      expect(request.headers.get('Idempotency-Key')).toBe('order-1');
+      bodies.push(await request.text());
+      return bodies.length === 1 ? new Response(null, { status: 503 }) : jsonResponse({ ok: true });
+    });
+    const client = withFetch(fetch).withDefaults(useRetry(2, 0, (error, context) =>
+      (error as { status?: number }).status === 503 &&
+      new Headers(context.init.headers).has('Idempotency-Key'),
+    ));
+
+    expect(await collect(client.post('/orders', readJson, {
+      headers: { 'Idempotency-Key': 'order-1' },
+      body: 'order',
+    }))).toEqual([{ ok: true }]);
+    expect(bodies).toEqual(['order', 'order']);
   });
 
   it('honors retry predicates', async () => {
