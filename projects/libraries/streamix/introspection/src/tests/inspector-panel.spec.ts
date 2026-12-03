@@ -1,7 +1,7 @@
 import { mountStreamixInspector } from '@epikodelabs/streamix/introspection';
 import { __streamixPipeline, __streamixBeginLifetime, __streamixDebug, __streamixDebugDispose, enableStreamixIntrospection } from '@epikodelabs/streamix/introspection';
-import { internalRuntime } from '../lib/runtime/runtime';
-import { idescribe } from './env.spec';
+import { internalRuntime } from '../../../src/lib/runtime/runtime';
+import { idescribe } from '../../../src/tests/env.spec';
 
 idescribe('inspector mount ownership', () => {
   for (const defaultFirst of [true, false]) {
