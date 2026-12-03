@@ -29,6 +29,12 @@ module.exports = function init(modules) {
     [ts.SyntaxKind.QuestionQuestionEqualsToken, "??"],
   ]);
 
+  const sourceMembers = new Set([
+    "value", "safeValue", "previous", "disposed", "dirty", "error",
+    "subscriberCount", "subscribe", "onError", "dispose",
+    "next", "set", "fail", "recover", "clearError",
+  ]);
+
   function isAdoptable(fileName, source) {
     if (!/\.[jt]sx?$/i.test(fileName) || /\.(?:d|spec|test)\.[jt]sx?$/i.test(fileName)) return false;
     return /\.[jt]sx$/i.test(fileName) || source.includes("@epikodelabs/streamix");
@@ -42,73 +48,71 @@ module.exports = function init(modules) {
   }
 
   function virtualize(fileName, source) {
+    fileName = fileName.replaceAll("\\", "/");
     const kind = /\.tsx$/i.test(fileName) ? ts.ScriptKind.TSX :
       /\.jsx$/i.test(fileName) ? ts.ScriptKind.JSX :
       /\.js$/i.test(fileName) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
     const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, kind);
     const factories = new Set();
     const derivedFactories = new Set();
-    const flowFactories = new Set();
     for (const statement of file.statements) {
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) ||
           !/^@epikodelabs\/streamix(?:\/|$)/.test(statement.moduleSpecifier.text)) continue;
-      const bindings = statement.importClause && statement.importClause.namedBindings;
-      if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) {
-        if ((item.propertyName || item.name).text === "atom") factories.add(item.name.text);
-        if ((item.propertyName || item.name).text === "derived") derivedFactories.add(item.name.text);
-        if ((item.propertyName || item.name).text === "flow") flowFactories.add(item.name.text);
+      const clause = statement.importClause;
+      const bindings = clause && !clause.isTypeOnly && clause.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const item of bindings.elements) {
+        if (item.isTypeOnly) continue;
+        const imported = (item.propertyName || item.name).text;
+        if (imported === "derived") derivedFactories.add(item);
+        if (["atom", "derived", "flow"].includes(imported)) factories.add(item);
       }
     }
-    // Named imports are not proof that a call resolves to that import: an
-    // inner function/block may shadow `atom` with a perfectly ordinary helper.
-    // Resolve lexical declarations conservatively before virtualizing a call.
-    const localBindings = (name, node) => {
-      if (ts.isIdentifier(name)) return new Set([name.text]);
-      if (!ts.isBindingPattern(name)) return new Set();
-      const result = new Set();
-      for (const entry of name.elements) {
-        if (!ts.isOmittedExpression(entry)) for (const name of localBindings(entry.name)) result.add(name);
-      }
-      return result;
-    };
-    const factoryIsShadowed = callee => {
-      const factoryName = callee.text;
-      for (let parent = callee.parent; parent && parent !== file; parent = parent.parent) {
-        if (ts.isFunctionLike(parent)) {
-          if (parent.name && ts.isIdentifier(parent.name) && parent.name.text === factoryName) return true;
-          if (parent.parameters.some(parameter => localBindings(parameter.name).has(factoryName))) return true;
-        }
-        if (ts.isCatchClause(parent) && parent.variableDeclaration && localBindings(parent.variableDeclaration.name).has(factoryName)) return true;
-        if (ts.isBlock(parent)) for (const statement of parent.statements) {
-          if (ts.isFunctionDeclaration(statement) && statement.name?.text === factoryName) return true;
-          if (ts.isClassDeclaration(statement) && statement.name?.text === factoryName) return true;
-          if (ts.isVariableStatement(statement) && statement.declarationList.declarations.some(declaration => localBindings(declaration.name).has(factoryName))) return true;
-        }
-        if ((ts.isForStatement(parent) || ts.isForOfStatement(parent) || ts.isForInStatement(parent)) &&
-            parent.initializer && ts.isVariableDeclarationList(parent.initializer) &&
-            parent.initializer.declarations.some(declaration => localBindings(declaration.name).has(factoryName))) return true;
-      }
-      return false;
-    };
+    if (!factories.size) return { code: source, toOriginal: position => position, toGenerated: position => position };
+
+    // Bind the authored file independently of the virtual language-service
+    // program. Imports need no resolution to distinguish their local aliases.
+    const options = { noLib: true, noResolve: true, types: [] };
+    const host = ts.createCompilerHost(options);
+    host.getSourceFile = name => name === fileName ? file : undefined;
+    host.fileExists = name => name === fileName;
+    host.readFile = name => name === fileName ? source : undefined;
+    const checker = ts.createProgram([fileName], options, host).getTypeChecker();
+    const symbolAt = node => checker.getSymbolAtLocation(node);
+    const callsFactory = (node, declarations) => ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      !!symbolAt(node.expression)?.declarations?.some(declaration => declarations.has(declaration));
+
     const atoms = new Set();
     const edits = [];
     const visit = node => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
         const initializer = unwrapExpression(node.initializer);
-        if (initializer && ts.isCallExpression(initializer) && ts.isIdentifier(initializer.expression) &&
-            (factories.has(initializer.expression.text) || derivedFactories.has(initializer.expression.text) ||
-             flowFactories.has(initializer.expression.text)) &&
-            !factoryIsShadowed(initializer.expression)) atoms.add(node.name.text);
+        if (initializer && callsFactory(initializer, factories)) atoms.add(symbolAt(node.name));
       }
       ts.forEachChild(node, visit);
     };
     visit(file);
 
-    // An explicit `.value` read already observes the current value; rewriting
-    // its base would produce a nonsensical second `.value` in the virtual
-    // document.
-    const isValueRead = node => ts.isPropertyAccessExpression(node.parent) &&
-      node.parent.expression === node && node.parent.name.text === "value";
+    const isAtom = node => {
+      const parent = node.parent;
+      const symbol = ts.isShorthandPropertyAssignment(parent) && parent.name === node
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : symbolAt(node);
+      return symbol !== undefined && atoms.has(symbol);
+    };
+    const isSourceMember = node => {
+      let receiver = node;
+      while (unwrapExpression(receiver.parent) === node) {
+        receiver = receiver.parent;
+      }
+      const parent = receiver.parent;
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === receiver) {
+        return sourceMembers.has(parent.name.text);
+      }
+      return ts.isElementAccessExpression(parent) && parent.expression === receiver &&
+        ts.isStringLiteralLike(parent.argumentExpression) && sourceMembers.has(parent.argumentExpression.text);
+    };
     const isNamePosition = node => {
       const parent = node.parent;
       return parent && (
@@ -118,21 +122,6 @@ module.exports = function init(modules) {
         (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) ||
          ts.isFunctionDeclaration(parent) || ts.isPropertyDeclaration(parent)) && parent.name === node
       );
-    };
-    const boundNames = (binding, names) => {
-      if (ts.isIdentifier(binding)) names.add(binding.text);
-      else if (ts.isBindingPattern(binding)) for (const part of binding.elements)
-        if (!ts.isOmittedExpression(part)) boundNames(part.name, names);
-    };
-    const shadowed = node => {
-      for (let parent = node.parent; parent && !ts.isSourceFile(parent); parent = parent.parent) {
-        if (ts.isFunctionLike(parent)) {
-          const parameters = new Set();
-          for (const parameter of parent.parameters) boundNames(parameter.name, parameters);
-          if (parameters.has(node.text)) return true;
-        }
-      }
-      return false;
     };
     // The build keeps source objects in arguments of APIs that expect a
     // source. Mirror that here so the editor does not invent `.value` reads
@@ -163,13 +152,13 @@ module.exports = function init(modules) {
       }
       return false;
     };
-    const isRead = node => atoms.has(node.text) && !isValueRead(node) && !isSourceArgument(node) &&
-      !isNamePosition(node) && !shadowed(node);
+    const isRead = node => isAtom(node) && !isSourceMember(node) &&
+      !isSourceArgument(node) && !isNamePosition(node);
     const isUpdate = node => (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
       (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) &&
-      ts.isIdentifier(node.operand) && atoms.has(node.operand.text) && !shadowed(node.operand);
+      ts.isIdentifier(node.operand) && isAtom(node.operand);
     const isComponentTransport = node => {
-      if (!ts.isIdentifier(node) || !atoms.has(node.text) || !ts.isJsxExpression(node.parent) ||
+      if (!ts.isIdentifier(node) || !isAtom(node) || !ts.isJsxExpression(node.parent) ||
           !ts.isJsxAttribute(node.parent.parent)) return false;
       const opening = node.parent.parent.parent.parent;
       if (!opening || !(ts.isJsxOpeningElement(opening) || ts.isJsxSelfClosingElement(opening))) return false;
@@ -181,8 +170,7 @@ module.exports = function init(modules) {
     // The production compiler accepts `derived(() => price * quantity)` and
     // lowers the raw atom reads to `.value`. Give TypeScript that same value
     // shape so editor diagnostics do not disagree with the build.
-    const isDerivedCall = node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
-      derivedFactories.has(node.expression.text) && !factoryIsShadowed(node.expression);
+    const isDerivedCall = node => callsFactory(node, derivedFactories);
     const rewriteDerivedCallbacks = node => {
       const callback = isDerivedCall(node) && unwrapExpression(node.arguments[0]);
       if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
@@ -196,7 +184,7 @@ module.exports = function init(modules) {
               ? callee.expression : callee;
             if (ts.isIdentifier(reader) && trackers.has(reader.text)) return;
           }
-          if (ts.isShorthandPropertyAssignment(child) && atoms.has(child.name.text) && !shadowed(child.name)) {
+          if (ts.isShorthandPropertyAssignment(child) && isAtom(child.name)) {
             edits.push({ start: child.getStart(file), end: child.end, text: `${child.name.text}: ${child.name.text}.value` });
             return;
           }
@@ -217,7 +205,7 @@ module.exports = function init(modules) {
       // virtual file only needs the type shape, so an identifier read becomes
       // `.value`, giving TypeScript the authored value type without injecting
       // runtime behavior into the editor process.
-      if (ts.isShorthandPropertyAssignment(node) && atoms.has(node.name.text) && !shadowed(node.name)) {
+      if (ts.isShorthandPropertyAssignment(node) && isAtom(node.name)) {
         edits.push({ start: node.getStart(file), end: node.end, text: `${node.name.text}: ${node.name.text}.value` });
         return;
       }
@@ -228,7 +216,7 @@ module.exports = function init(modules) {
       // A write is lowered by the outer traversal, which patches reads on the
       // right side itself. Never rewrite the target as a read, and don't
       // descend into a right side that the whole-write edit will replace.
-      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && atoms.has(node.left.text) &&
+      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && isAtom(node.left) &&
           WRITE_OPERATORS.has(node.operatorToken.kind)) {
         return;
       }
@@ -240,7 +228,7 @@ module.exports = function init(modules) {
     // lowered `.next(...)` argument. Collect them into a private list so the
     // whole-write edit can apply them itself.
     const collectReadEdits = (node, out) => {
-      if (ts.isShorthandPropertyAssignment(node) && atoms.has(node.name.text) && !shadowed(node.name)) {
+      if (ts.isShorthandPropertyAssignment(node) && isAtom(node.name)) {
         out.push({ start: node.getStart(file), end: node.end, text: `${node.name.text}: ${node.name.text}.value` });
         return;
       }
@@ -248,7 +236,7 @@ module.exports = function init(modules) {
         out.push({ start: node.getStart(file), end: node.end, text: `${node.text}.value` });
         return;
       }
-      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && atoms.has(node.left.text) &&
+      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && isAtom(node.left) &&
           WRITE_OPERATORS.has(node.operatorToken.kind)) {
         return;
       }
@@ -271,7 +259,7 @@ module.exports = function init(modules) {
 
     const rewrite = node => {
       if (ts.isJsxExpression(node) && node.expression) rewriteReads(node.expression);
-      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && atoms.has(node.left.text) &&
+      if (ts.isBinaryExpression(node) && ts.isIdentifier(node.left) && isAtom(node.left) &&
           WRITE_OPERATORS.has(node.operatorToken.kind)) {
         const right = node.right;
         const rightStart = right.getStart(file);

@@ -52,6 +52,12 @@ module.exports = function init(modules) {
     });
   }
 
+  const sourceMembers = new Set([
+    "value", "safeValue", "previous", "disposed", "dirty", "error",
+    "subscriberCount", "subscribe", "onError", "dispose",
+    "next", "set", "fail", "recover", "clearError",
+  ]);
+
   function unwrapExpression(expression) {
     while (expression && (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) ||
         ts.isTypeAssertionExpression(expression) || ts.isNonNullExpression(expression) ||
@@ -134,7 +140,10 @@ module.exports = function init(modules) {
             if (ts.isPropertyAccessExpression(child) && child.expression.kind === ts.SyntaxKind.ThisKeyword &&
                 atoms.has(child.name.text)) {
               if (ts.isPropertyAccessExpression(child.parent) && child.parent.expression === child &&
-                  child.parent.name.text === "value") return;
+                  sourceMembers.has(child.parent.name.text)) return;
+              if (ts.isElementAccessExpression(child.parent) && child.parent.expression === child &&
+                  ts.isStringLiteralLike(child.parent.argumentExpression) &&
+                  sourceMembers.has(child.parent.argumentExpression.text)) return;
               if (isSourceArgument(child)) return;
               edits.push({ start: child.getStart(file), end: child.end, text: child.getText(file) + ".value" });
               return;
