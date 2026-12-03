@@ -2,7 +2,7 @@ import type { MaybePromise, Operator } from "../atoms";
 import { createOperator, DONE } from "../atoms";
 import type { PipeInput } from "../atoms/pipe";
 import { from } from "../factories";
-import { createAsyncPushable } from "../utils";
+import { pushChannel } from "../primitives/push-channel";
 import { normalizeError } from "../atoms";
 import { SwitchingInnerExecution } from "../runtime/inner-execution";
 import { prepareProjection, projectedIterator } from "../runtime/projected-inner";
@@ -40,7 +40,7 @@ export function switchMap<T = any, R = any>(
   project: (value: T, index: number) => MaybePromise<PipeInput<R>>
 ) {
   return createOperator<T, R>("switchMap", function (this: Operator, source) {
-    const output = createAsyncPushable<R>();
+    const output = pushChannel<R>();
     const execution = new SwitchingInnerExecution<R>();
     let inputCompleted = false;
     let index = 0;
@@ -63,7 +63,7 @@ export function switchMap<T = any, R = any>(
       if (!stopped && inputCompleted && !execution.active) {
         stopped = true;
         stopSourceReadiness();
-        output.dispose();
+        output.complete();
       }
     };
 

@@ -58,7 +58,7 @@ describe('shareReplay', () => {
     const registries: Set<unknown>[] = [];
     const add = Set.prototype.add;
     spyOn(Set.prototype, 'add').and.callFake(function (this: Set<unknown>, value: unknown) {
-      if (value && typeof value === 'object' && 'pending' in value && 'queueHead' in value &&
+      if (value && typeof value === 'object' && 'channel' in value && 'done' in value &&
           !registries.includes(this)) registries.push(this);
       return add.call(this, value);
     });

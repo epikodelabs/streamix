@@ -1,4 +1,4 @@
-import { collect } from './helpers/operator';
+import { collect, startupFailureSources } from './helpers/operator';
 import { atom, forkJoin, from, iterate } from '@epikodelabs/streamix';
 
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
@@ -107,5 +107,15 @@ describe('forkJoin', () => {
     await delay();
 
     expect(results).toEqual([[1, 'x']]);
+  });
+
+  it('closes iterators opened before a startup failure', async () => {
+    const { state, first, second } = startupFailureSources();
+    const pending = (async () => {
+      for await (const _ of iterate(forkJoin(first, second))) void _;
+    })();
+
+    await expectAsync(pending).toBeRejectedWithError('startup boom');
+    expect(state.closed).toBe(1);
   });
 });

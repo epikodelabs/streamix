@@ -1,6 +1,7 @@
 import {
   atom,
   createSubscription,
+  derived,
   flow,
   waitForDisposal,
   type Atom,
@@ -195,6 +196,35 @@ describe('useIterable', () => {
     // The finished flow disposed its backing atom; the ref must answer with
     // the final emission instead of throwing into every later render.
     expect(value.value).toBe('Tasks synced');
+  });
+
+  it('returns to the initial value when a derived reverts to a pending dependency', async () => {
+    const gate = atom(false);
+    const pendingSource = atom<number>();
+    const conditional = derived(() => gate.value ? pendingSource.value : 7);
+    const value = vueScope.run(() => useIterable(conditional, -1))!;
+    try {
+      expect(value.value).toBe(7);
+      gate.next(true);
+      await flushMicrotasks();
+      expect(value.value).toBe(-1);
+      pendingSource.next(5);
+      await flushMicrotasks();
+      expect(value.value).toBe(5);
+    } finally {
+      conditional.dispose();
+      gate.dispose();
+      pendingSource.dispose();
+    }
+  });
+
+  it('serves the retained emission when a source was disposed before the bridge attached', async () => {
+    const completed = atom('Final result');
+    await completed.dispose();
+    expect(completed.disposed).toBeTrue();
+
+    const value = vueScope.run(() => useIterable(completed))!;
+    expect(value.value).toBe('Final result');
   });
 
   it('consumes a plain async iterable and exposes its latest emission', async () => {

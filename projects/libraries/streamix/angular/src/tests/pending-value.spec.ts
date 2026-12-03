@@ -1,4 +1,4 @@
-import { atom, flow } from '@epikodelabs/streamix';
+import { atom, derived, flow } from '@epikodelabs/streamix';
 import { createBindingTable } from '../lib/binding-table';
 import { bindClass, bindText } from '../lib/direct-binding';
 import { ɵcreateSxConditionalBlock, ɵcreateSxValueBlock, ɵcreateSxKeyedBlock, type SxBlockInstance } from '../lib/structural-block';
@@ -42,6 +42,28 @@ idescribe('Angular pending view values', () => {
     textBinding.destroy();
     classBinding.destroy();
     source.dispose();
+  });
+
+  it('renders pending when a derived reverts to an unavailable dependency', () => {
+    const gate = atom(false);
+    const pendingSource = atom<number>();
+    const conditional = derived(() => gate.value ? pendingSource.value : 7);
+    const text = document.createTextNode('');
+    const binding = bindText(conditional, text);
+    try {
+      expect(text.textContent).toBe('7');
+      gate.next(true);
+      flush?.();
+      expect(text.textContent).toBe('');
+      pendingSource.next(5);
+      flush?.();
+      expect(text.textContent).toBe('5');
+    } finally {
+      binding.destroy();
+      conditional.dispose();
+      gate.dispose();
+      pendingSource.dispose();
+    }
   });
 
   it('keeps pending conditionals, value blocks and collections empty', () => {

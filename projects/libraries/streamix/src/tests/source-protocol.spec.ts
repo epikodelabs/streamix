@@ -1,9 +1,7 @@
 import {
   atom,
   createAsyncCoordinator,
-  createAsyncIterator,
-  createAsyncPushable,
-  createSubscription,
+  pushChannel,
   DONE,
   from,
   iterate,
@@ -53,38 +51,15 @@ function pullResult(harness: ContractHarness, result: IteratorResult<any>): Iter
 
 const harnesses: Array<{ name: string; create: () => ContractHarness }> = [
   {
-    name: 'createAsyncPushable',
+    name: 'pushChannel',
     create: () => {
-      const pushable = createAsyncPushable<number>();
+      const channel = pushChannel<number>();
       return {
-        source: pushable,
-        push: value => { void pushable.push(value); },
-        fail: err => pushable.fail(err),
-        complete: () => pushable.dispose(),
-        close: () => pushable.return?.(),
-      };
-    },
-  },
-  {
-    name: 'createAsyncIterator',
-    create: () => {
-      let observer: {
-        next(value: number): unknown;
-        fail(err: any): unknown;
-        complete(): unknown;
-      } | undefined;
-      const iterator = createAsyncIterator<number>({
-        register(o) {
-          observer = o;
-          return createSubscription();
-        },
-      })();
-      return {
-        source: iterator,
-        push: value => { observer?.next(value); },
-        fail: err => { observer?.fail(err); },
-        complete: () => { observer?.complete(); },
-        close: () => iterator.return?.(),
+        source: channel,
+        push: value => { void channel.push(value); },
+        fail: err => channel.fail(err),
+        complete: () => channel.complete(),
+        close: () => channel.return?.(),
       };
     },
   },
@@ -105,7 +80,7 @@ const harnesses: Array<{ name: string; create: () => ContractHarness }> = [
   {
     name: 'createAsyncCoordinator',
     create: () => {
-      const inner = createAsyncPushable<number>();
+      const inner = pushChannel<number>();
       const coordinator = createAsyncCoordinator<number>([inner]);
       const translate = (result: IteratorResult<any>): IteratorResult<any> => {
         if (result.done) return result;
@@ -116,7 +91,7 @@ const harnesses: Array<{ name: string; create: () => ContractHarness }> = [
       return {
         source: coordinator,
         push: value => { void inner.push(value); },
-        complete: () => inner.dispose(),
+        complete: () => inner.complete(),
         close: () => coordinator.return?.(),
         translate,
       };
@@ -326,7 +301,7 @@ describe('source protocol contract', () => {
   }
 
   it('coordinator converts source errors into error events', async () => {
-    const inner = createAsyncPushable<number>();
+    const inner = pushChannel<number>();
     const coordinator = createAsyncCoordinator<number>([inner]);
     try {
       coordinator.pollSync();

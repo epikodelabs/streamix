@@ -1,6 +1,6 @@
 import { normalizeError } from "../atoms";
 import { flow, type Readable } from "../atoms/atom";
-import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { openIterators, type PipeInput } from '../atoms/pipe';
 import { createAsyncCoordinator, raceNext } from "../utils";
 
 /**
@@ -41,9 +41,7 @@ export function merge<T = any>(...sources: PipeInput<T>[]): Readable<T> {
   return flow<T>(async function* (signal) {
     if (sources.length === 0) return;
 
-    const iterators = sources.map((source) =>
-      toAsyncIterable(source)[Symbol.asyncIterator]() as AsyncIterator<T>
-    );
+    const iterators = openIterators<T>(sources);
     const coordinator = createAsyncCoordinator<T>(iterators);
 
     try {

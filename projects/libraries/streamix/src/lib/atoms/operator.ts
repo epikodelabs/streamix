@@ -1,7 +1,7 @@
 import { __streamixOperatorExecution } from '../runtime/introspection-hooks';
 import { captureOrigin } from '../runtime/origin';
 import { trackOperatorExecution } from "../runtime/introspection-hooks";
-import { AsyncPushable, createAsyncPushable } from "../utils/pushable";
+import { type PushChannel, pushChannel } from "../primitives/push-channel";
 import { normalizeError, type Readable } from "./atom";
 
 /**
@@ -176,7 +176,7 @@ export function createOperator<T = any, R = T>(
 
 /**
  * Creates a push operator where `setup` receives the source iterator and a pre-created output
- * pushable. `setup` may return an optional cleanup callback that is invoked when the downstream
+ * channel. `setup` may return an optional cleanup callback that is invoked when the downstream
  * cancels iteration (`return()` / `throw()`).
  *
  * The setup function is guarded by a cancellation gate: once the operator is cancelled (via
@@ -186,20 +186,20 @@ export function createOperator<T = any, R = T>(
  * @template T The type of values consumed by the operator.
  * @template R The type of values produced by the operator.
  * @param name The name of the operator, for debugging.
- * @param setup A function that receives the source iterator and an output pushable.
+ * @param setup A function that receives the source iterator and an output channel.
  *   May return a cleanup function to be called on cancellation.
  */
 export function createPushOperator<T, R = T>(
   name: string,
-  setup: (this: Operator<T, R>, source: AsyncIterator<T>, output: AsyncPushable<R>) => (() => MaybePromise<void>) | void
+  setup: (this: Operator<T, R>, source: AsyncIterator<T>, output: PushChannel<R>) => (() => MaybePromise<void>) | void
 ): Operator<T, R> {
   return createOperator<T, R>(name, function (this: Operator<T, R>, source) {
-    const output = createAsyncPushable<R>();
+    const output = pushChannel<R>();
     let cancelled = false;
 
     const originalPush = output.push.bind(output);
     (output as any).push = (value: R) => {
-      if (cancelled) return output;
+      if (cancelled) return;
       return originalPush(value);
     };
 
@@ -227,7 +227,7 @@ export function createPushOperator<T, R = T>(
       } catch (err) {
         console.warn(`Operator '${name}': source.return() threw during output.return():`, err);
       }
-      if (!output.disposed) output.dispose();
+      if (!output.disposed) output.complete();
       return baseReturn ? baseReturn(value) : DONE;
     };
 

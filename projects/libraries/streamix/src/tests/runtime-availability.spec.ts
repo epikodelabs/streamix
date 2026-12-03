@@ -5,9 +5,10 @@ describe('runtime value availability and dynamic dependencies', () => {
     const a = atom<number>(NO_INITIAL_VALUE);
     const b = atom<number | undefined>(NO_INITIAL_VALUE);
     const sum = derived(() => a.value + (b.value ?? 0));
-    expect(sum.value).toBe(NO_INITIAL_VALUE as any);
+    expect(sum.hasValue).toBeFalse();
+    expect(sum.peek()).toBeUndefined();
     a.set(3);
-    expect(sum.value).toBe(NO_INITIAL_VALUE as any);
+    expect(sum.hasValue).toBeFalse();
     b.set(undefined);
     expect(sum.value).toBe(3);
     sum.dispose(); a.dispose(); b.dispose();
@@ -20,7 +21,8 @@ describe('runtime value availability and dynamic dependencies', () => {
     const result = derived(() => select.value ? b.value : a.value);
     expect(result.value).toBe(2);
     select.set(true);
-    expect(result.value).toBe(NO_INITIAL_VALUE as any);
+    expect(result.hasValue).toBeFalse();
+    expect(result.peek()).toBeUndefined();
     b.set(8);
     expect(result.value).toBe(8);
     a.set(99);
@@ -40,7 +42,8 @@ describe('runtime value availability and dynamic dependencies', () => {
     };
     const input = fromIterator(source);
     const doubled = derived(() => input.value * 2);
-    expect(doubled.value).toBe(NO_INITIAL_VALUE as any);
+    expect(doubled.hasValue).toBeFalse();
+    expect(doubled.peek()).toBeUndefined();
     const sub = input.subscribe(() => {});
     await Promise.resolve();
     emit(7);

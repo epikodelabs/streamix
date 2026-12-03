@@ -165,7 +165,7 @@ export function withLatestFrom<T = any, R extends readonly unknown[] = readonly 
         // 7. Loop closed cleanly without error triggers -> Complete pipeline execution
         if (!isSettled && !output.disposed) {
           isSettled = true;
-          output.dispose();
+          output.complete();
         }
       } catch (err) {
         // Safe lock catchment blocks for out-of-band exceptions during async scheduling phases

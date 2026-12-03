@@ -462,7 +462,9 @@ describe('Scope System', () => {
         expect(s.loading).toBeTrue();
         await delay();
         expect(empty.disposed).toBeFalse();
-        expect(empty.value as unknown).toBe(NO_INITIAL_VALUE);
+        expect(empty.hasValue).toBeFalse();
+        expect(empty.peek()).toBeUndefined();
+        expect(empty.safeValue).toBeUndefined();
         expect(hasAtomEmitted(empty)).toBeFalse();
         expect(s.loading).toBeFalse();
         expect((s as any)._pendingCount).toBe(0);
@@ -725,8 +727,8 @@ describe('Scope System', () => {
       });
 
       const snap = s.snapshot();
-      expect(snap.child.x).toBe(42);
-      expect(snap.child.y).toBe('hello');
+      expect(snap.child!.x).toBe(42);
+      expect(snap.child!.y).toBe('hello');
       s.dispose();
     });
 
@@ -1243,6 +1245,21 @@ describe('Scope System', () => {
       })).toThrowError('setup failed');
 
       expect(__streamixRuntime.graph.size).toBe(before);
+    });
+
+    it('preserves an explicit undefined atomExpr initial value', () => {
+      const s = scope({ value: atomExpr<number | undefined>(undefined) });
+
+      expect(s.value).toBeUndefined();
+      expect(s.get('value').hasValue).toBeTrue();
+      s.dispose();
+    });
+
+    it('omits pending members from snapshots', () => {
+      const s = scope({ pending: atom<number>(), ready: atom(1) });
+
+      expect(s.snapshot()).toEqual({ ready: 1 });
+      s.dispose();
     });
 
     it('should support atomExpr for atoms without an initial value', async () => {

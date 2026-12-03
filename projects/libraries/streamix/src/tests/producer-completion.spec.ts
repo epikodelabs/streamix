@@ -1,4 +1,4 @@
-import { asReadable, atom, createSubscription, derived, disposeAsync, DONE, flow, from, fromIterator, hasAtomEmitted, iterate, NEXT, NO_INITIAL_VALUE, pipe, using } from '@epikodelabs/streamix';
+import { asReadable, atom, createSubscription, derived, disposeAsync, DONE, flow, from, fromIterator, hasAtomEmitted, iterate, NEXT, pipe, using } from '@epikodelabs/streamix';
 import { getProducerCompletion } from '../lib/atoms/delivery';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -181,7 +181,7 @@ describe('producer completion', () => {
     try {
       expect(await collect(source)).toEqual([]);
       expect(source.disposed).toBeFalse();
-      expect(source.safeValue).toBe(NO_INITIAL_VALUE as any);
+      expect(source.safeValue).toBeUndefined();
       expect(hasAtomEmitted(source)).toBeFalse();
       const listener = jasmine.createSpy('value');
       const stop = source.subscribe(listener);

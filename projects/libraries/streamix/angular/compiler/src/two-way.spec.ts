@@ -33,7 +33,7 @@ describe('two-way bindings', () => {
     );
 
     // Angular renders the server/hydration value; the compiled pair owns the DOM.
-    expect(result.template).toContain('[value]="($any(count.value) !== __sxNoInitialValue) ? (count.value) : undefined"');
+    expect(result.template).toContain('[value]="($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value)) : undefined"');
     expect(result.template).not.toContain('valueChange');
     expect(result.setup).toContain(
       'ɵsxProperty(table, 0, node0, "value", ctx.count);',
@@ -50,7 +50,7 @@ describe('two-way bindings', () => {
       options,
     );
 
-    expect(result.template).toContain("[checked]=\"($any(model.get('done').value) !== __sxNoInitialValue) ? (model.get('done').value) : undefined\"");
+    expect(result.template).toContain("[checked]=\"($any(model.get('done').hasValue)) ? ((model.get('done').disposed ? model.get('done').safeValue : model.get('done').value)) : undefined\"");
     expect(result.setup).toContain(
       "ɵsxListener(table, 1, node0, \"change\", (event) => { ctx.model.set('done', event.target.checked); }, undefined, server);",
     );
@@ -67,7 +67,7 @@ describe('two-way bindings', () => {
     );
 
     expect(result.template).toContain(
-      "[value]=\"($any(model.get('user').get('name').value) !== __sxNoInitialValue) ? (model.get('user').get('name').value) : undefined\"",
+      "[value]=\"($any(model.get('user').get('name').hasValue)) ? ((model.get('user').get('name').disposed ? model.get('user').get('name').safeValue : model.get('user').get('name').value)) : undefined\"",
     );
     expect(result.setup).toContain(
       "ɵsxListener(table, 1, node0, \"input\", (event) => { ctx.model.get('user').set('name', event.target.value); }, undefined, server);",

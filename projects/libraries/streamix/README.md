@@ -111,6 +111,10 @@ for await (const message of pipe(countdown(), take(4))) {
 
 Flows compose sequences with operators such as `map`, `filter`, `switchMap`, `debounce`, and `scan` — plus 40+ others. Pull-based iteration means a consumer requests the next value rather than receiving an uncontrolled stream of work.
 
+A standalone `pipe(source, ...operators)` is lazy: it acquires the source iterator and installs operators only when the resulting flow is observed (subscription, first async-iterator pull, or scope observation). Disposing an unused pipeline does not open upstream resources. Multiple consumers share the active producer; successful completion retains the final value. Operator setup errors are reported by the flow at activation rather than thrown from `pipe()` construction.
+
+`observeOn()` schedules requested values without prefetching or conflating them. `correlate()` starts its request and response pumps on the first output pull and then enforces its configured in-flight and early-response limits. Neither operator captures hot events before activation.
+
 For computations that need `await`, cancellation, or restart semantics, use a flow rather than an asynchronous `derived()` function. For related writes that must appear together, use `transaction()`.
 
 ## Four rules worth remembering
@@ -134,6 +138,22 @@ There are [14 unofficial rules](https://github.com/epikodelabs/streamix/discussi
 | **Operators** | Transform and coordinate sequences. |
 
 Streamix is **async-iterator first** and tree-shakeable. The package marks its optional introspection entry point as side-effectful so bundlers preserve diagnostics activation when it is included. It supports familiar reactive operators without requiring a framework to own your state.
+
+## Push channels
+
+`pushChannel()` is the shared push-to-pull primitive. A raw channel can be used directly in a pipeline or iterated with `for await`:
+
+```ts
+const messages = pushChannel<string>({ capacity: 16 });
+await messages.push('ready');
+messages.complete();
+
+for await (const message of messages) console.log(message);
+```
+
+Channels expose `push`, `fail`, and `complete`. The single supported signature is `pushChannel(options?)`; channels are not reactive atoms. Use `flow(channel)` to expose reactive state, and `addListener()` or the DOM factories for managed event sources.
+
+A bounded blocking channel only provides backpressure when producers await admission. Callback APIs that cannot await should choose an explicit dropping or error policy.
 
 ## Use it where you build
 

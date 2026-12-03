@@ -9,6 +9,21 @@ export function viewValue<T>(value: T): T {
 }
 
 /**
+ * Retained emission of a completed source. `.value` deliberately throws after
+ * disposal; `safeValue` keeps the final emission (including an explicit
+ * undefined). Foreign sources without `safeValue` have no retained value.
+ */
+export function lastSourceValue(source: DependencySource<unknown>): unknown {
+  if (!("safeValue" in source)) return undefined;
+  if ((source as { readonly hasValue?: unknown }).hasValue === false) return undefined;
+  try {
+    return viewValue((source as { readonly safeValue: unknown }).safeValue);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Subscribes to a source's failures when it exposes the atom error channel.
  * Foreign sources without onError return undefined: they have no failure
  * notification, and their failed reads are delivered where they are read.
@@ -55,9 +70,14 @@ export function readSourceState(source: DependencySource<unknown>): SxSourceStat
   if (disposed && storedError !== undefined) return { status: "failed", error: storedError };
   if (disposed) return { status: "completed" };
   try {
+    // Reading computes a lazy derived. A pending read throws PendingAtomError,
+    // which is state, not failure.
     const value = source.value;
     return value === NO_INITIAL_VALUE ? { status: "pending" } : { status: "value", value };
   } catch (error) {
+    const currentError = (source as { error?: unknown }).error;
+    if (currentError !== undefined) return { status: "failed", error: currentError };
+    if ((source as { hasValue?: unknown }).hasValue === false) return { status: "pending" };
     return { status: "failed", error: storedError !== undefined ? storedError : error };
   }
 }
