@@ -1,5 +1,5 @@
 import type { Readable } from '../atoms/atom';
-import { fromPush } from './fromPush';
+import { __streamixConnectChannel } from '../primitives/push-channel-source';
 
 /**
  * Creates a hot timer atom that emits numbers starting from 0.
@@ -26,7 +26,7 @@ import { fromPush } from './fromPush';
  * @returns {Readable<number>} An atom that emits incrementing numbers (0, 1, 2, ...).
  */
 export function timer(delayMs: number = 0, intervalMs?: number): Readable<number> {
-  return fromPush<number>((sink, signal) => {
+  return __streamixConnectChannel<number>((sink, signal) => {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     let wake: (() => void) | undefined;
     let count = 0;
@@ -50,7 +50,7 @@ export function timer(delayMs: number = 0, intervalMs?: number): Readable<number
         if (signal.aborted) return;
       }
 
-      await sink.next(count++);
+      await sink.push(count++);
       if (signal.aborted) return;
 
       if (intervalMs === undefined) {
@@ -60,7 +60,7 @@ export function timer(delayMs: number = 0, intervalMs?: number): Readable<number
 
       while (!signal.aborted) {
         if (!(await sleep(intervalMs))) return;
-        await sink.next(count++);
+        await sink.push(count++);
       }
     };
 

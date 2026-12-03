@@ -6,7 +6,7 @@ import {
   pushError,
   pushValue,
   syncPull
-} from "./helpers";
+} from "./legacy-iterator";
 import { normalizeError } from "../atoms/atom";
 import { createSourceReadiness, type SourceCapabilities, type StreamixSource, type SyncPoll } from "./source-protocol";
 

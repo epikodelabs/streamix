@@ -1,4 +1,4 @@
-import { atom, asReadable, lens, NO_INITIAL_VALUE } from '@epikodelabs/streamix';
+import { atom, asReadable, lens } from '@epikodelabs/streamix';
 
 describe('lens factory', () => {
   it('reads synchronously and preserves the initial value', () => {
@@ -88,7 +88,9 @@ describe('lens factory', () => {
   it('keeps an unavailable source unavailable', () => {
     const source = atom<{ count: number }>();
     const count = lens(source, 'count');
-    expect(count.value).toBe(NO_INITIAL_VALUE as any);
+    expect(count.hasValue).toBeFalse();
+    expect(count.peek()).toBeUndefined();
+    expect(count.safeValue).toBeUndefined();
     expect(() => count.set(2)).toThrow();
     source.set({ count: 1 });
     expect(count.value).toBe(1);

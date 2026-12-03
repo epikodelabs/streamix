@@ -133,21 +133,39 @@ function dependencyRef<T>(
     failure = undefined;
     storedFailure = false;
   };
+  const completedValue = (): { found: boolean; value?: T } => {
+    if (!('safeValue' in source)) return { found: false };
+    if ((source as { readonly hasValue?: unknown }).hasValue === false) return { found: false };
+    try {
+      return { found: true, value: (source as { readonly safeValue: T }).safeValue };
+    } catch {
+      return { found: false };
+    }
+  };
+  const withInitialFallback = (value: T | undefined): T =>
+    (value === undefined && initialValue !== undefined ? initialValue : value) as T;
+
   const bridge = readonlyBridgeRef(() => {
     if (failed && storedFailure && sourceError() === undefined) clearFailure();
     if (failed) throw failure;
 
     if (isDisposed(source)) {
-      return (lastKnown ? lastValue : initialValue) as T;
+      if (lastKnown) return withInitialFallback(lastValue);
+      // Completed before this bridge attached: keep the retained emission.
+      const completed = completedValue();
+      return completed.found ? withInitialFallback(completed.value) : initialValue as T;
     }
 
     try {
+      // Reading computes a lazy derived; a pending read is state, not failure.
       const value = source.value;
-      return value === NO_INITIAL_VALUE ? initialValue as T
-        : value === undefined && initialValue !== undefined ? initialValue : value;
+      return value === NO_INITIAL_VALUE ? initialValue as T : withInitialFallback(value);
     } catch (error) {
+      const currentError = sourceError();
       // A failed read delivers instead of serving the stale prior value.
-      throw sourceError() ?? error;
+      if (currentError !== undefined) throw currentError;
+      if ((source as { readonly hasValue?: unknown }).hasValue === false) return initialValue as T;
+      throw error;
     }
   });
 
@@ -166,8 +184,23 @@ function dependencyRef<T>(
   recordStreamixDevtoolsEvent({ type: 'subscription', source: sourceName });
   const subscription = source.subscribe(() => {
     try {
+      if ((source as { readonly hasValue?: unknown }).hasValue === false) {
+        // A derived reverted to an unavailable branch: drop the stale mirror
+        // so the getter renders the initial/pending value again.
+        lastValue = undefined;
+        lastKnown = false;
+        clearFailure();
+        if (!subscribing) bridge.invalidate();
+        return;
+      }
       const value = source.value;
-      if (value === NO_INITIAL_VALUE) return;
+      if (value === NO_INITIAL_VALUE) {
+        lastValue = undefined;
+        lastKnown = false;
+        clearFailure();
+        if (!subscribing) bridge.invalidate();
+        return;
+      }
       lastValue = value;
       lastKnown = true;
       // A successful emission clears a stored failure: the view recovers in
@@ -184,7 +217,6 @@ function dependencyRef<T>(
       ɵrecordStreamixDevtoolsWrite(sourceName, readTraceValue);
     }
   });
-  subscribing = false;
   const errorSubscription = isErrorSource(source)
     ? source.onError((error) => {
       // fail() never notifies value subscribers; failures reach the bridge
@@ -192,9 +224,12 @@ function dependencyRef<T>(
       failed = true;
       failure = error;
       storedFailure = error !== undefined && sourceError() === error;
-      bridge.invalidate();
+      // onError replays an existing failure synchronously. That belongs to the
+      // setup read, not to a render invalidation.
+      if (!subscribing) bridge.invalidate();
     })
     : undefined;
+  subscribing = false;
 
   const recoverySubscription = errorSubscription
     ? ɵobserveAtomChange(source, () => {

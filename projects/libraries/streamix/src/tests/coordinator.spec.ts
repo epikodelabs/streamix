@@ -13,7 +13,7 @@ import {
  * produced synchronously by `pollSync` and new events are announced through
  * the registered readiness listener.
  */
-function createPushSource<T>(): AsyncIterator<T> & {
+function createProtocolTestSource<T>(): AsyncIterator<T> & {
   pollSync: () => SyncPoll<T>;
   onReady: (listener: () => void) => () => void;
   push: (value: T) => void;
@@ -67,7 +67,7 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe('createAsyncCoordinator', () => {
   it('preserves FIFO demand when next is called inside a batch with buffered events', async () => {
-    const source = createPushSource<number>();
+    const source = createProtocolTestSource<number>();
     const coordinator = createAsyncCoordinator([source], { syncDrain: true });
     try {
       const first = coordinator.next();
@@ -85,7 +85,7 @@ describe('createAsyncCoordinator', () => {
   });
 
   it('reports unavailable from a batched pollSync when earlier waiters consume the buffer', async () => {
-    const source = createPushSource<number>();
+    const source = createProtocolTestSource<number>();
     const coordinator = createAsyncCoordinator([source], { syncDrain: true });
     try {
       const waiting = coordinator.next();
@@ -151,7 +151,7 @@ describe('createAsyncCoordinator', () => {
       notify!();
       // Replace synchronously after resolving the waiter, before its continuation.
       const removing = coordinator.removeSource(0);
-      const replacement = createPushSource<number>();
+      const replacement = createProtocolTestSource<number>();
       const index = coordinator.addSource(replacement);
       expect(index).toBe(0);
       await old;
@@ -201,7 +201,7 @@ describe('createAsyncCoordinator', () => {
   });
 
   it('drains pushed values in source order via readiness notifications', () => {
-    const source = createPushSource<number>();
+    const source = createProtocolTestSource<number>();
     const coordinator = createAsyncCoordinator([source]);
 
     source.push(1);

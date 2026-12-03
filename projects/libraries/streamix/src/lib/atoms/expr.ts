@@ -1,4 +1,4 @@
-import { type Readable, type AtomOptions } from "./atom";
+import { NO_INITIAL_VALUE, type Readable, type AtomOptions } from "./atom";
 import { ScopeAtomGraph } from "./scope";
 
 export const ATOM_EXPR = Symbol("streamix.atomExpr");
@@ -14,6 +14,8 @@ export const FLOW_EXPR = Symbol("streamix.flowExpr");
  */
 export interface AtomExpr<T = any> {
   [ATOM_EXPR]: true;
+  /** Distinguishes an explicit `undefined` initial value from no initial value. */
+  hasInitialValue: boolean;
   initialValue?: T;
   options?: AtomOptions;
 }
@@ -70,7 +72,12 @@ export function isFlowExpr(value: any): value is FlowExpr {
  * ```
  */
 export function atomExpr<T>(initialValue?: T, options?: AtomOptions): AtomExpr<T> {
-  return { [ATOM_EXPR]: true, initialValue, options };
+  return {
+    [ATOM_EXPR]: true,
+    hasInitialValue: arguments.length > 0 && initialValue !== NO_INITIAL_VALUE,
+    initialValue,
+    options,
+  };
 }
 
 /**

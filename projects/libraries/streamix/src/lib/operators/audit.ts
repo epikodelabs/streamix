@@ -35,7 +35,7 @@ export const audit = <T = any>(duration: number) =>
       bufferedResult = undefined;
       timerId = undefined;
 
-      if (completed) output.dispose();
+      if (completed) output.complete();
     };
 
     const startTimer = () => {
@@ -49,6 +49,7 @@ export const audit = <T = any>(duration: number) =>
 
         while (true) {
           const result = await source.next();
+          if (aborted) break;
 
           if (result.done) {
             completed = true;
@@ -60,10 +61,10 @@ export const audit = <T = any>(duration: number) =>
           startTimer();
         }
       } catch (err) {
-        output.fail(normalizeError(err));
+        if (!aborted) output.fail(normalizeError(err));
       } finally {
         if (timerId) { clearTimeout(timerId); timerId = undefined; }
-        if (!output.disposed) output.dispose();
+        if (!aborted && !output.disposed) output.complete();
       }
     })();
 

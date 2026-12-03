@@ -1,5 +1,5 @@
 import { flow, type Readable } from "../atoms/atom";
-import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { openIterators, type PipeInput } from '../atoms/pipe';
 import { createAsyncCoordinator } from "../utils";
 import { normalizeError } from "../atoms";
 
@@ -25,9 +25,7 @@ export function race<T extends readonly unknown[] = any[]>(
   return flow<T[number] >(async function* () {
     if (streams.length === 0) return;
 
-    const iterators = streams.map(s =>
-      toAsyncIterable(s)[Symbol.asyncIterator]() as AsyncIterator<T[number]>
-    );
+    const iterators = openIterators<T[number]>(streams);
     const runner = createAsyncCoordinator<T[number]>(iterators);
 
     let hasWinner = false;

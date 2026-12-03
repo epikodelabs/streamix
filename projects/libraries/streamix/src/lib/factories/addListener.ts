@@ -1,5 +1,5 @@
 import type { Readable } from "../atoms/atom";
-import { fromPush } from "./fromPush";
+import { __streamixConnectChannel } from "../primitives/push-channel-source";
 
 /**
  * Creates an atom that emits events of the specified type from the given EventTarget.
@@ -15,12 +15,12 @@ export function addListener<T extends Event = Event>(
   event: string,
   options?: AddEventListenerOptions | boolean
 ): Readable<T> {
-  return fromPush<T>((sink) => {
+  return __streamixConnectChannel<T>((sink) => {
     let cleaned = false;
 
     const listener = (ev: Event) => {
       if (cleaned) return;
-      void sink.next(ev as T);
+      void sink.push(ev as T);
     };
 
     target.addEventListener(event, listener, options);

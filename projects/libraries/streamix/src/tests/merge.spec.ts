@@ -1,4 +1,5 @@
 import {flow, from, iterate, merge} from '@epikodelabs/streamix';
+import { startupFailureSources } from './helpers/operator';
 
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
 
@@ -188,5 +189,15 @@ describe('merge', () => {
 
     expect(cleanupCalls).toContain(1);
     expect(cleanupCalls).toContain(2);
+  });
+
+  it('closes iterators opened before a startup failure', async () => {
+    const { state, first, second } = startupFailureSources();
+    const pending = (async () => {
+      for await (const _ of iterate(merge(first, second))) void _;
+    })();
+
+    await expectAsync(pending).toBeRejectedWithError('startup boom');
+    expect(state.closed).toBe(1);
   });
 });
