@@ -1,4 +1,5 @@
-import { atom, createAsyncPushable, DONE, EMPTY, firstValueFrom, flow, from, fromPush, iterate, lastValueFrom, NEXT, type PushSink } from '@epikodelabs/streamix';
+import { __streamixConnectChannel, type PushSink } from '../lib/primitives/push-channel-source';
+import { atom, DONE, EMPTY, firstValueFrom, flow, from, pushChannel, iterate, lastValueFrom, NEXT } from '@epikodelabs/streamix';
 import { asStreamixSource, type SyncPoll } from '../lib/utils/source-protocol';
 
 describe('iterate', () => {
@@ -53,10 +54,10 @@ describe('iterate', () => {
 
   it('keeps the initial pull first when producer startup reenters next()', async () => {
     let nested!: Promise<IteratorResult<number>>;
-    const source = fromPush<number>(sink => {
+    const source = __streamixConnectChannel<number>(sink => {
       nested = iterator.next();
-      void sink.next(1);
-      void sink.next(2);
+      void sink.push(1);
+      void sink.push(2);
     });
     const iterator = iterate(source);
 
@@ -68,7 +69,7 @@ describe('iterate', () => {
 
   it('conflates only emissions left over after satisfying waiting pulls', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(producer => { sink = producer; }, { mode: 'analog' });
+    const source = __streamixConnectChannel<number>(producer => { sink = producer; }, { mode: 'analog' });
     const iterator = asStreamixSource(iterate(source));
     const pulls = [iterator.next(), iterator.next()];
 
@@ -76,7 +77,7 @@ describe('iterate', () => {
       const delivered = new Promise<void>(resolve => {
         const stop = iterator.onReady!(() => { stop(); resolve(); });
       });
-      await sink.next(value);
+      await sink.push(value);
       await delivered;
     }
 
@@ -95,7 +96,7 @@ describe('iterate', () => {
 
   it('notifies readiness and closes a never-started iterator without connecting', async () => {
     const connect = jasmine.createSpy('connect');
-    const iterator = asStreamixSource(iterate(fromPush<number>(connect)));
+    const iterator = asStreamixSource(iterate(__streamixConnectChannel<number>(connect)));
     const ready = jasmine.createSpy('ready');
     const stop = iterator.onReady!(ready);
 
@@ -202,7 +203,7 @@ describe('iterate', () => {
   });
 
   it('should throw an error if the source fails before completion for lastValueFrom', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const expectedError = new Error('Source failed unexpectedly');
 
     const promise = lastValueFrom(source);
@@ -256,7 +257,7 @@ describe('iterate', () => {
 
   it('should throw if the stream errors during iteration', async () => {
     const expectedError = new Error('boom');
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
 
     const values: number[] = [];
     const finished = (async () => {

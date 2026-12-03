@@ -2,7 +2,7 @@ import type { Readable } from '../atoms/atom';
 import type { MaybePromise } from '../atoms/operator';
 import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
 import { raceNext } from '../utils/coordinator';
-import { createPushSource } from './fromPush';
+import { __streamixConnectChannel } from '../primitives/push-channel-source';
 
 export interface UsingOptions<R, T> {
   acquire(signal: AbortSignal): MaybePromise<R>;
@@ -36,7 +36,7 @@ export interface UsingOptions<R, T> {
  * ```
  */
 export function using<R, T>(options: UsingOptions<R, T>): Readable<T> {
-  return createPushSource<T>((sink, signal) => {
+  return __streamixConnectChannel<T>((sink, signal) => {
     // Adopt the teardown before running acquisition code that can reenter
     // subscription or disposal.
     const execution = Promise.resolve().then(async () => {
@@ -53,7 +53,7 @@ export function using<R, T>(options: UsingOptions<R, T>): Readable<T> {
           while (!signal.aborted) {
             const item = await raceNext(child, signal);
             if (item.done || signal.aborted) break;
-            await sink.next(item.value);
+            await sink.push(item.value);
           }
         }
       } catch (error) {
@@ -70,17 +70,17 @@ export function using<R, T>(options: UsingOptions<R, T>): Readable<T> {
         if (cleanupErrors.length === 1) throw cleanupErrors[0];
         if (cleanupErrors.length > 1) throw new AggregateError(cleanupErrors, 'Resource cleanup failed');
       } else if (failure && cleanupErrors.length) {
-        sink.error(new AggregateError([failure.reason, ...cleanupErrors], 'Stream and resource cleanup failed', {
+        sink.fail(new AggregateError([failure.reason, ...cleanupErrors], 'Stream and resource cleanup failed', {
           cause: failure.reason,
         }));
       } else if (failure) {
-        sink.error(failure.reason);
+        sink.fail(failure.reason);
       } else if (cleanupErrors.length) {
-        sink.error(cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, 'Resource cleanup failed'));
+        sink.fail(cleanupErrors.length === 1 ? cleanupErrors[0] : new AggregateError(cleanupErrors, 'Resource cleanup failed'));
       } else {
         sink.complete();
       }
     });
     return () => execution;
-  }, {}, true);
+  }, { reportCleanupErrors: true });
 }

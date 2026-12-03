@@ -60,6 +60,24 @@ function viewValue<T>(value: T): T {
 }
 
 /**
+ * Retained emission of a completed source. `.value` throws after disposal, so
+ * completed reads go through `safeValue`. Explicit undefined emissions remain
+ * distinguishable from a source that never emitted.
+ */
+function completedSourceValue(source: DependencySource<unknown>): { found: boolean; value?: unknown } {
+  if (!("safeValue" in source)) return { found: false };
+  if ((source as { readonly hasValue?: unknown }).hasValue === false) return { found: false };
+  try {
+    const value = (source as { readonly safeValue: unknown }).safeValue;
+    // `undefined` is a real final emission; only readiness distinguishes it
+    // from a pending source.
+    return { found: true, value };
+  } catch {
+    return { found: false };
+  }
+}
+
+/**
  * Framework delivery contract, shared with the Vue and Angular adapters:
  * a failed source read delivers its error through React's error boundary,
  * pending reads stay undefined, and a completed source (`disposed` without
@@ -83,9 +101,14 @@ function readSourceState(source: DependencySource<unknown>): SourceState {
   if (disposed && storedError !== undefined) return { status: "failed", error: storedError };
   if (disposed) return { status: "completed" };
   try {
+    // Reading computes a lazy derived. A pending read throws PendingAtomError,
+    // which is state, not failure.
     const value = source.value;
     return value === NO_INITIAL_VALUE ? { status: "pending" } : { status: "value", value };
   } catch (error) {
+    const currentError = (source as { error?: unknown }).error;
+    if (currentError !== undefined) return { status: "failed", error: currentError };
+    if ((source as { hasValue?: unknown }).hasValue === false) return { status: "pending" };
     return { status: "failed", error: storedError !== undefined ? storedError : error };
   }
 }
@@ -333,7 +356,10 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
       // A failed source must not throw while the entry is being built: the
       // error is stored and getSnapshot delivers it during render.
       const state = readSourceState(source);
-      const value = state.status === "value" ? viewValue(state.value) : undefined;
+      const completed = state.status === "completed" ? completedSourceValue(source) : undefined;
+      const value = state.status === "value"
+        ? viewValue(state.value)
+        : completed?.found ? completed.value : undefined;
       entry = {
         listeners: new Set(),
         stop: null,
@@ -372,8 +398,17 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
             entry!.version++;
             entry!.value = next;
             entry!.snapshot = { version: entry!.version, value: next };
+          } else if (state.status === "pending") {
+            // A derived that was ready and reverted to an unavailable branch
+            // renders pending instead of freezing its previous value.
+            entry!.error = undefined;
+            if (!Object.is(entry!.value, undefined)) {
+              entry!.version++;
+              entry!.value = undefined;
+              entry!.snapshot = { version: entry!.version, value: undefined };
+            }
           }
-          // Pending and completed reads keep the entry's previous state.
+          // Completed reads keep the entry's previous state.
           // The first replay initializes the subscription; it isn't a write.
           // Version is bumped for every notified emission, including the
           // dedupe:false equal-reference emissions that force a re-render.
@@ -440,8 +475,25 @@ export function useStreamixSource<T>(source: DependencySource<T>, sourceName = "
         entry.value = value;
         entry.snapshot = { version: entry.version, value: entry.value };
       }
+    } else if (state.status === "completed") {
+      const completed = completedSourceValue(source);
+      if (completed.found) {
+        entry.error = undefined;
+        if (!Object.is(entry.value, completed.value)) {
+          entry.version++;
+          entry.value = completed.value;
+          entry.snapshot = { version: entry.version, value: entry.value };
+        }
+      }
+    } else if (state.status === "pending") {
+      // A source that reverted from ready to pending renders pending.
+      entry.error = undefined;
+      if (!Object.is(entry.value, undefined)) {
+        entry.version++;
+        entry.value = undefined;
+        entry.snapshot = { version: entry.version, value: undefined };
+      }
     }
-    // Pending and completed reads keep the entry's previous snapshot.
     return entry.snapshot;
   }, [dedupe, source]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot).value as T;
@@ -459,11 +511,14 @@ export function read<T>(source: DependencySource<T>): T {
   __streamixTrace("read", "explicit atom read");
   const state = readSourceState(source);
   // Delivery contract: failed reads throw to the caller, pending reads are
-  // undefined, and completed sources keep the core's own disposed-read
-  // semantics (the raw read reports the disposed atom).
+  // undefined, and a completed source keeps its final emission (`.value`
+  // throws once the backing atom is disposed).
   if (state.status === "failed") throw state.error;
   if (state.status === "pending") return undefined as T;
-  if (state.status === "completed") return viewValue(source.value);
+  if (state.status === "completed") {
+    const completed = completedSourceValue(source);
+    return (completed.found ? completed.value : undefined) as T;
+  }
   return viewValue(state.value) as T;
 }
 
@@ -502,7 +557,7 @@ export function useWritable<T>(source: Writable<T>): [T, (value: WritableUpdate<
     // sentinel and never a thrown read: writing to a failed atom is the
     // recovery path, and next() clears the error state.
     let previous: T = undefined as T;
-    try { previous = viewValue(source.safeValue); } catch { /* keep undefined */ }
+    try { previous = viewValue(source.safeValue) as T; } catch { /* keep undefined */ }
     source.next(typeof next === "function" ? (next as (previous: T) => T)(previous) : next);
   }, [source]);
   return [value, setValue];
@@ -683,11 +738,15 @@ export function useResource<T>(
   if (previous === null || dependenciesChanged || previous.resource.disposed) {
     // A no-provider Activity hide disposes the effect-owned resource while
     // React keeps this hook slot. Recreate it for the re-shown tree instead
-    // of returning a permanently pending resource.
+    // of returning a permanently pending resource. The replacement starts
+    // loading immediately: a re-shown preserved subtree can synchronously
+    // call read() before the effect that would otherwise preload it runs.
+    const replacingDisposed = previous !== null && previous.resource.disposed;
     resourceSlot.current = {
       dependencies: dependencies.slice(),
       resource: createResource<T>(signal => loaderRef.current(signal)),
     };
+    if (replacingDisposed) resourceSlot.current.resource.preload();
   }
   const resource = resourceSlot.current!.resource;
   const lifetime = useContext(StreamixLifetimeContext);
@@ -745,8 +804,8 @@ export function createAtomSnapshot(sources: Record<string, DependencySource<unkn
     } else if (state.status === "completed" && "safeValue" in source) {
       // A completed Streamix flow no longer exposes .value. Its cached
       // emission is still readable, including an explicitly emitted undefined.
+      if ((source as { readonly hasValue?: unknown }).hasValue === false) continue;
       value = source.safeValue;
-      if (value === NO_INITIAL_VALUE) continue;
     } else {
       continue;
     }

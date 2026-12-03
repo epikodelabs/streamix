@@ -78,7 +78,7 @@ export const throttle = <T = any>(duration: number) =>
       } finally {
         aborted = true;
         if (timer) { clearTimeout(timer); timer = null; }
-        if (!output.disposed) output.dispose();
+        if (!output.disposed) output.complete();
       }
     })();
 

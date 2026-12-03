@@ -1,4 +1,4 @@
-import { cyclicBuffer } from '@epikodelabs/streamix';
+import { cyclicBuffer } from '../lib/primitives/push-channel';
 
 const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -49,6 +49,36 @@ describe('cyclicBuffer', () => {
     expect(buffer.length).toBe(0);
     expect(buffer.tryShift()).toBeUndefined();
     await expectAsync(read).toBeRejectedWith(reason);
+  });
+
+  it('grows instead of dropping or blocking when overflow is grow', async () => {
+    const buffer = cyclicBuffer<number>(2, { overflow: 'grow' });
+    buffer.tryPush(1);
+    buffer.tryPush(2);
+    expect(buffer.tryShift()?.value).toBe(1);
+    buffer.tryPush(3);
+    expect(buffer.snapshot()).toEqual([2, 3]);
+
+    for (let value = 4; value <= 10; value++) expect(buffer.tryPush(value)).toBe(true);
+    expect(buffer.length).toBe(9);
+    expect(buffer.snapshot()).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    const iterator = buffer[Symbol.asyncIterator]();
+    for (const value of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      expect((await iterator.next()).value).toBe(value);
+    }
+    expect(buffer.tryShift()).toBeUndefined();
+  });
+
+  it('snapshots admitted values without removing them', () => {
+    const buffer = cyclicBuffer<number>(3, 'analog');
+    buffer.tryPush(1);
+    buffer.tryPush(2);
+
+    expect(buffer.snapshot()).toEqual([1, 2]);
+    expect(buffer.length).toBe(2);
+    expect(buffer.snapshot()).toEqual([1, 2]);
+    expect(buffer.tryShift()?.value).toBe(1);
   });
 
   it('validates capacity before creating a ring', () => {

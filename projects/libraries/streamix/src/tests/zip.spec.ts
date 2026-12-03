@@ -1,12 +1,13 @@
 import { collect, sleep } from './helpers/operator';
-import { atom, from, zip, iterate, createAsyncPushable } from '@epikodelabs/streamix';
+import { atom, from, zip, iterate, pushChannel } from '@epikodelabs/streamix';
+import { startupFailureSources } from './helpers/operator';
 
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
 
 describe('zip', () => {
   it('zip buffers multiple values from one source while waiting for its partner', async () => {
-    const left = createAsyncPushable<number>();
-    const right = createAsyncPushable<string>();
+    const left = pushChannel<number>();
+    const right = pushChannel<string>();
 
     const collected = collect(iterate(zip(left, right)));
 
@@ -19,8 +20,8 @@ describe('zip', () => {
 
     // zip remains open while another pair could still be formed. Complete both
     // push sources after the buffered pairs have been supplied.
-    left.dispose();
-    right.dispose();
+    left.complete();
+    right.complete();
 
     const values = await collected;
     expect(values).toEqual([[1, 'x'], [2, 'y']]);
@@ -136,5 +137,15 @@ describe('zip', () => {
     source.fail(error);
 
     await expectAsync(pending).toBeRejectedWith(error);
+  });
+
+  it('closes iterators opened before a startup failure', async () => {
+    const { state, first, second } = startupFailureSources();
+    const pending = (async () => {
+      for await (const _ of iterate(zip(first, second))) void _;
+    })();
+
+    await expectAsync(pending).toBeRejectedWithError('startup boom');
+    expect(state.closed).toBe(1);
   });
 });

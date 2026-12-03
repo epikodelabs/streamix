@@ -4,7 +4,7 @@ import {
   derived,
   flow,
   getScheduler,
-  NO_INITIAL_VALUE,
+  PendingAtomError,
   trackDependencies,
   transaction,
   type Readable,
@@ -79,11 +79,17 @@ describe('Atom System', () => {
 
       a.subscribe(value => values.push(value));
 
-      expect(a.value).toBe(NO_INITIAL_VALUE as any);
-      expect(a.safeValue).toBe(NO_INITIAL_VALUE as any);
+      expect(a.hasValue).toBeFalse();
+      expect(a.peek()).toBeUndefined();
+      expect(a.valueOr(0)).toBe(0);
+      expect(() => a.value).toThrowError(PendingAtomError);
+      expect(a.safeValue).toBeUndefined();
       expect(values).toEqual([]);
 
       a.next(3);
+      expect(a.hasValue).toBeTrue();
+      expect(a.peek()).toBe(3);
+      expect(a.value).toBe(3);
       expect(values).toEqual([3]);
       a.dispose();
     });
@@ -215,7 +221,7 @@ describe('Atom System', () => {
 
     it('tracks safeValue in formulas while retaining the last successful value on error', () => {
       const source = atom(2);
-      const doubled = derived(() => source.safeValue * 2);
+      const doubled = derived(() => (source.safeValue as number) * 2);
       expect(doubled.value).toBe(4);
       source.next(3);
       expect(doubled.value).toBe(6);

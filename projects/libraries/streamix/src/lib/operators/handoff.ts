@@ -1,6 +1,6 @@
 import { createOperator, DONE, normalizeError } from '../atoms';
 import { __streamixBeginLifetime } from '../runtime/introspection-hooks';
-import { createAsyncPushable } from '../utils';
+import { pushChannel } from "../primitives/push-channel";
 import { ɵDisposalQueue } from '../utils/disposal';
 
 /**
@@ -116,7 +116,7 @@ export interface HandoffOptions<T, R> {
 export function handoff<T, R>(options: HandoffOptions<T, R>) {
   return createOperator<T, R>('handoff', function (this, source) {
     const operator = this;
-    const output = createAsyncPushable<R>();
+    const output = pushChannel<R>();
     let stopped = false, sourceDone = false, generation = 0;
     // A delivered resource stays active until its replacement is ready. A
     // ready resource can also wait unread in the output; it is coalesced with
@@ -128,7 +128,7 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
     let pendingController: AbortController | undefined;
     let waiting = false;
     let pendingRead = false;
-    let outputClosePending = false;
+    let completionReady = false;
     let latestPending = false;
     let closing: Promise<void> | undefined;
     const preparations = new Set<Promise<void>>();
@@ -165,8 +165,9 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
       // its lifetime signal until it is actually replaced or released.
       pendingController?.abort();
       pendingController = undefined;
+      const releaseDelivered = !keepUnread || !hasUnread;
       closing = Promise.resolve().then(async () => {
-        releaseActive();
+        if (releaseDelivered) releaseActive();
         if (!keepUnread) releaseUnread();
         if (closeSource) disposals.run(() => source.return?.());
         if (closeSource || options.awaitSupersededOnCompletion) await Promise.all(preparations);
@@ -184,9 +185,9 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
       // A delivered resource can be released at completion as documented. An
       // undelivered one stays alive until the consumer reads it or tears the
       // output down, so it is never observed after disposal.
-      if (hasUnread) outputClosePending = true;
       void stop(false, true).then(() => {
-        if (!hasUnread) output.dispose();
+        completionReady = true;
+        if (!hasUnread) output.complete();
       }, error => output.fail(normalizeError(error)));
     };
     void (async () => {
@@ -258,34 +259,30 @@ export function handoff<T, R>(options: HandoffOptions<T, R>) {
           unread = undefined;
           hasUnread = false;
           unreadController = undefined;
-          if (outputClosePending) {
-            outputClosePending = false;
-            output.dispose();
-          }
+          if (completionReady) output.complete();
           return Promise.resolve({ done: false, value: resource });
         }
         if (!stopped) waiting = true;
         pendingRead = true;
-        return output.next().then(result => {
-          waiting = false;
-          pendingRead = false;
+        return output.next().then(async result => {
           if (result.done) {
             releaseActive();
             releaseUnread();
+            await disposals.wait();
           }
           return result;
-        }, error => {
+        }).finally(() => {
           waiting = false;
           pendingRead = false;
-          throw error;
         });
       },
       async return() {
         const teardown = stop();
         releaseActive();
         releaseUnread();
-        output.dispose();
+        output.complete();
         await teardown;
+        await disposals.wait();
         return DONE;
       },
       async throw(error: unknown) {

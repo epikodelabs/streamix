@@ -22,6 +22,7 @@ export const delayWhile = <T = any>(
   createPushOperator<T>('delayWhile', (source, output) => {
     const queue: T[] = [];
     let index = 0;
+    let aborted = false;
 
     const flushQueue = () => {
       for (const item of queue) {
@@ -34,12 +35,13 @@ export const delayWhile = <T = any>(
       try {
         while (true) {
           const result = await source.next();
-          if (result.done) break;
+          if (aborted || result.done) break;
 
           const predicateResult = predicate(result.value, index++);
           const shouldDelay = isPromiseLike(predicateResult)
             ? await predicateResult
             : predicateResult;
+          if (aborted) break;
 
           if (shouldDelay) {
             queue.push(result.value);
@@ -51,13 +53,13 @@ export const delayWhile = <T = any>(
           output.push(result.value);
         }
 
-        if (queue.length > 0) flushQueue();
+        if (!aborted && queue.length > 0) flushQueue();
       } catch (err) {
-        output.fail(normalizeError(err));
+        if (!aborted) output.fail(normalizeError(err));
       } finally {
-        if (!output.disposed) output.dispose();
+        if (!aborted && !output.disposed) output.complete();
       }
     })();
 
-    return () => { queue.length = 0; };
+    return () => { aborted = true; queue.length = 0; };
   });

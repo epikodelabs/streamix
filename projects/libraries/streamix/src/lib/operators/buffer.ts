@@ -17,7 +17,7 @@ export function buffer<T>(period: number) {
   return createPushOperator<T, T[]>("buffer", (source, output) => {
     let buf: IteratorResult<T>[] = [];
 
-    let completed = false;
+    let aborted = false;
 
     const flush = () => {
       if (buf.length === 0) return;
@@ -44,21 +44,6 @@ export function buffer<T>(period: number) {
       requestIntervalUnsubscribe();
     };
 
-    const flushAndComplete = () => {
-      flush();
-      if (!completed) {
-        completed = true;
-        output.dispose();
-      }
-      cleanup();
-    };
-
-    const fail = (err: any) => {
-      buf = [];
-      output.fail(normalizeError(err));
-      cleanup();
-    };
-
     unsubscribe = timer(period, period).subscribe(() => flush());
 
     if (pendingIntervalUnsubscribe) {
@@ -69,18 +54,23 @@ export function buffer<T>(period: number) {
       try {
         while (true) {
           const result = await source.next();
+          if (aborted) return;
           if (result.done) break;
 
           buf.push(result);
         }
+        flush();
+        output.complete();
       } catch (err) {
-        fail(err);
+        if (!aborted) output.fail(normalizeError(err));
       } finally {
-        flushAndComplete();
+        buf = [];
+        if (!aborted) cleanup();
       }
     })();
 
     return () => {
+      aborted = true;
       cleanup();
       buf = [];
     };

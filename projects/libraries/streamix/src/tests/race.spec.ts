@@ -1,4 +1,4 @@
-import { sleep } from './helpers/operator';
+import { sleep, startupFailureSources } from './helpers/operator';
 import { atom, flow, from, race, type Writable, iterate } from '@epikodelabs/streamix';
 
 const delay = (ms = 10) => new Promise<void>(r => setTimeout(r, ms));
@@ -231,5 +231,15 @@ describe('race', () => {
 
     expect(results.length).toBe(1);
     expect([1, 2]).toContain(results[0]);
+  });
+
+  it('closes iterators opened before a startup failure', async () => {
+    const { state, first, second } = startupFailureSources();
+    const pending = (async () => {
+      for await (const _ of iterate(race(first, second))) void _;
+    })();
+
+    await expectAsync(pending).toBeRejectedWithError('startup boom');
+    expect(state.closed).toBe(1);
   });
 });

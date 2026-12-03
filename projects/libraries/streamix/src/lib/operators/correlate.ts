@@ -1,8 +1,10 @@
-import { createOperator, DONE, normalizeError } from '../atoms';
-import type { PipeInput } from '../atoms/pipe';
+import { createOperator, DONE, isPromiseLike, normalizeError } from '../atoms';
+import { BOUNDED_ITERATION } from '../atoms/delivery';
+import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
 import { from } from '../factories';
-import { __streamixBeginLifetime } from '../runtime/introspection-hooks';
-import { createAsyncPushable } from '../utils';
+import { __streamixBeginLifetime, type StreamixLifetimeOutcome } from '../runtime/introspection-hooks';
+import {isAsyncIterable, isIterable} from '../utils';
+import { pushChannel } from "../primitives/push-channel";
 
 /** Configuration for {@link correlate}. */
 export interface CorrelateOptions<Q, A, K> {
@@ -17,6 +19,13 @@ export interface CorrelateOptions<Q, A, K> {
    * created.
    */
   timeout?: number;
+  /**
+   * Maximum number of in-flight requests, including matches waiting for
+   * output space. Defaults to 1024 and must be a positive safe integer.
+   * Request pulls pause at this limit while the response side continues
+   * matching outstanding requests.
+   */
+  maxInFlight?: number;
   /**
    * Maximum number of unmatched early responses retained, keyed by their
    * correlation key. Defaults to 1024; `0` retains none. Must be a
@@ -49,6 +58,15 @@ export interface Correlated<Q, A> { request: Q; response: A }
  * drops the oldest unmatched key or fails the output, as configured. A key
  * may have only one outstanding request at a time: emitting another request
  * with the same key before the first is matched fails the output.
+ *
+ * Applying the operator does not acquire responses or pull either input.
+ * The first output pull starts both input pumps, which then run within the
+ * configured capacity until completion or cancellation.
+ * The output iterator buffers one pair. While it is full, replies to
+ * requests already in flight are retained within `maxInFlight`.
+ * Returning the output iterator
+ * waits for both upstream iterators to close. When used through `pipe()`,
+ * a paused async iterator with a buffered value also pauses the pipeline.
  *
  * The output completes when the request stream ends and every pending request
  * has been answered. If the response stream ends while requests are still
@@ -89,86 +107,202 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
       (!Number.isSafeInteger(options.earlyLimit) || options.earlyLimit < 0)) {
     throw new RangeError('correlate earlyLimit must be a nonnegative safe integer');
   }
+  const maxInFlight = options.maxInFlight ?? 1024;
+  if (!Number.isSafeInteger(maxInFlight) || maxInFlight < 1) {
+    throw new RangeError('correlate maxInFlight must be a positive safe integer');
+  }
   const earlyLimit = options.earlyLimit ?? 1024;
   const earlyOverflow = options.earlyOverflow ?? 'drop-oldest';
 
-  return createOperator<Q, Correlated<Q, A>>('correlate', function (this, source) {
-    const responsesLifetime = __streamixBeginLifetime(this);
-    responsesLifetime?.start();
-    const output = createAsyncPushable<Correlated<Q, A>>();
-    const responseIt = from(responses)[Symbol.asyncIterator]();
+  // from() caches synchronous iterables for replay. Normalize them to lazy
+  // async iterables here so correlation can bound their consumption too.
+  const lazy = (input: PipeInput<A>): PipeInput<A> =>
+    typeof input !== 'string' && isIterable(input) && !isAsyncIterable(input)
+      ? toAsyncIterable(input)
+      : input;
+
+  const operator = createOperator<Q, Correlated<Q, A>>('correlate', function (this, source) {
+    const owner = this;
+    let responsesLifetime: ReturnType<typeof __streamixBeginLifetime>;
+    const output = pushChannel<Correlated<Q, A>>();
+    let responseIt: AsyncIterator<A> | undefined;
+    let started = false;
     const pending = new Map<K, { request: Q; timer?: ReturnType<typeof setTimeout> }>();
     const early = new Map<K, A>();
-    let stopped = false, requestsDone = false;
+    const ready: Correlated<Q, A>[] = [];
+    let stopped = false;
+    let requestsDone = false;
     let responsesDone = false;
-    const complete = () => { if (!stopped && requestsDone && pending.size === 0) { stop(); output.dispose(); } };
-    const stop = () => {
-      if (stopped) return;
+    let change: PromiseWithResolvers<void> | undefined;
+    let teardown: Promise<unknown[]> | undefined;
+    let terminal: { error?: Error } | undefined;
+
+    const waitForChange = () => (change ??= Promise.withResolvers<void>()).promise;
+    const notify = () => {
+      const waiting = change;
+      change = undefined;
+      waiting?.resolve();
+    };
+
+    const stop = (reason: StreamixLifetimeOutcome): Promise<unknown[]> => {
+      if (teardown) return teardown;
       stopped = true;
-      for (const entry of pending.values()) if (entry.timer) clearTimeout(entry.timer);
+      for (const entry of pending.values()) clearTimeout(entry.timer);
       pending.clear();
       early.clear();
-      void Promise.resolve().then(() => source.return?.()).catch(() => {});
-      void Promise.resolve().then(() => responseIt.return?.()).catch(() => {});
+      teardown = Promise.allSettled([
+        Promise.resolve().then(() => source.return?.()),
+        Promise.resolve().then(() => responseIt?.return?.()),
+      ]).then(results => results.flatMap(result => result.status === 'rejected' ? [result.reason] : []));
+      notify();
+      responsesLifetime?.finish(reason);
+      return teardown;
     };
-    const fail = (error: unknown) => { if (!stopped) { stop(); output.fail(normalizeError(error)); } };
-    void (async () => {
+
+    const cleanupError = (errors: unknown[], primary?: Error): Error | undefined => {
+      if (errors.length === 0) return primary;
+      if (primary) return new AggregateError([primary, ...errors], primary.message, { cause: primary });
+      if (errors.length === 1) return normalizeError(errors[0]);
+      return new AggregateError(errors, 'correlate cleanup failed');
+    };
+
+    const flushOutput = (): void => {
+      if (ready.length > 0 && !output.hasBufferedEvents()) {
+        output.push(ready.shift()!);
+      }
+      if (ready.length === 0 && terminal) {
+        const { error } = terminal;
+        terminal = undefined;
+        if (error) output.fail(error);
+        else output.complete();
+      }
+    };
+    const finish = (primary?: Error): void => {
+      void stop(primary ? 'error' : 'complete').then(errors => {
+        terminal = { error: cleanupError(errors, primary) };
+        flushOutput();
+      });
+    };
+    const fail = (error: unknown): void => {
+      if (!stopped) finish(normalizeError(error));
+    };
+    const complete = (): void => {
+      if (!stopped && requestsDone && pending.size === 0) finish();
+    };
+    const publish = (request: Q, response: A): void => {
+      ready.push({ request, response });
+      flushOutput();
+      responsesLifetime?.output();
+      notify();
+    };
+    const retainEarly = (key: K, response: A): void => {
+      if (!early.has(key) && early.size >= earlyLimit) {
+        if (earlyOverflow === 'error') throw new RangeError('correlate early response capacity exceeded');
+        if (earlyLimit === 0) return;
+        const oldest = early.keys().next();
+        if (!oldest.done) early.delete(oldest.value);
+      }
+      early.set(key, response);
+    };
+
+    const start = () => {
+      if (started || stopped) return;
+      started = true;
       try {
-        while (!stopped) {
-          const result = await responseIt.next();
-          if (stopped || result.done) break;
-          const key = options.responseKey(result.value);
-          const match = pending.get(key);
-          if (!match) {
-            if (!early.has(key) && early.size >= earlyLimit) {
-              if (earlyOverflow === 'error') {
-                throw new RangeError('correlate early response capacity exceeded');
-              }
-              if (earlyLimit === 0) continue;
-              const oldest = early.keys().next();
-              if (!oldest.done) early.delete(oldest.value);
+        responsesLifetime = __streamixBeginLifetime(owner);
+        responsesLifetime?.start();
+        const responseSource = isPromiseLike(responses) ? Promise.resolve(responses).then(lazy) : lazy(responses);
+        responseIt = from<A>(responseSource)[Symbol.asyncIterator]();
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      const response = responseIt;
+      if (stopped) return;
+      void (async () => {
+        try {
+          while (!stopped) {
+            // A full output pauses speculation, but reading replies for
+            // pending requests still clears their timers.
+            while (!stopped && pending.size === 0 && output.hasBufferedEvents()) await waitForChange();
+            if (stopped) return;
+            const result = await response.next();
+            if (stopped) return;
+            if (result.done) break;
+            const key = options.responseKey(result.value);
+            if (stopped) return;
+            const match = pending.get(key);
+            if (!match) {
+              retainEarly(key, result.value);
+              continue;
             }
-            early.set(key, result.value);
-            continue;
+            pending.delete(key);
+            clearTimeout(match.timer);
+            publish(match.request, result.value);
+            complete();
           }
-          pending.delete(key);
-          if (match.timer) clearTimeout(match.timer);
-          output.push({ request: match.request, response: result.value });
-          responsesLifetime?.output();
+          if (stopped) return;
+          responsesDone = true;
+          if (pending.size) fail(new Error('Response source completed with outstanding requests'));
+        } catch (error) {
+          fail(error);
+        }
+      })();
+
+      void (async () => {
+        try {
+          while (!stopped) {
+            while (!stopped && (pending.size + ready.length >= maxInFlight || output.hasBufferedEvents())) await waitForChange();
+            if (stopped) return;
+            const item = await source.next();
+            if (stopped) return;
+            if (item.done) break;
+            const key = options.requestKey(item.value);
+            if (stopped) return;
+            if (pending.has(key)) throw new Error('Duplicate outstanding correlation key');
+            if (early.has(key)) {
+              const response = early.get(key) as A;
+              early.delete(key);
+              publish(item.value, response);
+              continue;
+            }
+            if (responsesDone) throw new Error('Response source completed with outstanding requests');
+            const entry: { request: Q; timer?: ReturnType<typeof setTimeout> } = { request: item.value };
+            pending.set(key, entry);
+            if (options.timeout !== undefined) entry.timer = setTimeout(() => fail(new Error('Correlation timed out')), options.timeout);
+            notify();
+          }
+          if (stopped) return;
+          requestsDone = true;
           complete();
+        } catch (error) {
+          fail(error);
         }
-        responsesDone = !stopped;
-        if (!stopped && pending.size) { responsesLifetime?.finish('error'); fail(new Error('Response source completed with outstanding requests')); }
-        else responsesLifetime?.finish(stopped ? 'cancel' : 'complete');
-      } catch (error) { responsesLifetime?.finish('error'); fail(error); }
-    })();
-    void (async () => {
-      try {
-        while (!stopped) {
-          const item = await source.next();
-          if (stopped || item.done) break;
-          const key = options.requestKey(item.value);
-          if (pending.has(key)) throw new Error('Duplicate outstanding correlation key');
-          if (early.has(key)) {
-            const response = early.get(key) as A;
-            early.delete(key);
-            output.push({ request: item.value, response });
-            responsesLifetime?.output();
-            continue;
-          }
-          if (responsesDone) throw new Error('Response source completed with outstanding requests');
-          const entry: { request: Q; timer?: ReturnType<typeof setTimeout> } = { request: item.value };
-          pending.set(key, entry);
-          if (options.timeout !== undefined) entry.timer = setTimeout(() => fail(new Error('Correlation timed out')), options.timeout);
-        }
-        requestsDone = true;
-        complete();
-      } catch (error) { fail(error); }
-    })();
+      })();
+    };
+
     return {
-      next: () => output.next(),
-      async return() { stop(); output.dispose(); return DONE; },
-      async throw(error: unknown) { fail(error); throw normalizeError(error); },
+      next() {
+        const result = output.next();
+        start();
+        flushOutput();
+        notify();
+        return result;
+      },
+      async return() {
+        const closing = stop('cancel');
+        ready.length = 0;
+        await output.return?.();
+        const failure = cleanupError(await closing);
+        if (failure) throw failure;
+        return DONE;
+      },
+      async throw(error: unknown) {
+        const primary = normalizeError(error);
+        fail(primary);
+        throw cleanupError(await stop('error'), primary);
+      },
     };
   });
+  return Object.assign(operator, { [BOUNDED_ITERATION]: true });
 }

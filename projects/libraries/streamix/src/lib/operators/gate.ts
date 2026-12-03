@@ -2,7 +2,7 @@ import { createOperator, DONE, normalizeError } from '../atoms';
 import type { PipeInput } from '../atoms/pipe';
 import { from } from '../factories';
 import { __streamixBeginLifetime } from '../runtime/introspection-hooks';
-import { createAsyncPushable } from '../utils';
+import { pushChannel } from "../primitives/push-channel";
 
 /**
  * How a gate treats source values received while it is closed.
@@ -77,7 +77,7 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
   return createOperator<T, T>('gate', function (this, source) {
     const controlLifetime = __streamixBeginLifetime(this);
     controlLifetime?.start();
-    const output = createAsyncPushable<T>();
+    const output = pushChannel<T>();
     const controlIt = from(control)[Symbol.asyncIterator]();
     let open = false, stopped = false;
     let pending: T[] = [];
@@ -181,7 +181,7 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
             sourcePull = undefined;
             pending = [];
             close();
-            output.dispose();
+            output.complete();
             break;
           }
 
@@ -217,8 +217,13 @@ export function gate<T = any>(control: PipeInput<boolean>, options: GateOptions 
     })();
     return {
       next: () => output.next(),
-      async return() { await close(); output.dispose(); return DONE; },
-      async throw(error: unknown) { fail(error); throw normalizeError(error); },
+      async return() { await close(); output.complete(); return DONE; },
+      async throw(error: unknown) {
+        const failure = normalizeError(error);
+        fail(failure);
+        await close();
+        throw failure;
+      },
     };
   });
 }

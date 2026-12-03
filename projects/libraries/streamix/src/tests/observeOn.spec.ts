@@ -5,9 +5,11 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 describe('observeOn', () => {
   let originalRequestIdleCallback: typeof requestIdleCallback;
   let mockRequestIdleCallback: jasmine.Spy;
+  let originalCancelIdleCallback: typeof cancelIdleCallback;
 
   beforeEach(() => {
     originalRequestIdleCallback = (globalThis as any).requestIdleCallback;
+    originalCancelIdleCallback = (globalThis as any).cancelIdleCallback;
     mockRequestIdleCallback = jasmine
       .createSpy('requestIdleCallback')
       .and.callFake((callback: IdleRequestCallback) => {
@@ -20,6 +22,65 @@ describe('observeOn', () => {
 
   afterEach(() => {
     (globalThis as any).requestIdleCallback = originalRequestIdleCallback;
+    (globalThis as any).cancelIdleCallback = originalCancelIdleCallback;
+  });
+
+  for (const context of ['microtask', 'macrotask', 'idle'] as const) {
+    it(`does not acquire or lose values before consumption (${context})`, async () => {
+      const acquire = jasmine.createSpy('acquire').and.callFake(() => {
+        const values = [1, 1, 2];
+        return { next: async () => values.length
+          ? { done: false as const, value: values.shift()! }
+          : { done: true as const, value: undefined } };
+      });
+      const source: AsyncIterable<number> = { [Symbol.asyncIterator]: acquire };
+      const result = pipe(source, observeOn<number>(context));
+      try {
+        await wait(0);
+        expect(acquire).not.toHaveBeenCalled();
+        const values: number[] = [];
+        for await (const value of result) values.push(value);
+        expect(values).toEqual([1, 1, 2]);
+        expect(acquire).toHaveBeenCalledTimes(1);
+      } finally {
+        await result.dispose();
+      }
+    });
+
+    it(`schedules only demanded values and serializes concurrent reads (${context})`, async () => {
+      const next = jasmine.createSpy('next').and.returnValues(
+        Promise.resolve({ done: false, value: 1 }),
+        Promise.resolve({ done: false, value: 1 }),
+        Promise.resolve({ done: false, value: 2 }),
+        Promise.resolve({ done: true, value: undefined }),
+      );
+      const iterator = observeOn<number>(context).apply({ next });
+      try {
+        await wait(0);
+        expect(next).not.toHaveBeenCalled();
+        expect(await iterator.next()).toEqual({ done: false, value: 1 });
+        await wait(0);
+        expect(next).toHaveBeenCalledTimes(1);
+        expect(await Promise.all([iterator.next(), iterator.next(), iterator.next()])).toEqual([
+          { done: false, value: 1 }, { done: false, value: 2 }, { done: true, value: undefined },
+        ]);
+        expect(next).toHaveBeenCalledTimes(4);
+      } finally {
+        await iterator.return?.();
+      }
+    });
+  }
+
+  it('closes an unapplied pull without scheduling any work', async () => {
+    const next = jasmine.createSpy('next');
+    const release = jasmine.createSpy('return').and.resolveTo({ done: true, value: undefined });
+    const iterator = observeOn<number>('idle').apply({ next, return: release });
+    await iterator.return?.();
+    await iterator.return?.();
+    expect(await iterator.next()).toEqual({ done: true, value: undefined });
+    expect(next).not.toHaveBeenCalled();
+    expect(mockRequestIdleCallback).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('should emit values using microtask scheduling', async () => {
@@ -186,11 +247,32 @@ describe('observeOn', () => {
     } as AsyncIterator<number> & { step: number };
 
     const iterator = observeOn<number>('macrotask').apply(source);
+    const pending = iterator.next();
     await Promise.resolve();
 
     expect(await iterator.return?.()).toEqual({ value: undefined, done: true });
-    expect(sourceReturn).toHaveBeenCalled();
+    expect(await pending).toEqual({ value: undefined, done: true });
+    expect(sourceReturn).toHaveBeenCalledTimes(1);
     expect(await iterator.next()).toEqual({ value: undefined, done: true });
+  });
+
+  it('does not schedule or pull again when an in-flight source read settles after return', async () => {
+    let resolveRead!: (value: IteratorResult<number>) => void;
+    const read = new Promise<IteratorResult<number>>(resolve => { resolveRead = resolve; });
+    const source = {
+      next: jasmine.createSpy('next').and.returnValues(read, Promise.resolve({ done: true })),
+      return: jasmine.createSpy('return').and.resolveTo({ done: true }),
+    };
+    const iterator = observeOn<number>('idle').apply(source);
+    const pending = iterator.next();
+
+    await iterator.return?.();
+    resolveRead({ done: false, value: 1 });
+    await pending;
+    await Promise.resolve();
+
+    expect(mockRequestIdleCallback).not.toHaveBeenCalled();
+    expect(source.next).toHaveBeenCalledTimes(1);
   });
 
   it('should cancel idle callbacks and normalize iterator.throw errors', async () => {
@@ -211,9 +293,11 @@ describe('observeOn', () => {
     });
 
     const iterator = observeOn<number>('idle').apply(stream[Symbol.asyncIterator]());
+    const pending = iterator.next();
     await wait(0);
 
     await expectAsync(iterator.throw?.('stop')).toBeRejectedWithError('stop');
+    expect(await pending).toEqual({ value: undefined, done: true });
     expect(cancelIdleCallbackSpy).toHaveBeenCalledWith(idleIds[0]);
   });
 
@@ -226,9 +310,11 @@ describe('observeOn', () => {
     });
 
     const iterator = observeOn<number>('idle').apply(stream[Symbol.asyncIterator]());
+    const pending = iterator.next();
     await Promise.resolve();
 
     expect(await iterator.return?.()).toEqual({ value: undefined, done: true });
+    expect(await pending).toEqual({ value: undefined, done: true });
     expect(await iterator.next()).toEqual({ value: undefined, done: true });
   });
 });

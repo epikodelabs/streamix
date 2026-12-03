@@ -209,7 +209,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.value) !== __sxNoInitialValue) ? (count.value * 2) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value) * 2) : undefined }}</span>');
     expect(result.setup).toContain('ctx.count.value * 2');
     expect(result.setup).not.toContain('$any');
   });
@@ -221,7 +221,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.value) !== __sxNoInitialValue) ? (count.value + 1) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value) + 1) : undefined }}</span>');
     expect(result.setup).toContain('ctx.count.value + 1');
     expect(result.setup).not.toContain('$any');
   });
@@ -233,7 +233,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ ($any(count.value) !== __sxNoInitialValue) ? (count.value) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ ($any(count.hasValue)) ? ((count.disposed ? count.safeValue : count.value)) : undefined }}</span>');
     expect(result.setup).toContain('ctx.count');
     expect(result.setup).not.toContain('$any');
   });

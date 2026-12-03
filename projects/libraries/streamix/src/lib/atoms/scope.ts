@@ -8,6 +8,7 @@ import {
     derived,
     getCurrentFormulaContext,
     NO_INITIAL_VALUE,
+    PendingAtomError,
     normalizeError,
     onAtomDirtyChange,
     onAtomEmit,
@@ -94,7 +95,9 @@ function isExprMarkerOrDynamic(value: any): value is AtomExpr | DerivedExpr | Pi
 }
 
 function unwrapDynamicValue<T>(value: T | Readable<T>): T {
-  return isAtom(value) ? value.value : value as T;
+  if (!isAtom(value)) return value as T;
+  // Raw `.value` fails fast while pending; a pending member stays pending.
+  return value.hasValue === false ? NO_INITIAL_VALUE as T : value.value;
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -184,7 +187,8 @@ function evaluateExprMarker(
   atoms?: any,
 ): Readable<any> {
   if (isAtomExpr(marker)) {
-    return atom(marker.initialValue === undefined ? NO_INITIAL_VALUE : marker.initialValue, marker.options);
+    // An explicit `undefined` initial value is a value, not absence.
+    return atom(marker.hasInitialValue ? marker.initialValue : NO_INITIAL_VALUE, marker.options);
   }
   if (isDerivedExpr(marker)) {
     return derived((derivedSelf) => marker.fn(createTrackedScope(scopeRef, derivedSelf.read.bind(derivedSelf)), atoms));
@@ -520,7 +524,10 @@ export interface Scope<T extends Record<string, any> = Record<string, any>> {
   parent: Scope | RootScope | null;
   readonly loading: boolean;
   readonly dirty: boolean;
-  snapshot(): UnwrapSnapshotValues<T>;
+  /**
+   * Current member values. Pending members are omitted, so keys may be absent.
+   */
+  snapshot(): Partial<UnwrapSnapshotValues<T>>;
   dispose(): Promise<void>;
   _pendingCount: number;
   _dirtyCount: number;
@@ -635,7 +642,17 @@ function defineScopeStateProperty(
   const descriptor: PropertyDescriptor = {
     get() {
       const item = read(key);
-      return isAtomLike(item) ? item.value : item;
+      if (!isAtomLike(item)) return item;
+      // Inside a formula a pending read interrupts evaluation (the shared
+      // getter throws UNAVAILABLE_DEPENDENCY); outside it exposes the sentinel.
+      if (getCurrentFormulaContext()) return item.value;
+      if (item.hasValue === false) {
+        // A failed member keeps delivering its error on read; only a truly
+        // pending member reports the sentinel.
+        if (item.error !== undefined) return item.value;
+        return NO_INITIAL_VALUE;
+      }
+      return item.value;
     },
     enumerable: true,
     configurable: true,
@@ -835,16 +852,25 @@ function createScopeInternal<T extends Record<string, any>>(
     }
 
     for (const key of Reflect.ownKeys(newScope._rawState)) {
-      if (isExprMarkerOrDynamic(newScope._rawState[key])) {
-        try {
-          void (newScope as any)[key];
-        } catch (error) {
-          // A member whose dependency failed records that failure on its own
-          // error channel; construction continues. Anything else (circular
-          // formulas, async callbacks) still rejects the scope() call.
-          const member = newScope._rawState[key];
-          if (!DEFERRED_MEMBER_ERRORS.has(member as object)) throw error;
+      if (!isExprMarkerOrDynamic(newScope._rawState[key])) continue;
+      try {
+        // `get` installs the evaluated atom. Reading `.value` forces lazy
+        // derived initialization; the public property getter short-circuits
+        // pending members and would hide async/circular formula errors.
+        const item = (newScope as any).get(key);
+        if (isAtomLike(item)) {
+          try {
+            void item.value;
+          } catch (error) {
+            if (!(error instanceof PendingAtomError)) throw error;
+          }
         }
+      } catch (error) {
+        // A member whose dependency failed records that failure on its own
+        // error channel; construction continues. Anything else (circular
+        // formulas, async callbacks) still rejects the scope() call.
+        const member = newScope._rawState[key];
+        if (!DEFERRED_MEMBER_ERRORS.has(member as object)) throw error;
       }
     }
 
@@ -1201,10 +1227,15 @@ function collectScopeValues(sc: Scope, result: Record<string, any>): void {
     const instance = sc._rawState[key];
     if (instance && (typeof instance === "object" || typeof instance === "function")) {
       if (instance.type === "atom") {
+        // Pending members are omitted, matching the React and Vue SSR
+        // snapshots, instead of leaking the internal sentinel.
+        if (!hasAtomEmitted(instance)) continue;
         try {
           result[key as string] = instance.value;
         } catch {
-          result[key as string] = instance.safeValue;
+          const safe = instance.safeValue;
+          if (safe === NO_INITIAL_VALUE) continue;
+          result[key as string] = safe;
         }
       } else if (instance.type === "scope") {
         result[key as string] = (instance as Scope).snapshot();

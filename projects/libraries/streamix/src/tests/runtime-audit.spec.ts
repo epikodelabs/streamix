@@ -1,5 +1,5 @@
 import {
-  atom, bufferCount, concatMap, createAsyncPushable, createOperator, DONE, exhaustMap, fork, mergeMap, NEXT,
+  atom, bufferCount, concatMap, pushChannel, createOperator, DONE, exhaustMap, fork, mergeMap, NEXT,
   pipe, select, switchMap, take, takeUntil,
 } from '@epikodelabs/streamix';
 
@@ -78,7 +78,7 @@ describe('Streamix runtime audit regressions', () => {
   });
 
   it('serves the first pending switchMap pull before settling the second on return', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const output = switchMap<number, number>(value => [value]).apply(source);
     const first = output.next();
     const second = output.next();
@@ -183,10 +183,13 @@ describe('Streamix runtime audit regressions', () => {
     let input!: AsyncIterator<number[]>;
     const capture = createOperator<number[], number[]>('capture', source => {
       input = source;
-      return { next: () => source.next() };
+      // Activate without pulling the iterator that this test drives directly.
+      return { next: () => new Promise<IteratorResult<number[]>>(() => {}) };
     });
     const tuple = pipe([a, b], capture);
+    const stop = tuple.subscribe();
     try {
+      expect(await within(input.next())).toEqual(NEXT([0, 1]));
       const first = input.next();
       const second = input.next();
       const last = input.next();
@@ -197,6 +200,7 @@ describe('Streamix runtime audit regressions', () => {
       await input.return?.();
       expect(await within(last)).toEqual(DONE);
     } finally {
+      await stop();
       await tuple.dispose();
       await a.dispose();
       await b.dispose();

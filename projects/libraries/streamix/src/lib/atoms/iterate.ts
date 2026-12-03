@@ -1,15 +1,10 @@
 import type { Readable } from "./atom";
-import { ANALOG_DELIVERY, getProducerCompletion } from "./delivery";
-import { DONE, NEXT, type MaybePromise } from "./operator";
+import { ANALOG_DELIVERY, blockOnIteratorDrain, getProducerCompletion } from "./delivery";
+import { DONE, type MaybePromise } from "./operator";
 import { REPLAY_ITERATOR } from './replay';
+import { pushChannel } from "../primitives/push-channel";
 import type { Subscription } from "./subscription";
 import { createSourceReadiness, type SourceCapabilities, type SyncPoll } from "../utils/source-protocol";
-
-interface PendingPull<T> {
-  resolve: (result: IteratorResult<T>) => void;
-  reject: (error: unknown) => void;
-  next?: PendingPull<T>;
-}
 
 export interface IterateOptions {
   /**
@@ -65,24 +60,17 @@ export function iterate<T>(
   let stopCompletion: (() => void) | undefined;
   let stopDisposal: (() => void) | undefined;
   const sourceEnded = () => done || finished || atom.disposed || completion?.completed === true;
-  const buffer: IteratorYieldResult<T>[] = [];
-  let pendingHead: PendingPull<T> | undefined;
-  let pendingTail: PendingPull<T> | undefined;
-  let terminalError: Error | undefined;
+  const channel = pushChannel<T>({ conflate, rejectPendingOnFailure: true });
+  let releaseBackpressure: (() => void) | undefined;
+  const releaseBuffer = () => {
+    releaseBackpressure?.();
+    releaseBackpressure = undefined;
+  };
   let done = false;
   const readiness = createSourceReadiness();
   let finish: (() => MaybePromise<void>) | undefined;
   let teardown: MaybePromise<void>;
   let errorUnsubscribe: Subscription | undefined;
-
-  const settlePending = (settle: (pull: PendingPull<T>) => void) => {
-    let pull = pendingHead;
-    pendingHead = pendingTail = undefined;
-    while (pull) {
-      settle(pull);
-      pull = pull.next;
-    }
-  };
 
   const notifyPush = () => {
     if (!initializing) readiness.notify();
@@ -93,16 +81,8 @@ export function iterate<T>(
     const unsubscribe = atom.subscribe((value) => {
       if (done || finished) return;
       if (options?.replayCurrent === false && subscribing) return;
-      if (pendingHead) {
-        const pull = pendingHead;
-        pendingHead = pull.next;
-        if (!pendingHead) pendingTail = undefined;
-        pull.resolve(NEXT(value));
-      } else if (conflate && buffer.length > 0) {
-        buffer[0] = NEXT(value);
-      } else {
-        buffer.push(NEXT(value));
-      }
+      channel.push(value);
+      if (channel.length > 0) releaseBackpressure ??= blockOnIteratorDrain(atom);
       // Initial replay happens inside subscribe(), before error and disposal
       // handlers are installed. Let the initiating read receive that replay;
       // reentering pollSync here would observe a partially initialized iterator.
@@ -113,15 +93,11 @@ export function iterate<T>(
     finish = () => {
       if (finished) return teardown;
       finished = true;
+      releaseBuffer();
       if (!done) {
         const error = atom.error;
-        if (pendingHead) {
-          done = true;
-          settlePending(error ? pull => pull.reject(error) : pull => pull.resolve(DONE));
-        } else {
-          terminalError = error;
-          done = buffer.length === 0 && !error;
-        }
+        if (error) channel.fail(error);
+        else channel.complete();
       }
       // Remove ourselves from the atom's dispose handlers: iteration can end
       // (return()/error) long before the atom is disposed, and every finished
@@ -163,8 +139,8 @@ export function iterate<T>(
       subscribeToSource();
     } catch (error) {
       done = true;
-      buffer.length = 0;
-      settlePending(pull => pull.reject(error));
+      releaseBuffer();
+      void channel.throw(error).catch(() => {});
       finish?.();
       throw error;
     } finally {
@@ -178,49 +154,35 @@ export function iterate<T>(
     if (done) return { status: "available", result: DONE };
     if (initializing) return { status: "unavailable" };
 
-    // Values already accepted from the source precede a terminal error.
-    if (buffer.length > 0) {
-      return { status: "available", result: buffer.shift()! };
-    }
-    if (terminalError) {
-      const error = terminalError;
-      terminalError = undefined;
-      done = true;
-      throw error;
-    }
-    if (sourceEnded()) {
-      done = true;
-      return { status: "available", result: DONE };
-    }
-    return { status: "unavailable" };
+    const result = channel.pollSync();
+    if (channel.length === 0) releaseBuffer();
+    if (result.status === 'available' && result.result.done) done = true;
+    return result;
   };
 
   const iterator: AsyncIterableIterator<T> & SourceCapabilities<T> = {
     [Symbol.asyncIterator]() {
       return this;
     },
-    async next() {
-      if (initialized || done) {
-        const polled = poll();
-        if (polled.status === "available") return polled.result;
-      }
+    next() {
+      try {
+        if (initialized || done) {
+          const polled = poll();
+          if (polled.status === "available") return Promise.resolve(polled.result);
+        }
+      } catch (error) { return Promise.reject(error); }
 
-      return new Promise<IteratorResult<T>>((resolve, reject) => {
-        // Reserve the first pull before subscribing, since producer startup
-        // can reenter next() before the subscription returns.
-        const pull: PendingPull<T> = { resolve, reject };
-        if (pendingTail) pendingTail.next = pull;
-        else pendingHead = pull;
-        pendingTail = pull;
-        ensureInit();
-      });
+      // Reserve demand before subscribing, because startup may reenter next().
+      const pending = channel.next();
+      try { ensureInit(); }
+      catch (error) { void pending.catch(() => {}); return Promise.reject(error); }
+      return pending;
     },
     async return() {
       const wasDone = done;
       done = true;
-      buffer.length = 0;
-      terminalError = undefined;
-      settlePending(pull => pull.resolve(DONE));
+      void channel.return();
+      releaseBuffer();
       if (finish) await finish();
       else if (!wasDone) notifyPush();
       return DONE;
@@ -229,10 +191,10 @@ export function iterate<T>(
 
     // Held values only — terminal completion is reported by `isTerminal`.
     hasBufferedEvents(): boolean {
-      return !done && (buffer.length > 0 || terminalError !== undefined || (!initialized && atom.error !== undefined));
+      return !done && (channel.hasBufferedEvents() || (!initialized && atom.error !== undefined));
     },
 
-    snapshotBufferedValues: () => new WeakSet(buffer),
+    snapshotBufferedValues: channel.snapshotBufferedValues,
 
     isTerminal(): boolean {
       return sourceEnded();

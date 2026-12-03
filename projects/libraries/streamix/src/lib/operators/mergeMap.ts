@@ -2,7 +2,8 @@ import { __streamixBeginLifetime, type StreamixLifetimeSpan } from '../runtime/i
 import { createOperator, type MaybePromise, normalizeError } from "../atoms";
 import type { PipeInput } from "../atoms/pipe";
 import { from } from '../factories';
-import { createAsyncCoordinator, createAsyncPushable, type RunnerEvent } from '../utils';
+import {createAsyncCoordinator, type RunnerEvent} from '../utils';
+import { pushChannel } from "../primitives/push-channel";
 import { ConcurrentInnerExecution } from '../runtime/concurrent-inner-execution';
 import { prepareProjection, projectedIterator } from '../runtime/projected-inner';
 import { ɵDisposalQueue } from '../utils/disposal';
@@ -52,7 +53,7 @@ export function mergeMap<T = any, R = any>(
   }
   return createOperator<T, R>('mergeMap', function (source) {
     let stopped = false;
-    const output = createAsyncPushable<R>();
+    const output = pushChannel<R>();
     const projections = new ɵDisposalQueue();
     const operator = this;
     const lifetimes = new Map<number, StreamixLifetimeSpan>();
@@ -129,7 +130,7 @@ export function mergeMap<T = any, R = any>(
           }
         }
 
-        if (!output.disposed) output.dispose();
+        if (!output.disposed) output.complete();
       } catch (err) {
         if (!output.disposed) output.fail(normalizeError(err));
       } finally {
