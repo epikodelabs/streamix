@@ -36,6 +36,52 @@ describe('iterate', () => {
     await iterator.return?.();
   });
 
+  it('reports a replayable current value as buffered before the iterator connects', async () => {
+    const source = atom(5);
+    const iterator = asStreamixSource(iterate(source));
+
+    // Nothing is subscribed yet, but the subscription replay is already
+    // synchronously deliverable, so the probe must not report an empty source.
+    expect(iterator.hasBufferedEvents!()).toBeTrue();
+    expect(iterator.isTerminal!()).toBeFalse();
+    expect(iterator.pollSync!()).toEqual({ status: 'available', result: NEXT(5) });
+    expect(iterator.hasBufferedEvents!()).toBeFalse();
+    await iterator.return?.();
+  });
+
+  it('does not report the current value as buffered when replay is disabled', async () => {
+    const source = atom(5);
+    const iterator = asStreamixSource(iterate(source, { replayCurrent: false }));
+
+    expect(iterator.hasBufferedEvents!()).toBeFalse();
+    expect(iterator.pollSync!()).toEqual({ status: 'unavailable' });
+    await iterator.return?.();
+  });
+
+  it('reports a seeded flow initial value as buffered', async () => {
+    // Flow seeds its state from an emitted atom and treats that value as an
+    // emission; subscription replay delivers it like any other current value.
+    const source = flow(atom(5));
+    const iterator = asStreamixSource(iterate(source));
+
+    expect(source.hasValue).toBeTrue();
+    expect(iterator.hasBufferedEvents!()).toBeTrue();
+    expect(iterator.pollSync!()).toEqual({ status: 'available', result: NEXT(5) });
+    await iterator.return?.();
+    await source.dispose();
+  });
+
+  it('does not report a disposed atom retained value as buffered', async () => {
+    const source = atom(5);
+    await source.dispose();
+    const iterator = asStreamixSource(iterate(source));
+
+    expect(source.hasValue).toBeTrue();
+    expect(iterator.hasBufferedEvents!()).toBeFalse();
+    expect(iterator.isTerminal!()).toBeTrue();
+    expect(iterator.pollSync!()).toEqual({ status: 'available', result: DONE });
+  });
+
   it('assigns replay and discrete emissions to overlapping pulls in call order', async () => {
     const source = atom(0);
     const iterator = iterate(source);
@@ -139,7 +185,10 @@ describe('iterate', () => {
     source.fail(error);
     source.next(3);
 
+    // Terminal and buffered are independent probes: the source stopped
+    // producing, but accepted values still drain before the queued error.
     expect(iterator.isTerminal!()).toBeTrue();
+    expect(iterator.hasBufferedEvents!()).toBeTrue();
     expect(iterator.pollSync!()).toEqual({ status: 'available', result: NEXT(1) });
     expect(await iterator.next()).toEqual(NEXT(2));
     expect(iterator.hasBufferedEvents!()).toBeTrue();
