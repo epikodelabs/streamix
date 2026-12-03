@@ -1,3 +1,4 @@
+import { ɵdestroySxResources } from './block-construction';
 import type {
   SxBlockInstance,
 } from './structural-block';
@@ -46,7 +47,9 @@ export function ɵcreateSxCompiledBlock<C extends object>(
     // The update body runs last in the generated factory sequence: its
     // failure would otherwise orphan the instance whose destroy callback
     // owns the body's binding table and nested blocks.
-    instance.destroy();
+    void ɵdestroySxResources(instance.destroy).catch(reason => {
+      console.error('[streamix] A block construction resource failed to destroy.', reason);
+    });
     throw error;
   }
 

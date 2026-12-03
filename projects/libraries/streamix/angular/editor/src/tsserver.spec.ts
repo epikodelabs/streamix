@@ -178,11 +178,11 @@ describe("Streamix Angular tsserver plugin", () => {
       '@Component({ template: `@for (count of items; track count; let index = $index) {',
       '  <p>{{ count + index }}</p> } <p>{{ count }}</p><p>{{ total.value }}</p>` })',
       'class Test { count = atom(1); index = atom(0);',
-      '  total = derived(() => { const count = 5; return count * this.count; });',
+      '  total = derived(() => { const count = 5; return count * this.count + this.count.subscriberCount; });',
       '  other = derived((count) => count * 2); }',
     ].join('\n');
     const result = plugin.__streamixVirtualize('fixture.ts', source).code;
-    expect(result).toContain('const count = 5; return count * this.count.value;');
+    expect(result).toContain('const count = 5; return count * this.count.value + this.count.subscriberCount;');
     expect(result).toContain('derived((count) => count * 2)');
     expect(result).toContain('{{ count + index }}');
     expect(result).toContain('{{ count.value }}');

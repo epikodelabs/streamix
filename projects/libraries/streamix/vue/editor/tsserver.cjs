@@ -7,6 +7,12 @@
 module.exports = function streamixVueLanguagePlugin(ctx) {
   const ts = ctx.modules.typescript;
 
+  const sourceMembers = new Set([
+    "value", "safeValue", "previous", "disposed", "dirty", "error",
+    "subscriberCount", "subscribe", "onError", "dispose",
+    "next", "set", "fail", "recover", "clearError",
+  ]);
+
   function unwrapExpression(expression) {
     while (expression && (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) ||
         ts.isTypeAssertionExpression(expression) || ts.isNonNullExpression(expression) ||
@@ -49,7 +55,9 @@ module.exports = function streamixVueLanguagePlugin(ctx) {
     const isValueRead = node => {
       const parent = node.parent;
       if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
-      if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === "value") return false;
+      if (ts.isPropertyAccessExpression(parent) && parent.expression === node && sourceMembers.has(parent.name.text)) return false;
+      if (ts.isElementAccessExpression(parent) && parent.expression === node &&
+          ts.isStringLiteralLike(parent.argumentExpression) && sourceMembers.has(parent.argumentExpression.text)) return false;
       if (ts.isPropertyAssignment(parent) && parent.name === node) return false;
       if (ts.isVariableDeclaration(parent) && parent.name === node) return false;
       if (ts.isParameter(parent) && parent.name === node) return false;

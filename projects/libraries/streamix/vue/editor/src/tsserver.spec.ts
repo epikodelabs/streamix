@@ -106,6 +106,21 @@ describe('Vue editor production compatibility', () => {
     expect(transformed).toContain('reader.read(count) + count.value');
   });
 
+  it('keeps source methods and shadowed reads inside derived callbacks', () => {
+    const plugin = createPlugin({ modules: { typescript: ts } });
+    const source = [
+      'import { atom, derived } from "@epikodelabs/streamix";',
+      'const count = atom(2);',
+      'const total = derived(() => {',
+      '  { const count = 5; count.toFixed(); }',
+      '  return count + count.subscriberCount + +count["disposed"];',
+      '});',
+    ].join('\n');
+    const code = plugin.compileSFCScript('ts', source)?.text;
+    expect(code).toContain('{ const count = 5; count.toFixed(); }');
+    expect(code).toContain('return count.value + count.subscriberCount + +count["disposed"];');
+  });
+
   it('rewrites standalone and nested derived callbacks once', () => {
     const plugin = createPlugin({ modules: { typescript: ts } });
     const source = `
