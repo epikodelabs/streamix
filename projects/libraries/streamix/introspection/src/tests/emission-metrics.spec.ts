@@ -1,8 +1,8 @@
 import { trackOperatorExecution } from '@epikodelabs/streamix/introspection';
-import { pipe } from '../lib/atoms/pipe';
-import { concatMap } from '../lib/operators/concatMap';
-import { atom } from '../lib/atoms/atom';
-import { internalRuntime } from '../lib/runtime/runtime';
+import { pipe } from '../../../src/lib/atoms/pipe';
+import { concatMap } from '../../../src/lib/operators/concatMap';
+import { atom } from '../../../src/lib/atoms/atom';
+import { internalRuntime } from '../../../src/lib/runtime/runtime';
 import { __streamixDebug, __streamixDebugDispose, enableStreamixIntrospection, streamixInspector } from '@epikodelabs/streamix/introspection';
 
 describe('inspector emission metrics', () => {
