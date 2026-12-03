@@ -299,7 +299,7 @@ module.exports = function init(modules) {
    * Assignment lowering mirrors the compiler's Streamix writer semantics.
    */
   function rewriteExpression(expression, atoms, returnEdits = false) {
-    const prefix = 'const __sxExpression = (';
+    const prefix = 'const __streamixExpression = (';
     const suffix = ');';
     const file = ts.createSourceFile('sx-template-expression.ts', prefix + expression + suffix,
       ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);

@@ -113,7 +113,7 @@ describe('Streamix Vue Vite plugin', () => {
     const enabledSfc = transform.call(context(), sfc, '/workspace/src/Counter.vue') as {
       code: string; map: ConstructorParameters<typeof SourceMap>[0];
     };
-    expect(enabledSfc.code).toContain('__sxDebug(atom(0)');
+    expect(enabledSfc.code).toContain('__streamixDebug(atom(0)');
     expect(enabledSfc.code).toContain("useWritable(count, 'count')");
     expect(enabledSfc.map.sourcesContent).toEqual([sfc]);
     const beforeCount = enabledSfc.code.slice(0, enabledSfc.code.indexOf('const count') + 'const '.length).split('\n');
@@ -121,12 +121,12 @@ describe('Streamix Vue Vite plugin', () => {
     expect(location).toEqual(jasmine.objectContaining({ originalLine: 0, originalColumn: sfc.indexOf('count =') }));
     const enabledEntry = transform.call(context(), entry, '/workspace/src/main.ts') as typeof enabledSfc;
     expect(enabledEntry.code).toContain("import '@epikodelabs/streamix/introspection/activate';");
-    expect(enabledEntry.code).toContain('__sxMount();');
+    expect(enabledEntry.code).toContain('__streamixMount();');
     expect(enabledEntry.map.sourcesContent).toEqual([entry]);
 
     const off = transformOf(sxVue());
     const offSfc = off.call(context(), sfc, '/workspace/src/Counter.vue') as typeof enabledSfc;
-    expect(offSfc.code).not.toContain('__sxDebug');
+    expect(offSfc.code).not.toContain('__streamixDebug');
     for (const { code, map } of [enabledSfc, offSfc]) {
       const beforeTag = code.slice(0, code.indexOf('<button') + 1).split('\n');
       const tagLocation = new SourceMap(map).findEntry(beforeTag.length - 1, beforeTag.at(-1)!.length);
@@ -144,7 +144,7 @@ describe('Streamix Vue Vite plugin', () => {
     const transformed = transformOf(sxVue({ introspection: true })).call(context(), source, fileName) as {
       code: string; map: { sourcesContent: string[] };
     };
-    expect(transformed.code).toContain('__sxDebug(atom(0)');
+    expect(transformed.code).toContain('__streamixDebug(atom(0)');
     expect(transformed.map.sourcesContent).toEqual([source]);
     expect(transformOf(sxVue()).call(context(), source, fileName)).toBeNull();
   });
@@ -191,7 +191,7 @@ describe('Streamix Vue Vite plugin', () => {
       const cachedReads = readFileSpy.calls.count();
       readFileSpy.and.callThrough();
 
-      expect(rebuilt.code).toContain('__sxDebug(atom(1)');
+      expect(rebuilt.code).toContain('__streamixDebug(atom(1)');
       expect(rebuildReads).toBeGreaterThan(1);
       expect(cachedReads).toBe(1);
     } finally {
@@ -220,7 +220,7 @@ describe('Streamix Vue Vite plugin', () => {
       const watchChange = watchChangeOf(plugin);
 
       const instrumented = transform(sfcSource, `${sfcPath}?direct`) as { code: string };
-      expect(instrumented.code).toContain('__sxDebug(atom(0)');
+      expect(instrumented.code).toContain('__streamixDebug(atom(0)');
 
       const readFileSpy = spyOn(ts.sys, 'readFile').and.callThrough();
       const marker = join(app, 'marker.ts').replace(/\\/g, '/');

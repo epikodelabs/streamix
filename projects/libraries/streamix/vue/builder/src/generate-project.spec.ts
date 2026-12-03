@@ -237,7 +237,7 @@ describe('Vue builder introspection injection', () => {
       const virtualRoot = await generateVueProject(workspace, sourceRoot, true);
       const generated = await readFile(generatedPath, 'utf8');
       expect(generated).toContain('introspection/activate');
-      expect(generated).toContain('__sxMount();');
+      expect(generated).toContain('__streamixMount();');
       expect(generated.indexOf('introspection/activate')).toBeLessThan(generated.indexOf('createApp'));
       // Authored source stays clean: injection lives only in the generated tree.
       expect(await readFile(join(source, 'main.ts'), 'utf8')).toBe(authored);
@@ -278,7 +278,7 @@ describe('Vue builder introspection injection', () => {
       `);
       const output = await generateVueProject(workspace, sourceRoot, true);
       expect(await readFile(join(output, 'main.ts'), 'utf8')).toContain('introspection/activate');
-      expect(await readFile(join(output, 'Plain.vue'), 'utf8')).not.toContain('__sxDebug');
+      expect(await readFile(join(output, 'Plain.vue'), 'utf8')).not.toContain('__streamixDebug');
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }
@@ -321,14 +321,14 @@ describe('Vue builder introspection injection', () => {
 
       const output = await generateVueProject(workspace, sourceRoot, true);
       const store = await readFile(join(output, 'store.ts'), 'utf8');
-      expect(store).toContain('__sxDebug(atom(0)');
-      expect(store).toContain('__sxDebug(derived(');
+      expect(store).toContain('__streamixDebug(atom(0)');
+      expect(store).toContain('__streamixDebug(derived(');
       const counter = await readFile(join(output, 'Counter.vue'), 'utf8');
-      expect(counter).toContain('__sxDebug(atom(0)');
+      expect(counter).toContain('__streamixDebug(atom(0)');
       // The scope bridge lands inside the registration wrapper: the compiler
-      // sees through __sxDebug, bridges the inner factory call, and the
+      // sees through __streamixDebug, bridges the inner factory call, and the
       // wrapper ends up outermost with its scope members attached.
-      expect(counter).toContain('__sxDebug(useScope(() => scope(');
+      expect(counter).toContain('__streamixDebug(useScope(() => scope(');
       expect(counter).toContain('"kind":"scope"');
       expect(counter).toContain("useWritable(clicks, 'clicks')");
       const mapPath = join(output, 'Counter.vue.map');
@@ -340,8 +340,8 @@ describe('Vue builder introspection injection', () => {
 
       // Without the flag: no registration wrappers anywhere.
       const plain = await generateVueProject(workspace, sourceRoot, false);
-      expect(await readFile(join(plain, 'store.ts'), 'utf8')).not.toContain('__sxDebug');
-      expect(await readFile(join(plain, 'Counter.vue'), 'utf8')).not.toContain('__sxDebug');
+      expect(await readFile(join(plain, 'store.ts'), 'utf8')).not.toContain('__streamixDebug');
+      expect(await readFile(join(plain, 'Counter.vue'), 'utf8')).not.toContain('__streamixDebug');
     } finally {
       await rm(workspace, { recursive: true, force: true });
     }

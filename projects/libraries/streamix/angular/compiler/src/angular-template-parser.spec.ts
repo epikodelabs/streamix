@@ -67,7 +67,7 @@ describe('parseSxTemplate static topology', () => {
         componentSelectors: ['app-card', 'div[appCard]'],
       });
       expect(result.structuralBlockCount).toBe(0);
-      expect(result.template).toContain("@if (this.__sxRead(0, this.model.get('ready')))");
+      expect(result.template).toContain("@if (this.__streamixRead(0, this.model.get('ready')))");
     });
   }
 

@@ -45,7 +45,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
         this.current = value;
       }
 
-      readonly __sxRefs = ɵinstallSxSourceReferences(this, ['source']);
+      readonly __streamixRefs = ɵinstallSxSourceReferences(this, ['source']);
 
       constructor() {
         ɵinstallSxCompiledView(
@@ -65,7 +65,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
             return table;
           },
           {
-            sourceReferences: this.__sxRefs,
+            sourceReferences: this.__streamixRefs,
           },
         );
       }
@@ -110,7 +110,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
         this.stored = value;
       }
 
-      readonly __sxRefs = ɵinstallSxSourceReferences(this, ['source']);
+      readonly __streamixRefs = ɵinstallSxSourceReferences(this, ['source']);
     }
 
     const fixture = TestBed.createComponent(HostComponent);
@@ -119,7 +119,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
 
     const component = fixture.componentInstance;
     const emitted: unknown[] = [];
-    const subscription = component.__sxRefs['source'].subscribe(
+    const subscription = component.__streamixRefs['source'].subscribe(
       source => emitted.push(source),
     );
 
@@ -248,7 +248,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
         this.stored = value;
       }
 
-      readonly __sxRefs = ɵinstallSxSourceReferences(this, ['source']);
+      readonly __streamixRefs = ɵinstallSxSourceReferences(this, ['source']);
     }
 
     const fixture = TestBed.createComponent(HostComponent);
@@ -261,7 +261,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
     ).toBeTrue();
 
     const emitted: unknown[] = [];
-    const subscription = component.__sxRefs['source'].subscribe(
+    const subscription = component.__streamixRefs['source'].subscribe(
       source => emitted.push(source),
     );
 
@@ -294,7 +294,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
     })
     class HostComponent {
       private stored: unknown = atom('first');
-      __sxRefs!: SxSourceReferenceMap;
+      __streamixRefs!: SxSourceReferenceMap;
 
       constructor() {
         Object.defineProperty(this, 'source', {
@@ -309,7 +309,7 @@ idescribe('ɵinstallSxSourceReferences', () => {
         authoredGet = Object.getOwnPropertyDescriptor(this, 'source')!.get!;
         authoredSet = Object.getOwnPropertyDescriptor(this, 'source')!.set!;
 
-        this.__sxRefs = ɵinstallSxSourceReferences(this, ['source']);
+        this.__streamixRefs = ɵinstallSxSourceReferences(this, ['source']);
       }
     }
 

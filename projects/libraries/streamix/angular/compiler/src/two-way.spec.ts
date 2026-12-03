@@ -33,7 +33,7 @@ describe('two-way bindings', () => {
     );
 
     // Angular renders the server/hydration value; the compiled pair owns the DOM.
-    expect(result.template).toContain('[value]="__sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined"');
+    expect(result.template).toContain('[value]="__streamixViewSource.ready([count]) ? (__streamixViewSource.read(count)) : undefined"');
     expect(result.template).not.toContain('valueChange');
     expect(result.setup).toContain(
       'ɵsxProperty(table, 0, node0, "value", ctx.count);',
@@ -50,7 +50,7 @@ describe('two-way bindings', () => {
       options,
     );
 
-    expect(result.template).toContain("[checked]=\"__sxViewSource.ready([model.get('done')]) ? (__sxViewSource.read(model.get('done'))) : undefined\"");
+    expect(result.template).toContain("[checked]=\"__streamixViewSource.ready([model.get('done')]) ? (__streamixViewSource.read(model.get('done'))) : undefined\"");
     expect(result.setup).toContain(
       "ɵsxListener(table, 1, node0, \"change\", (event) => { ctx.model.set('done', event.target.checked); }, undefined, server);",
     );
@@ -67,7 +67,7 @@ describe('two-way bindings', () => {
     );
 
     expect(result.template).toContain(
-      "[value]=\"__sxViewSource.ready([model.get('user').get('name')]) ? (__sxViewSource.read(model.get('user').get('name'))) : undefined\"",
+      "[value]=\"__streamixViewSource.ready([model.get('user').get('name')]) ? (__streamixViewSource.read(model.get('user').get('name'))) : undefined\"",
     );
     expect(result.setup).toContain(
       "ɵsxListener(table, 1, node0, \"input\", (event) => { ctx.model.get('user').set('name', event.target.value); }, undefined, server);",
@@ -97,7 +97,7 @@ describe('two-way bindings', () => {
       options,
     );
     expect(result.bindingCount).toBe(0);
-    expect(result.template).toBe('<app-field [value]="this.__sxRead(0, this.count)" (valueChange)="this.count.set($event)"></app-field>');
+    expect(result.template).toBe('<app-field [value]="this.__streamixRead(0, this.count)" (valueChange)="this.count.set($event)"></app-field>');
   });
 
   it('leaves a two-way binding over plain state to Angular', () => {

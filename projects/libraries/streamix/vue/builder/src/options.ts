@@ -23,7 +23,7 @@ export interface StreamixPluginSanitizeResult {
  *
  * The hosted builder has already transformed the virtual SFC tree, so running
  * `sxVue()` again would re-transform generated bridges and collide on
- * `__sx_*` declarations. Nested plugin arrays and falsy entries are handled
+ * `__streamix_*` declarations. Nested plugin arrays and falsy entries are handled
  * like Vite handles them.
  */
 export function stripStreamixVuePlugins(

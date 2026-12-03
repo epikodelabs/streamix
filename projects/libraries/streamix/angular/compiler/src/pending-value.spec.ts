@@ -9,7 +9,7 @@ describe('Angular pending SSR fallbacks', () => {
   it('guards interpolation expressions before evaluating pending dependencies', () => {
     const result = transformAngularComponentTemplate('<output>{{ count + total }}</output>', 'pending.html', options);
     const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
-    const evaluate = new Function('count', 'total', '__sxViewSource', `return ${expression};`);
+    const evaluate = new Function('count', 'total', '__streamixViewSource', `return ${expression};`);
     const count = atom<number>();
     const total = atom(2);
     expect(evaluate(count, total, ɵsxViewSource)).toBeUndefined();
@@ -22,7 +22,7 @@ describe('Angular pending SSR fallbacks', () => {
   it('reads a disposed source through safeValue in the generated guard', async () => {
     const result = transformAngularComponentTemplate('<output>{{ count }}</output>', 'pending.html', options);
     const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
-    const evaluate = new Function('count', '__sxViewSource', `return ${expression};`);
+    const evaluate = new Function('count', '__streamixViewSource', `return ${expression};`);
     const completed = atom(7);
     await completed.dispose();
     expect(completed.disposed).toBeTrue();
@@ -35,7 +35,7 @@ describe('Angular pending SSR fallbacks', () => {
   it('surfaces the original failure from a terminated source even with a pending sibling', () => {
     const result = transformAngularComponentTemplate('<output>{{ count + total }}</output>', 'pending.html', options);
     const expression = /{{ ([\s\S]*?) }}/.exec(result.template)![1];
-    const evaluate = new Function('count', 'total', '__sxViewSource', `return ${expression};`);
+    const evaluate = new Function('count', 'total', '__streamixViewSource', `return ${expression};`);
     const count = atom<number>();
     const total = atom(2, { terminateOnError: true });
     const failure = new Error('failed source');
@@ -55,13 +55,13 @@ describe('Angular pending SSR fallbacks', () => {
       inlineSetup: result.setup,
       sourceReferenceFields: result.sourceReferenceFields,
     });
-    expect(installed.source).toContain('public readonly __sxViewSource = ɵsxViewSource');
+    expect(installed.source).toContain('public readonly __streamixViewSource = ɵsxViewSource');
     expect(installed.source).toMatch(/import \{[^}]*ɵsxViewSource[^}]*\} from "@epikodelabs\/streamix\/angular"/);
-    expect(installed.source).not.toContain('__sxNoInitialValue');
+    expect(installed.source).not.toContain('__streamixNoInitialValue');
   });
 
   it('rejects an authored member that would replace the view reader', () => {
-    expect(() => installSxLifecycleIntoComponentSource('export class View { __sxViewSource = null; }', {
+    expect(() => installSxLifecycleIntoComponentSource('export class View { __streamixViewSource = null; }', {
       sourceReferenceFields: ['count'],
     })).toThrowError(/reserved for generated Streamix template reads/);
   });

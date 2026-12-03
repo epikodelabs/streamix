@@ -25,9 +25,9 @@ export class CounterComponent {
     expect(result.source).toContain('function setupBindings()');
     expect(result.source).not.toContain('.sx.ts');
     expect(result.source).toContain('protected readonly');
-    expect(result.source).toContain('sourceReferences: this.__sxRefs');
+    expect(result.source).toContain('sourceReferences: this.__streamixRefs');
     expect(result.source.indexOf('readonly count = count;')).toBeLessThan(
-      result.source.indexOf('public readonly __sxRefs'),
+      result.source.indexOf('public readonly __streamixRefs'),
     );
   });
 
@@ -53,7 +53,7 @@ export class CounterComponent {
     );
 
     expect(result.changed).toBeTrue();
-    expect(result.source).toContain('public readonly __sxRefs');
+    expect(result.source).toContain('public readonly __streamixRefs');
     expect(result.source).not.toContain('createBindingTable');
   });
 
@@ -62,11 +62,11 @@ export class CounterComponent {
       installSxLifecycleIntoComponentSource(
         `export class HostComponent {
   source = first;
-  __sxRefs = 'authored';
+  __streamixRefs = 'authored';
 }`,
         { sourceReferenceFields: ['source'] },
       ),
-    ).toThrowError(/__sxRefs.*reserved/i);
+    ).toThrowError(/__streamixRefs.*reserved/i);
   });
 
   it('fails loudly for unsupported source shapes', () => {
