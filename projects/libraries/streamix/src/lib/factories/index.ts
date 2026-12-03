@@ -8,7 +8,6 @@ export * from './firstValueFrom';
 export * from './forkJoin';
 export * from './from';
 export { fromPush, type FromPushOptions, type PushOverflow, type PushSink } from './fromPush';
-export * from './using';
 export * from './iif';
 export * from './interval';
 export * from './lastValueFrom';
@@ -20,5 +19,6 @@ export * from './range';
 export * from './retry';
 export * from './timer';
 export * from './unfold';
+export * from './using';
 export * from './zip';
 

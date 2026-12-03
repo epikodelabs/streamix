@@ -1,6 +1,6 @@
 import { normalizeError } from '../atoms';
 import { flow, type Readable } from '../atoms/atom';
-import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { openIterators, type PipeInput } from '../atoms/pipe';
 import { createAsyncCoordinator, raceNext } from '../utils';
 
 /**
@@ -18,9 +18,7 @@ export function zip<T extends readonly unknown[] = any[]>(
   return flow<T>(async function* (signal): AsyncGenerator<T, void, unknown> {
     if (sources.length === 0) return;
 
-    const iterators = sources.map((source) =>
-      toAsyncIterable(source)[Symbol.asyncIterator]()
-    );
+    const iterators = openIterators<T[number]>(sources);
     const runner = createAsyncCoordinator<T[number]>(iterators);
 
     // Per-source FIFO buffers: a source may emit several values while its

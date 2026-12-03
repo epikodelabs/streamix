@@ -1,4 +1,4 @@
-import { atom, derived, flow, NO_INITIAL_VALUE } from '@epikodelabs/streamix';
+import { atom, derived, flow } from '@epikodelabs/streamix';
 import { createSSRApp, h, nextTick } from 'vue';
 import { useIterable } from '../lib/useIterable';
 import { read } from '../lib/atoms';
@@ -92,7 +92,8 @@ idescribe('Vue error delivery', () => {
     hydrateAtomPayload({ good: clientGood, pending: clientPending }, payload);
     expect(clientGood.value).toBe('kept');
     // The omitted target simply stays uninitialized; it is not partially hydrated.
-    expect((clientPending as { value: unknown }).value).toBe(NO_INITIAL_VALUE);
+    expect(clientPending.hasValue).toBeFalse();
+    expect(clientPending.safeValue).toBeUndefined();
     good.dispose();
     pending.dispose();
     failed.dispose();

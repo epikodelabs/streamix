@@ -8,7 +8,7 @@ import {
   pushError,
   pushValue,
   syncPull
-} from "./helpers";
+} from "./legacy-iterator";
 import { normalizeError } from "../atoms/atom";
 import { createSourceReadiness, type SourceCapabilities, type SyncPoll } from "./source-protocol";
 

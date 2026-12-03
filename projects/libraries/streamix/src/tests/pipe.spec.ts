@@ -1,4 +1,4 @@
-import { atom, createOperator, DONE, filter, from, iterate, map, pipe, type AtomValue } from '@epikodelabs/streamix';
+import { atom, createOperator, derived, DONE, filter, flow, from, iterate, map, pipe, type AtomValue } from '@epikodelabs/streamix';
 
 function assertType<_T extends true>(): void {}
 
@@ -12,6 +12,90 @@ async function collect<T>(source: AsyncIterable<T>, count: number): Promise<T[]>
 }
 
 describe('pipe', () => {
+    it('defers source acquisition and operator application until the first consumer', async () => {
+        const next = jasmine.createSpy('next').and.returnValues(
+            Promise.resolve({ done: false, value: 1 }), Promise.resolve(DONE),
+        );
+        const release = jasmine.createSpy('return').and.resolveTo(DONE);
+        const acquire = jasmine.createSpy('acquire').and.returnValue({ next, return: release });
+        const install = jasmine.createSpy('apply').and.callFake((source: AsyncIterator<number>) => ({
+            next: () => source.next(),
+        }));
+        const source: AsyncIterable<number> = { [Symbol.asyncIterator]: acquire };
+        const op = createOperator<number, number>('probe', install);
+        const unused = pipe(source, op);
+        const unopened = unused[Symbol.asyncIterator]();
+        await Promise.resolve();
+        expect(acquire).not.toHaveBeenCalled();
+        expect(install).not.toHaveBeenCalled();
+        await unopened.return?.();
+        await unused.dispose();
+        expect(acquire).not.toHaveBeenCalled();
+        expect(next).not.toHaveBeenCalled();
+        expect(release).not.toHaveBeenCalled();
+
+        const active = pipe(source, op);
+        const a = active[Symbol.asyncIterator]();
+        const b = active[Symbol.asyncIterator]();
+        try {
+            const first = a.next();
+            const second = b.next();
+            expect(await first).toEqual({ done: false, value: 1 });
+            expect(await second).toEqual({ done: false, value: 1 });
+            expect(await a.next()).toEqual(DONE);
+            expect(await b.next()).toEqual(DONE);
+            expect(acquire).toHaveBeenCalledTimes(1);
+            expect(install).toHaveBeenCalledTimes(1);
+            expect(release).toHaveBeenCalledTimes(1);
+        } finally {
+            await a.return?.();
+            await b.return?.();
+            await active.dispose();
+        }
+    });
+
+    it('surfaces a source acquisition error only when consumed', async () => {
+        const failure = new Error('acquisition failed');
+        const acquire = jasmine.createSpy('acquire').and.throwError(failure);
+        const result = pipe({ [Symbol.asyncIterator]: acquire } as AsyncIterable<number>);
+        const iterator = result[Symbol.asyncIterator]();
+        try {
+            expect(acquire).not.toHaveBeenCalled();
+            await expectAsync(iterator.next()).toBeRejectedWith(failure);
+            expect(acquire).toHaveBeenCalledTimes(1);
+        } finally {
+            await iterator.return?.();
+            await result.dispose();
+        }
+    });
+
+    it('closes both the rejected operator iterator and its input on activation', async () => {
+        const dependency = atom(1);
+        const close = jasmine.createSpy('close').and.resolveTo(DONE);
+        const source = {
+            [Symbol.asyncIterator]: () => ({ next: async () => DONE, return: close }),
+        };
+        const release = jasmine.createSpy('release').and.resolveTo(DONE);
+        const stateful = createOperator<number, number>('stateful', () => {
+            void dependency.value;
+            return { next: async () => DONE, return: release };
+        });
+        try {
+            const result = pipe(source, stateful);
+            const iterator = result[Symbol.asyncIterator]();
+            try {
+                await expectAsync(iterator.next()).toBeRejectedWithError(/stateful/i);
+            } finally {
+                await iterator.return?.();
+                await result.dispose();
+            }
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(close).toHaveBeenCalledTimes(1);
+        } finally {
+            dependency.dispose();
+        }
+    });
+
     it('can pass the result of one pipe as the input of another', async () => {
         const source = from([1, 2, 3, 4, 5]);
         const doubled = pipe(source, map((value) => value * 2));
@@ -42,18 +126,168 @@ describe('pipe', () => {
         type _Inferred = AssertEqual<CombinedValue, [string, number, boolean]>;
         assertType<_Inferred>();
 
-        const pending = collect(combined, 3);
+        const received: CombinedValue[] = [];
+        const initial = Promise.withResolvers<void>();
+        const stop = combined.subscribe(value => {
+            received.push(value);
+            initial.resolve();
+        });
+        try {
+            await initial.promise;
+            expect(received).toEqual([['Alice', 30, true]]);
+            const pending = collect(combined, 4);
+            name.next('Bob');
+            age.next(31);
+            active.next(false);
+            expect(await pending).toEqual([
+                ['Alice', 30, true],
+                ['Bob', 30, true],
+                ['Bob', 31, true],
+                ['Bob', 31, false],
+            ]);
+        } finally {
+            await stop();
+            await combined.dispose();
+        }
+    });
 
-        name.next('Bob');
-        age.next(31);
-        active.next(false);
+    it('keeps an explicitly undefined final emission from a completed source', async () => {
+        const completed = atom<number | undefined>(undefined);
+        await completed.dispose();
+        const other = atom(2);
+        const tuple = pipe([completed, other]);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            expect(await iterator.next()).toEqual({ value: [undefined, 2], done: false });
+            other.next(3);
+            expect(await iterator.next()).toEqual({ value: [undefined, 3], done: false });
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+            await other.dispose();
+        }
+    });
 
-        const results = await pending;
-        expect(results).toEqual([
-            ['Bob', 30, true],
-            ['Bob', 31, true],
-            ['Bob', 31, false],
-        ]);
+    it('does not subscribe to tuple inputs before consumption', async () => {
+        const a = atom(1);
+        const b = atom(2);
+        const tuple = pipe([a, b]);
+        expect(a.subscriberCount).toBe(0);
+        expect(b.subscriberCount).toBe(0);
+        a.next(3);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            expect(await iterator.next()).toEqual({ value: [3, 2], done: false });
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+        }
+        expect(a.subscriberCount).toBe(0);
+        expect(b.subscriberCount).toBe(0);
+    });
+
+    it('does not retain subscriptions when disposed before consumption', async () => {
+        const a = atom(1);
+        const b = atom(2);
+        const tuple = pipe([a, b]);
+        await tuple.dispose();
+        expect(a.subscriberCount).toBe(0);
+        expect(b.subscriberCount).toBe(0);
+        await a.dispose();
+        await b.dispose();
+    });
+
+    it('rolls back tuple subscriptions when a later input throws during setup', async () => {
+        const a = atom(1);
+        const bad = {
+            type: 'atom',
+            value: 2,
+            hasValue: true,
+            disposed: false,
+            dirty: false,
+            previous: undefined,
+            subscriberCount: 0,
+            error: undefined,
+            subscribe() { throw new Error('setup-boom'); },
+            onError() { return () => {}; },
+        };
+        const tuple = pipe([a, bad] as any);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            await expectAsync(iterator.next()).toBeRejectedWithError('setup-boom');
+            expect(a.subscriberCount).toBe(0);
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+            await a.dispose();
+        }
+    });
+
+    it('treats an explicitly undefined input as initialized', async () => {
+        const a = atom<number | undefined>(undefined);
+        const b = atom(3);
+        const tuple = pipe([a, b]);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            expect(await iterator.next()).toEqual({ value: [undefined, 3], done: false });
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+            await a.dispose();
+            await b.dispose();
+        }
+    });
+
+    it('emits the retained tuple and completes when all sources have completed', async () => {
+        const a = atom(1);
+        const b = flow([2]);
+        expect(await collect(b, 2)).toEqual([2]);
+        await a.dispose();
+        expect(await collect(pipe([a, b]), 2)).toEqual([[1, 2]]);
+    });
+
+    it('completes an empty tuple immediately', async () => {
+        expect(await pipe([])[Symbol.asyncIterator]().next()).toEqual(DONE);
+    });
+
+    it('completes tuples when a source is already disposed without emitting', async () => {
+        const completed = atom<number>();
+        await completed.dispose();
+        const other = atom(2);
+        const tuple = pipe([completed, other]);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            expect(await iterator.next()).toEqual(DONE);
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+            await other.dispose();
+        }
+    });
+
+    it('does not emit the sentinel when a tuple source reverts to pending', async () => {
+        const gate = atom(false);
+        const pendingSource = atom<number>();
+        const conditional = derived(() => gate.value ? pendingSource.value : 10);
+        const other = atom(1);
+        const tuple = pipe([conditional, other]);
+        const iterator = tuple[Symbol.asyncIterator]();
+        try {
+            expect(await iterator.next()).toEqual({ value: [10, 1], done: false });
+            gate.next(true);
+            const pull = iterator.next();
+            other.next(2);
+            await Promise.resolve();
+            pendingSource.next(5);
+            expect(await pull).toEqual({ value: [5, 2], done: false });
+        } finally {
+            await iterator.return?.();
+            await tuple.dispose();
+            conditional.dispose();
+            gate.dispose();
+            pendingSource.dispose();
+            other.dispose();
+        }
     });
 
     it('rejects pending tuple pulls when a source fails', async () => {
@@ -62,9 +296,12 @@ describe('pipe', () => {
         let input!: AsyncIterator<number[]>;
         const capture = createOperator<number[], number[]>('capture', source => {
             input = source;
-            return { next: () => source.next() };
+            // Activate the pipeline without consuming the captured iterator.
+            // The test drives that iterator directly.
+            return { next: () => new Promise<IteratorResult<number[]>>(() => {}) };
         });
         const tuple = pipe([a, b], capture);
+        const stop = tuple.subscribe();
         try {
             const pull = input.next();
             a.fail(new Error('fail-a'));
@@ -72,6 +309,7 @@ describe('pipe', () => {
             await expectAsync(input.next()).toBeRejectedWithError('fail-a');
         } finally {
             await input.return?.();
+            await stop();
             await tuple.dispose();
             await a.dispose();
             await b.dispose();
@@ -84,15 +322,19 @@ describe('pipe', () => {
         let input!: AsyncIterator<number[]>;
         const capture = createOperator<number[], number[]>('capture', source => {
             input = source;
-            return { next: () => source.next() };
+            // Activate the pipeline without consuming the captured iterator.
+            // The test drives that iterator directly.
+            return { next: () => new Promise<IteratorResult<number[]>>(() => {}) };
         });
         const tuple = pipe([a, b], capture);
+        const stop = tuple.subscribe();
         try {
             const pull = input.next();
             await a.dispose();
             expect(await pull).toEqual(DONE);
         } finally {
             await input.return?.();
+            await stop();
             await tuple.dispose();
             await b.dispose();
         }
@@ -115,7 +357,14 @@ describe('pipe', () => {
             return upstream;
         });
         try {
-            expect(() => pipe(source, stateful)).toThrowError(/stateful/i);
+            const result = pipe(source, stateful);
+            const iterator = result[Symbol.asyncIterator]();
+            try {
+                await expectAsync(iterator.next()).toBeRejectedWithError(/stateful/i);
+            } finally {
+                await iterator.return?.();
+                await result.dispose();
+            }
             expect(returned).toBeTrue();
         } finally {
             dependency.dispose();

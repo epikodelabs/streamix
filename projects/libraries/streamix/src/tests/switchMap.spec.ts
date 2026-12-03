@@ -1,10 +1,23 @@
 import { collect } from './helpers/operator';
-import { atom, DONE, flow, from, iterate, NEXT, pipe, switchMap } from '@epikodelabs/streamix';
+import { atom, DONE, flow, from, iterate, NEXT, pipe, pushChannel, switchMap } from '@epikodelabs/streamix';
 import type { StreamixSource, SyncPoll } from '../lib/utils/source-protocol';
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe('switchMap', () => {
+  it('serves overlapping output reads in order and settles outstanding reads on return', async () => {
+    const source = pushChannel<number>();
+    const iterator = switchMap<number, number>(value => [value, value * 10]).apply(source);
+    const first = iterator.next();
+    const second = iterator.next();
+    const pending = iterator.next();
+
+    source.push(2);
+    expect(await Promise.all([first, second])).toEqual([NEXT(2), NEXT(20)]);
+    await iterator.return?.();
+    expect(await pending).toEqual(DONE);
+  });
+
   it('switchMap waits for an in-flight promise projection before completing', async () => {
     const values = await collect<unknown>(iterate(pipe(
       from([1]),

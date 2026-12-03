@@ -1,4 +1,4 @@
-import { catchError, createAsyncPushable, from, iterate, map, pipe } from '@epikodelabs/streamix';
+import { catchError, pushChannel, from, iterate, map, pipe } from '@epikodelabs/streamix';
 
 describe('catchError', () => {
   let handlerMock: jasmine.Spy;
@@ -8,7 +8,7 @@ describe('catchError', () => {
   });
 
   it('should handle errors from a stream and not propagate them', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const error = new Error("Unhandled exception.");
 
     const atom = pipe(
@@ -25,7 +25,7 @@ describe('catchError', () => {
     })();
 
     source.push(1);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(handlerMock).toHaveBeenCalled();
@@ -33,7 +33,7 @@ describe('catchError', () => {
   });
 
   it('recovers with a fallback stream after the first error', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       map(value => {
@@ -53,11 +53,11 @@ describe('catchError', () => {
     await finished;
 
     expect(results).toEqual([1, 10, 20]);
-    source.dispose();
+    source.complete();
   });
 
   it('propagates errors from the fallback stream', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       map(() => { throw new Error('source failed'); }),
@@ -70,7 +70,7 @@ describe('catchError', () => {
 
     source.push(1);
     await expectAsync(finished).toBeRejectedWithError('fallback failed');
-    source.dispose();
+    source.complete();
   });
 
   it('closes the fallback iterator when the consumer returns', async () => {
@@ -81,7 +81,7 @@ describe('catchError', () => {
         return: fallbackReturn,
       }),
     };
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       map(() => { throw new Error('boom'); }),
@@ -93,17 +93,17 @@ describe('catchError', () => {
     expect(await iterator.next()).toEqual({ done: false, value: 10 });
     await iterator.return?.();
     expect(fallbackReturn).toHaveBeenCalled();
-    source.dispose();
+    source.complete();
   });
 
   it('should propagate errors if catchError is not present', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const error = new Error("Unhandled exception.");
 
     const atom = pipe(source, map(() => { throw error; }));
 
     source.push(1);
-    source.dispose();
+    source.complete();
 
     let caught: Error | undefined;
     try {
@@ -122,7 +122,7 @@ describe('catchError', () => {
 
   it('should complete after catching the first error', async () => {
     const error = new Error('Unhandled exception.');
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
 
     const atom = pipe(
       source,
@@ -153,7 +153,7 @@ describe('catchError', () => {
 
   it('should not trigger exception when catchError handles source error', async () => {
     const error = new Error('Source error.');
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
 
     const atom = pipe(source, catchError(handlerMock));
 
@@ -175,7 +175,7 @@ describe('catchError', () => {
 
   it('should not call subscriber error callback when catchError handles source error', async () => {
     const error = new Error('Source error.');
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
 
     const atom = pipe(source, catchError(handlerMock));
 

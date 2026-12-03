@@ -1,8 +1,8 @@
-import { createAsyncPushable, iterate, pipe, toArray } from '@epikodelabs/streamix';
+import { pushChannel, iterate, pipe, toArray } from '@epikodelabs/streamix';
 
 describe('toArray', () => {
   it('should collect all values and emit them as an array when the stream completes', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(source, toArray());
 
     const results: number[][] = [];
@@ -15,14 +15,14 @@ describe('toArray', () => {
     source.push(1);
     source.push(2);
     source.push(3);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([[1, 2, 3]]);
   });
 
   it('should emit an empty array when the stream completes without emitting any values', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(source, toArray());
 
     const results: number[][] = [];
@@ -32,14 +32,14 @@ describe('toArray', () => {
       }
     })();
 
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([[]]);
   });
 
   it('should propagate errors from the source stream', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(source, toArray());
     const expectedError = new Error('Test Error');
 
@@ -61,7 +61,7 @@ describe('toArray', () => {
   });
 
   it('should handle the stream completing after emitting values', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(source, toArray());
 
     const results: number[][] = [];
@@ -74,14 +74,14 @@ describe('toArray', () => {
     source.push(10);
     source.push(20);
     source.push(30);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([[10, 20, 30]]);
   });
 
   it('should handle an edge case where only one value is emitted', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(source, toArray());
 
     const results: number[][] = [];
@@ -92,7 +92,7 @@ describe('toArray', () => {
     })();
 
     source.push(42);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([[42]]);

@@ -27,7 +27,7 @@ export function debounce<T = any>(duration: number) {
       latestResult = undefined;
       timeoutId = undefined;
 
-      if (completed) output.dispose();
+      if (completed) output.complete();
     };
 
     void (async () => {
@@ -36,6 +36,7 @@ export function debounce<T = any>(duration: number) {
 
         while (true) {
           const result = await source.next();
+          if (aborted) break;
 
           if (result.done) {
             completed = true;
@@ -51,14 +52,15 @@ export function debounce<T = any>(duration: number) {
           }
         }
       } catch (err) {
-        output.fail(normalizeError(err));
+        latestResult = undefined;
+        if (!aborted) output.fail(normalizeError(err));
       } finally {
         completed = true;
         if (timeoutId) { clearTimeout(timeoutId); timeoutId = undefined; }
         // Cancellation is not completion: never emit a stale pending value
         // into a stream the consumer already abandoned.
         if (!aborted && latestResult) flush();
-        if (!output.disposed) output.dispose();
+        if (!aborted && !output.disposed) output.complete();
       }
     })();
 

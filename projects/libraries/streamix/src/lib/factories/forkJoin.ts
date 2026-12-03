@@ -1,5 +1,5 @@
 import { flow, type Readable } from "../atoms/atom";
-import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { openIterators, type PipeInput } from '../atoms/pipe';
 import { createAsyncCoordinator, raceNext } from "../utils";
 import { normalizeError } from "../atoms";
 
@@ -55,9 +55,7 @@ export function forkJoin<R extends readonly unknown[] = any[]>(
 
     const results = new Array(normalizedSources.length);
     const hasValue = new Array(normalizedSources.length).fill(false);
-    const iterators = normalizedSources.map((source: any) =>
-      toAsyncIterable(source as PipeInput<R[number]>)[Symbol.asyncIterator]() as AsyncIterator<R[number]>
-    );
+    const iterators = openIterators<R[number]>(normalizedSources);
 
     const coordinator = createAsyncCoordinator<R[number]>(iterators);
     let completedCount = 0;

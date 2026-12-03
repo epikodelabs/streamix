@@ -1,8 +1,9 @@
+import { pushChannel } from "../primitives/push-channel";
 import { __streamixPipeline } from '../runtime/introspection-hooks';
 import { isAsyncIterable, isAtomLike, isIterable } from "../utils/helpers";
-import { flow, NO_INITIAL_VALUE, normalizeError, trackDependencies, type Readable } from "./atom";
-import { getProducerCompletion } from "./delivery";
-import { isPromiseLike, type MaybePromise, type Operator } from "./operator";
+import { flow, NO_INITIAL_VALUE, trackDependencies, type Readable } from "./atom";
+import { BOUNDED_ITERATION, enableBoundedIteration, getProducerCompletion } from "./delivery";
+import { DONE, isPromiseLike, type MaybePromise, type Operator } from "./operator";
 import { getCurrentScope, setCurrentScope } from "./scope";
 import { COMPLETED_REPLAY, REPLAY_ITERATOR } from './replay';
 
@@ -63,138 +64,160 @@ export function toAsyncIterable<T>(source: PipeInput<T>): AsyncIterable<T> {
   })();
 }
 
-function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncIterable<T> {
+/**
+ * Opens one iterator per source, rolling back partial setup.
+ *
+ * A source that throws while its iterator is being created must not strand the
+ * iterators opened before it: downstream factories would otherwise leak
+ * subscriptions and resource-opening sources. Teardown is initiated
+ * synchronously and its failures ignored so the original startup error is the
+ * one the consumer observes.
+ */
+export function openIterators<T>(sources: readonly PipeInput<T>[]): AsyncIterator<T>[] {
+  const iterators: AsyncIterator<T>[] = [];
+  try {
+    for (const source of sources) {
+      iterators.push(toAsyncIterable(source)[Symbol.asyncIterator]() as AsyncIterator<T>);
+    }
+    return iterators;
+  } catch (error) {
+    for (const iterator of iterators) {
+      try { void Promise.resolve(iterator.return?.()).catch(() => {}); }
+      catch { /* Preserve the startup error. */ }
+    }
+    throw error;
+  }
+}
+
+function combineAtoms<T extends unknown[]>(sources: Readable<unknown>[]): AsyncIterable<T> {
   return {
     [Symbol.asyncIterator]() {
-      const values: any[] = new Array(sources.length);
+      const values: unknown[] = new Array(sources.length);
       const initialized: boolean[] = new Array(sources.length).fill(false);
-      const queue: T[] = [];
-      const pulls: Array<{
-        resolve(value: IteratorResult<T>): void;
-        reject(error: unknown): void;
-      }> = [];
+      const terminated: boolean[] = new Array(sources.length).fill(false);
+      const channel = pushChannel<T>({ replayFailure: true });
       let pending = sources.length;
-      let done = false;
-      let failure: Error | undefined;
+      let remaining = sources.length;
+      let started = false;
+      let subscribing = true;
+      let done = sources.length === 0;
       const teardowns: Array<() => void> = [];
 
+      const unsubscribe = (teardown: () => void) => {
+        try { teardown(); } catch { /* Teardown failure cannot reopen the iterator. */ }
+      };
       const release = () => {
-        for (const teardown of teardowns.splice(0)) {
-          try { teardown(); } catch { /* Teardown failure cannot reopen the iterator. */ }
-        }
+        for (const teardown of teardowns.splice(0)) unsubscribe(teardown);
+      };
+      const addTeardown = (teardown: (() => void) | undefined) => {
+        if (!teardown) return;
+        if (done) unsubscribe(teardown);
+        else teardowns.push(teardown);
       };
       const fail = (error: unknown) => {
         if (done) return;
-        failure = normalizeError(error);
         done = true;
-        queue.length = 0;
-        for (const pull of pulls.splice(0)) pull.reject(failure);
+        channel.fail(error);
         release();
       };
       const finish = () => {
         if (done) return;
         done = true;
-        queue.length = 0;
-        for (const pull of pulls.splice(0)) pull.resolve({ value: undefined, done: true });
+        channel.complete();
         release();
       };
-      const failIfErrored = (source: Readable<any>): boolean => {
-        const error = (source as { error?: unknown }).error;
+      const failIfErrored = (source: Readable<unknown>): boolean => {
+        const error = source.error;
         if (error === undefined) return false;
         fail(error);
         return true;
       };
       // A source that terminates without ever producing a value makes a full
       // tuple impossible; complete instead of leaving pending pulls hanging.
-      const watchTermination = (source: Readable<any>, index: number) => {
+      const watchTermination = (source: Readable<unknown>, index: number) => {
         const completion = getProducerCompletion(source);
-        const terminated = () => {
-          if (!initialized[index]) finish();
+        const terminate = () => {
+          if (done || terminated[index] || failIfErrored(source)) return;
+          terminated[index] = true;
+          remaining--;
+          if (!initialized[index] || (!subscribing && remaining === 0)) finish();
         };
-        if (((source as { disposed?: unknown }).disposed === true)) {
-          terminated();
+        if (source.disposed) {
+          terminate();
           return;
         }
-        teardowns.push(completion?.onComplete(terminated) ?? (() => {}));
-        teardowns.push(completion?.onDispose?.(terminated) ?? (() => {}));
+        addTeardown(completion?.onComplete(terminate));
+        if (!done && !terminated[index]) addTeardown(completion?.onDispose?.(terminate));
       };
 
-      for (let index = 0; index < sources.length && !done; index += 1) {
-        const source = sources[index];
-        if (failIfErrored(source)) break;
-        if ((source as { disposed?: unknown }).disposed === true) {
-          const retained = (source as { safeValue?: unknown }).safeValue;
-          if (retained !== undefined && retained !== NO_INITIAL_VALUE) {
-            values[index] = retained;
-            initialized[index] = true;
-            pending--;
-          }
-          watchTermination(source, index);
-          continue;
-        }
-        try {
-          const current = source.value;
-          if (current !== NO_INITIAL_VALUE) {
-            values[index] = current;
-            initialized[index] = true;
-            pending--;
-          }
-        } catch (error) {
-          fail(error);
-          break;
-        }
-        watchTermination(source, index);
-      }
+      const emitTuple = () => {
+        channel.push(values.slice() as T);
+      };
 
-      if (!done) {
+      const updateValue = (index: number, value: unknown) => {
+        if (value === NO_INITIAL_VALUE) {
+          if (initialized[index]) {
+            initialized[index] = false;
+            pending++;
+            values[index] = undefined;
+          }
+          return;
+        }
+        if (!initialized[index]) {
+          initialized[index] = true;
+          pending--;
+        }
+        values[index] = value;
+      };
+
+      const start = () => {
+        started = true;
         for (let index = 0; index < sources.length && !done; index += 1) {
           const source = sources[index];
-          // `values` already snapshots every source synchronously. Readable
-          // subscriptions replay that same current value, so suppress only the
-          // synchronous subscription replay here and keep future emissions.
-          let subscribing = true;
-          const subscription = source.subscribe((value) => {
-            if (done) return;
-            if (!initialized[index] && value !== NO_INITIAL_VALUE) {
-              initialized[index] = true;
-              pending--;
+          if (failIfErrored(source)) break;
+          if (source.disposed) {
+            // A retained undefined is a valid final emission.
+            if (source.hasValue) updateValue(index, source.safeValue);
+          } else {
+            try {
+              // Reading computes a lazy derived and tracks its initial readiness.
+              updateValue(index, source.value);
+            } catch (error) {
+              if (source.error !== undefined || source.hasValue !== false) throw error;
             }
-            values[index] = value;
-            if (subscribing || pending > 0) return;
-
-            const emitted = values.slice() as T;
-            const pull = pulls.shift();
-            if (pull) {
-              pull.resolve({ value: emitted, done: false });
-            } else {
-              queue.push(emitted);
-            }
-          });
-          subscribing = false;
-          teardowns.push(subscription);
-          const onError = (source as { onError?: unknown }).onError;
-          if (typeof onError === "function") {
-            const errorSubscription = (onError as (handler: (error: unknown) => void) => () => void)
-              .call(source, error => fail(error));
-            teardowns.push(errorSubscription);
           }
+          watchTermination(source, index);
         }
-      }
+
+        for (let index = 0; index < sources.length && !done; index += 1) {
+          if (terminated[index]) continue;
+          const source = sources[index];
+          addTeardown(source.subscribe(value => {
+            if (done) return;
+            updateValue(index, value);
+            if (!subscribing && pending === 0) emitTuple();
+          }));
+          if (!done) addTeardown(source.onError?.(fail));
+        }
+        // Replay callbacks populate the same snapshot, so emit only once after setup.
+        subscribing = false;
+        if (!done && pending === 0) emitTuple();
+        if (remaining === 0) finish();
+      };
 
       return {
         async next() {
-          if (failure) throw failure;
-          if (done) return { value: undefined, done: true } as IteratorResult<T>;
-          if (queue.length > 0) {
-            return { value: queue.shift()!, done: false };
+          if (!started && !done) {
+            try { start(); } catch (error) { fail(error); }
           }
-          return new Promise<IteratorResult<T>>((resolve, reject) => {
-            pulls.push({ resolve, reject });
-          });
+          const polled = channel.pollSync();
+          if (polled.status === "available") return polled.result;
+          if (done) return DONE;
+          return channel.next();
         },
         return() {
           finish();
-          return Promise.resolve({ value: undefined, done: true } as IteratorResult<T>);
+          return channel.return();
         },
       };
     },
@@ -205,7 +228,9 @@ function combineAtoms<T extends unknown[]>(sources: Readable<any>[]): AsyncItera
  * Builds an atom pipeline from a supported source.
  *
  * Applies a chain of operators to a single {@link PipeInput} and lands the
- * result back into an atom.
+ * result back into an atom. Source acquisition and operator application occur
+ * only when the result activates. The resulting Flow shares one producer
+ * across its consumers.
  *
  * ```ts
  * const evens = pipe(
@@ -250,43 +275,51 @@ export function pipe(
   source: PipeInput<any>,
   ...ops: Operator[]
 ): Readable<any> {
-  let iterable: AsyncIterable<any>;
-  const previousScope = getCurrentScope();
+  const creationScope = getCurrentScope();
 
-  try {
-    if (Array.isArray(source) && source.every(isAtomLike)) {
-      iterable = combineAtoms(source as Readable<any>[]);
-    } else {
-      iterable = toAsyncIterable(source as PipeInput<any>);
-    }
-
-    let iterator: AsyncIterator<any> = iterable[Symbol.asyncIterator]();
-
+  // Install only when the Flow activates, not when its definition is created.
+  const build = (open: () => AsyncIterator<any>, operators: readonly Operator[]): AsyncIterator<any> => {
+    const activationScope = getCurrentScope();
+    setCurrentScope(creationScope);
+    let iterator: AsyncIterator<any> | undefined;
+    const closeRejected = (target: AsyncIterator<any>): void => {
+      try { void Promise.resolve(target.return?.()).catch(() => {}); }
+      catch { /* Preserve the startup error. */ }
+    };
     try {
-      for (const op of ops) {
-        let newIterator: AsyncIterator<any>;
-        const { dependencies } = trackDependencies(() => {
-          newIterator = op.apply(iterator);
-        });
+      iterator = open();
+      for (const op of operators) {
+        const upstream: AsyncIterator<any> = iterator;
+        const { result: installed, dependencies } = trackDependencies(() => op.apply(upstream));
         if (dependencies.size > 0) {
+          if (installed !== upstream) closeRejected(installed);
           throw new Error("Operators cannot be stateful and depend on other atoms.");
         }
-        iterator = newIterator!;
+        iterator = installed;
       }
+      return iterator;
     } catch (error) {
-      // A rejected operator must not strand an already-opened upstream
-      // iterator or the resources its constructor acquired.
-      void Promise.resolve(iterator.return?.()).catch(() => {});
+      if (iterator) closeRejected(iterator);
       throw error;
+    } finally {
+      setCurrentScope(activationScope);
     }
+  };
 
+  try {
     const resultIterable: AsyncIterable<any> = {
       [Symbol.asyncIterator]() {
-        return iterator;
+        return build(() => {
+          const iterable = Array.isArray(source) && source.every(isAtomLike)
+            ? combineAtoms(source as Readable<any>[])
+            : toAsyncIterable(source as PipeInput<any>);
+          return iterable[Symbol.asyncIterator]();
+        }, ops);
       },
     };
 
     const result = flow(resultIterable);
+    if (ops.some(op => BOUNDED_ITERATION in op)) enableBoundedIteration(result);
     // The landing atom is terminal after completion. Ask the replay operator
     // for a fresh cache reader instead of iterating the completed atom, which
     // now keeps its last value instead of disposing.
@@ -294,10 +327,10 @@ export function pipe(
     if (replayIndex >= 0) {
       Object.defineProperty(result, REPLAY_ITERATOR, {
         value: () => {
-          if (!result.disposed && getProducerCompletion(result)?.completed !== true) return undefined;
+          if (getProducerCompletion(result)?.completed !== true) return undefined;
           let replay = (ops[replayIndex] as any)[COMPLETED_REPLAY]() as AsyncIterator<any> | undefined;
           if (!replay) return undefined;
-          for (const op of ops.slice(replayIndex + 1)) replay = op.apply(replay);
+          replay = build(() => replay!, ops.slice(replayIndex + 1));
           return Object.assign(replay, { [Symbol.asyncIterator]() { return this; } });
         },
       });
@@ -305,6 +338,6 @@ export function pipe(
     __streamixPipeline(result, [source, ...ops]);
     return result;
   } finally {
-    setCurrentScope(previousScope);
+    setCurrentScope(creationScope);
   }
 }

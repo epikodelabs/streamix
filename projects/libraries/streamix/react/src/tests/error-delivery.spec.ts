@@ -1,6 +1,6 @@
 import { act, createElement, Component, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { atom, createSubscription, derived, flow, NO_INITIAL_VALUE, type Writable } from '@epikodelabs/streamix';
+import { atom, createSubscription, derived, flow, type Writable } from '@epikodelabs/streamix';
 import { hydrateAtomPayload, parseAtomSnapshot, read, serializeAtomSnapshot, useStreamixSource, useWritable } from '../lib/runtime';
 import { idescribe } from './env.spec';
 
@@ -129,6 +129,48 @@ idescribe('React error delivery', () => {
     source.dispose();
   });
 
+  it('renders pending when a derived reverts to an unavailable branch', async () => {
+    const gate = atom(false);
+    const pendingSource = atom<number>();
+    const conditional = derived(() => gate.value ? pendingSource.value : 7);
+    function View() {
+      const value = useStreamixSource(conditional);
+      return createElement('output', { id: 'view' }, value ?? 'pending');
+    }
+    try {
+      render(createElement(Boundary, null, createElement(View)));
+      expect(host.querySelector('#view')?.textContent).toBe('7');
+
+      await act(async () => { gate.next(true); });
+      expect(host.querySelector('#view')?.textContent).toBe('pending');
+
+      await act(async () => { pendingSource.next(5); });
+      expect(host.querySelector('#view')?.textContent).toBe('5');
+    } finally {
+      teardown();
+      conditional.dispose();
+      gate.dispose();
+      pendingSource.dispose();
+    }
+  });
+
+  it('exposes the final emission when the hook mounts after source disposal', async () => {
+    const source = atom('final');
+    await source.dispose();
+    expect(source.disposed).toBeTrue();
+    try {
+      function View() {
+        const value = useStreamixSource(source);
+        return createElement('output', { id: 'view' }, value ?? 'empty');
+      }
+      render(createElement(Boundary, null, createElement(View)));
+      expect(host.querySelector('#view')?.textContent).toBe('final');
+      expect(caught).toEqual([]);
+    } finally {
+      teardown();
+    }
+  });
+
   it('throws failed reads from read() while pending reads stay undefined', () => {
     const pending = atom<string>();
     expect(read(pending)).toBeUndefined();
@@ -213,7 +255,8 @@ idescribe('React error delivery', () => {
     hydrateAtomPayload({ good: clientGood, pending: clientPending }, payload);
     expect(clientGood.value).toBe('kept');
     // The omitted target simply stays uninitialized; it is not partially hydrated.
-    expect((clientPending as { value: unknown }).value).toBe(NO_INITIAL_VALUE);
+    expect(clientPending.hasValue).toBeFalse();
+    expect(clientPending.safeValue).toBeUndefined();
     good.dispose();
     pending.dispose();
     failed.dispose();

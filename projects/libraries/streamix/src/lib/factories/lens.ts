@@ -1,6 +1,6 @@
 import {
   derived,
-  NO_INITIAL_VALUE,
+  PendingAtomError,
   type Readable,
   type SyncOnly,
   type Writable
@@ -123,9 +123,14 @@ export function lens<T extends object, const P extends LensPath>(
   if (typeof (source as Partial<Writable<T>>).set === 'function') {
     const set = (value: V): void => {
       if (focused.disposed) throw new Error('lens: lens has been disposed');
-      const current = source.value;
-      if ((current as unknown) === NO_INITIAL_VALUE) {
-        throw new Error('lens: cannot write before the source has a value');
+      let current: T;
+      try {
+        current = source.value;
+      } catch (error) {
+        if (error instanceof PendingAtomError) {
+          throw new Error('lens: cannot write before the source has a value');
+        }
+        throw error;
       }
       const updated = writePath(current, keys, value) as T;
       if (updated !== current) (source as Writable<T>).set(updated);

@@ -1,8 +1,43 @@
-import { DONE, fromPush, type PushSink } from '@epikodelabs/streamix';
+import { DONE } from '@epikodelabs/streamix';
+import { __streamixConnectChannel, type PushSink } from '../lib/primitives/push-channel-source';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
-describe('fromPush()', () => {
+describe('__streamixConnectChannel()', () => {
+  it('does not replay a cached value after explicit disposal', async () => {
+    const delivered = Promise.withResolvers<void>();
+    const source = __streamixConnectChannel<number>(sink => { void sink.push(1); });
+    source.subscribe(() => { delivered.resolve(); });
+    await delivered.promise;
+    await source.dispose();
+    const callback = jasmine.createSpy('callback');
+    source.subscribe(callback);
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a cleanup rejection on natural completion when requested', async () => {
+    const failure = new Error('cleanup failed');
+    const source = __streamixConnectChannel<number>(sink => {
+      sink.complete();
+      return async () => { throw failure; };
+    }, { reportCleanupErrors: true });
+    const iterator = source[Symbol.asyncIterator]();
+    await expectAsync(iterator.next()).toBeRejectedWith(failure);
+    await expectAsync(Promise.resolve(source.dispose())).toBeRejectedWith(failure);
+  });
+
+  it('reports the stored failure once to an iterator opened after failure', async () => {
+    const failure = new Error('producer failed');
+    const source = __streamixConnectChannel<number>(sink => { sink.fail(failure); });
+    source.subscribe();
+    try {
+      const iterator = source[Symbol.asyncIterator]();
+      await expectAsync(iterator.next()).toBeRejectedWith(failure);
+      expect(await iterator.next()).toEqual(DONE);
+    } finally {
+      await source.dispose();
+    }
+  });
   it('awaits cleanup returned after synchronous producer completion', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -10,7 +45,7 @@ describe('fromPush()', () => {
       started.resolve();
       await release.promise;
     });
-    const source = fromPush<number>(sink => {
+    const source = __streamixConnectChannel<number>(sink => {
       sink.complete();
       return cleanup;
     });
@@ -28,17 +63,92 @@ describe('fromPush()', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
+  it('replays the in-flight value once to a subscriber added during delivery', async () => {
+    let sink!: PushSink<number>;
+    const source = __streamixConnectChannel<number>(next => { sink = next; });
+    const calls: string[] = [];
+    const delivered = Promise.withResolvers<void>();
+    source.subscribe(value => {
+      calls.push('A' + value);
+      if (value === 1) source.subscribe(current => { calls.push('C' + current); });
+    });
+    source.subscribe(value => { calls.push('B' + value); delivered.resolve(); });
+
+    try {
+      await sink.push(1);
+      await delivered.promise;
+      expect(calls).toEqual(['A1', 'C1', 'B1']);
+    } finally {
+      await source.dispose();
+    }
+  });
+
+  it('replays a real previous undefined after a later emission or completion', async () => {
+    let sink!: PushSink<string | undefined>;
+    const source = __streamixConnectChannel<string | undefined>(next => { sink = next; });
+    const iterator = source[Symbol.asyncIterator]();
+
+    try {
+      await sink.push(undefined);
+      expect(await iterator.next()).toEqual({ value: undefined, done: false });
+      await sink.push('ready');
+      expect(await iterator.next()).toEqual({ value: 'ready', done: false });
+      const live = jasmine.createSpy('live replay');
+      source.subscribe(live);
+      expect(live).toHaveBeenCalledOnceWith('ready', undefined);
+
+      sink.complete();
+      expect((await iterator.next()).done).toBeTrue();
+      const complete = jasmine.createSpy('completion replay');
+      source.subscribe(complete);
+      expect(complete).toHaveBeenCalledOnceWith('ready', undefined);
+    } finally {
+      await source.dispose();
+    }
+  });
+
+  for (const prefetch of [true, false]) {
+    it(`releases a blocked producer while a subscriber is still pending (prefetch ${prefetch})`, async () => {
+      let sink!: PushSink<number>;
+      const callbackStarted = Promise.withResolvers<void>();
+      const releaseCallback = Promise.withResolvers<void>();
+      const cleanup = jasmine.createSpy('cleanup');
+      const source = __streamixConnectChannel<number>(next => { sink = next; return cleanup; }, { capacity: 1, prefetch });
+      const iterator = source[Symbol.asyncIterator]();
+      source.subscribe(() => { callbackStarted.resolve(); return releaseCallback.promise; });
+
+      try {
+        const first = iterator.next();
+        await sink.push(1);
+        await first;
+        await callbackStarted.promise;
+        await sink.push(2);
+        let admitted = false;
+        const blocked = sink.push(3).then(() => { admitted = true; });
+        await Promise.resolve();
+        expect(admitted).toBeFalse();
+
+        await source.dispose();
+        await blocked;
+        expect(cleanup).toHaveBeenCalledTimes(1);
+      } finally {
+        releaseCallback.resolve();
+        await source.dispose();
+      }
+    });
+  }
+
   it('drains blocked producers before completing a backpressured session', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1 });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1 });
     const iterator = source[Symbol.asyncIterator]();
-    await sink.next(1);
-    await sink.next(2);
-    const blocked = [sink.next(3), sink.next(4)];
+    await sink.push(1);
+    await sink.push(2);
+    const blocked = [sink.push(3), sink.push(4)];
     sink.complete();
     // Producers already blocked on a full buffer are admitted and delivered;
     // a push after complete() resolves but is not delivered.
-    await sink.next(99);
+    await sink.push(99);
     const values: number[] = [];
     for (let item = await iterator.next(); !item.done; item = await iterator.next()) values.push(item.value);
     await Promise.all(blocked);
@@ -49,9 +159,9 @@ describe('fromPush()', () => {
 
   it('coalesces the newest session value while retaining its pending prefix in analog mode', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 3, mode: 'analog' });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 3, mode: 'analog' });
     const iterator = source[Symbol.asyncIterator]();
-    await Promise.all([1, 2, 3, 4, 5].map(value => sink.next(value)));
+    await Promise.all([1, 2, 3, 4, 5].map(value => sink.push(value)));
     sink.complete();
     // capacity 3 retains the pending prefix (1, 2) and coalesces the burst
     // tail into the newest pending value (5).
@@ -64,9 +174,9 @@ describe('fromPush()', () => {
 
   it('coalesces the newest iterator value across separate analog deliveries', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 3, mode: 'analog' });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 3, mode: 'analog' });
     const iterator = source[Symbol.asyncIterator]();
-    for (const value of [1, 2, 3, 4, 5]) await sink.next(value);
+    for (const value of [1, 2, 3, 4, 5]) await sink.push(value);
     sink.complete();
     // Same retain-prefix/coalesce-newest trace when each push settles before
     // the next one, not just for a synchronous burst.
@@ -82,7 +192,7 @@ describe('fromPush()', () => {
     let starts = 0;
     let sink!: PushSink<number>;
     let signal!: AbortSignal;
-    const source = fromPush<number>((nextSink, nextSignal) => {
+    const source = __streamixConnectChannel<number>((nextSink, nextSignal) => {
       sink = nextSink;
       signal = nextSignal;
       starts++;
@@ -98,7 +208,7 @@ describe('fromPush()', () => {
     expect(starts).toBe(1);
     expect(source.subscriberCount).toBe(2);
 
-    await sink.next(1);
+    await sink.push(1);
     expect(a).toEqual([1]);
     expect(b).toEqual([1]);
     await first();
@@ -115,7 +225,7 @@ describe('fromPush()', () => {
 
   it('replays the latest snapshot and serializes async callbacks', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; });
+    const source = __streamixConnectChannel<number>(s => { sink = s; });
     const order: string[] = [];
     let finished = 0;
     let markFinished!: () => void;
@@ -126,7 +236,7 @@ describe('fromPush()', () => {
       order.push(`end ${value}`);
       if (++finished === 2) markFinished();
     });
-    await Promise.all([sink.next(1), sink.next(2)]);
+    await Promise.all([sink.push(1), sink.push(2)]);
     await allFinished;
     expect(order).toEqual(['start 1', 'end 1', 'start 2', 'end 2']);
 
@@ -139,7 +249,7 @@ describe('fromPush()', () => {
     });
     expect(replay).toEqual([[2, 1]]);
     expect(source.value).toBe(2);
-    await sink.next(3);
+    await sink.push(3);
     await replayed;
     expect(replay).toEqual([[2, 1], [3, 2]]);
     await first();
@@ -149,7 +259,7 @@ describe('fromPush()', () => {
 
   it('resolves a pending pull when the iterator is returned', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; });
+    const source = __streamixConnectChannel<number>(s => { sink = s; });
     void sink;
     const iterator = source[Symbol.asyncIterator]();
     const pending = iterator.next();
@@ -160,10 +270,10 @@ describe('fromPush()', () => {
 
   it('drains accepted events before completing', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; });
+    const source = __streamixConnectChannel<number>(s => { sink = s; });
     const iterator = source[Symbol.asyncIterator]();
-    const first = sink.next(10);
-    const second = sink.next(20);
+    const first = sink.push(10);
+    const second = sink.push(20);
     sink.complete();
     await Promise.all([first, second]);
 
@@ -178,7 +288,7 @@ describe('fromPush()', () => {
   it('propagates errors and cancels the producer', async () => {
     let sink!: PushSink<number>;
     let signal!: AbortSignal;
-    const source = fromPush<number>((s, controllerSignal) => {
+    const source = __streamixConnectChannel<number>((s, controllerSignal) => {
       sink = s;
       signal = controllerSignal;
     });
@@ -187,7 +297,7 @@ describe('fromPush()', () => {
     const iterator = source[Symbol.asyncIterator]();
     const pending = iterator.next();
     const assertion = expectAsync(pending).toBeRejectedWithError('failed');
-    sink.error('failed');
+    sink.fail('failed');
     await assertion;
     expect(errors.length).toBe(1);
     expect(errors[0].message).toBe('failed');
@@ -199,7 +309,7 @@ describe('fromPush()', () => {
 
   it('resolves next() once the value is buffered, without waiting for async subscribers', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 2 });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 2 });
     let release!: () => void;
     let markStarted!: () => void;
     const started = new Promise<void>(resolve => { markStarted = resolve; });
@@ -209,7 +319,7 @@ describe('fromPush()', () => {
     });
 
     let resolved = false;
-    const pushed = sink.next(1).then(() => { resolved = true; });
+    const pushed = sink.push(1).then(() => { resolved = true; });
     await started;
     expect(resolved).toBeTrue();
 
@@ -221,14 +331,14 @@ describe('fromPush()', () => {
 
   it('applies backpressure only when the bounded buffer is full', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1 });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1 });
     const iterator = source[Symbol.asyncIterator]();
-    await sink.next(1);
+    await sink.push(1);
     // Admission, not delivery: this resolves without waiting for the consumer.
-    await sink.next(2);
+    await sink.push(2);
 
     let thirdResolved = false;
-    const third = sink.next(3).then(() => { thirdResolved = true; });
+    const third = sink.push(3).then(() => { thirdResolved = true; });
     await tick();
     expect(thirdResolved).toBeFalse();
 
@@ -242,9 +352,9 @@ describe('fromPush()', () => {
 
   it('keeps only the latest unread event in analog mode', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { mode: 'analog' });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { mode: 'analog' });
     const iterator = source[Symbol.asyncIterator]();
-    await Promise.all([sink.next(1), sink.next(2), sink.next(3)]);
+    await Promise.all([sink.push(1), sink.push(2), sink.push(3)]);
     expect(await iterator.next()).toEqual({ done: false, value: 3 });
     await iterator.return?.();
     source.dispose();
@@ -253,7 +363,7 @@ describe('fromPush()', () => {
   it('releases an asynchronous connector even after unsubscribe', async () => {
     let release!: (cleanup: () => void) => void;
     let cleanups = 0;
-    const source = fromPush<number>(() => new Promise<void | (() => void)>(resolve => { release = resolve; }));
+    const source = __streamixConnectChannel<number>(() => new Promise<void | (() => void)>(resolve => { release = resolve; }));
     const subscription = source.subscribe();
     const stopped = subscription();
     release(() => { cleanups++; });
@@ -264,28 +374,28 @@ describe('fromPush()', () => {
 
   it('isolates sessions so an old callback cannot inject into a new connection', async () => {
     const sinks: PushSink<number>[] = [];
-    const source = fromPush<number>(sink => { sinks.push(sink); });
+    const source = __streamixConnectChannel<number>(sink => { sinks.push(sink); });
     const first = source.subscribe();
     await first();
     const events: number[] = [];
     const second = source.subscribe(value => events.push(value));
-    await sinks[0].next(999);
-    await sinks[1].next(3);
+    await sinks[0].push(999);
+    await sinks[1].push(3);
     expect(events).toEqual([3]);
     await second();
     source.dispose();
   });
 
   it('validates capacity and fails on explicit overflow policy', async () => {
-    expect(() => fromPush(() => {}, { capacity: 0 })).toThrowError(RangeError);
+    expect(() => __streamixConnectChannel(() => {}, { capacity: 0 })).toThrowError(RangeError);
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, overflow: 'error' });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1, overflow: 'error' });
     const errors: Error[] = [];
     const sub = source.subscribe(async () => { await tick(); });
     const errSub = source.onError(error => errors.push(error));
-    const first = sink.next(1);
-    const second = sink.next(2);
-    const third = sink.next(3);
+    const first = sink.push(1);
+    const second = sink.push(2);
+    const third = sink.push(3);
     await Promise.all([first, second, third]);
     expect(errors.length).toBe(1);
     expect(errors[0].message).toContain('capacity');
@@ -296,15 +406,15 @@ describe('fromPush()', () => {
 
   it('pulls directly from the bounded buffer when prefetch is disabled', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 2, prefetch: false });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 2, prefetch: false });
     const iterator = source[Symbol.asyncIterator]();
-    await sink.next(1);
-    await sink.next(2);
+    await sink.push(1);
+    await sink.push(2);
 
     // No per-iterator prefetch queue: the third admission is backpressured
     // until a pull frees a buffer slot.
     let thirdResolved = false;
-    const third = sink.next(3).then(() => { thirdResolved = true; });
+    const third = sink.push(3).then(() => { thirdResolved = true; });
     await tick();
     expect(thirdResolved).toBeFalse();
 
@@ -320,13 +430,13 @@ describe('fromPush()', () => {
 
   it('paces a sequential producer at the admission rate', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
     const iterator = source[Symbol.asyncIterator]();
     const produced: number[] = [];
     let completed = false;
     const producer = (async () => {
       for (let value = 1; value <= 3; value += 1) {
-        await sink.next(value);
+        await sink.push(value);
         produced.push(value);
       }
       completed = true;
@@ -356,13 +466,13 @@ describe('fromPush()', () => {
 
   it('admits blocked producers as a pull-mode consumer drains', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
     const iterator = source[Symbol.asyncIterator]();
-    await sink.next(1);
+    await sink.push(1);
     let secondResolved = false;
-    const second = sink.next(2).then(() => { secondResolved = true; });
+    const second = sink.push(2).then(() => { secondResolved = true; });
     let thirdResolved = false;
-    const third = sink.next(3).then(() => { thirdResolved = true; });
+    const third = sink.push(3).then(() => { thirdResolved = true; });
     await tick();
     expect(secondResolved).toBeFalse();
 
@@ -379,9 +489,9 @@ describe('fromPush()', () => {
 
   it('coalesces analog values in the admission buffer without prefetching', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { mode: 'analog', capacity: 1, prefetch: false });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { mode: 'analog', capacity: 1, prefetch: false });
     const iterator = source[Symbol.asyncIterator]();
-    await Promise.all([sink.next(1), sink.next(2), sink.next(3)]);
+    await Promise.all([sink.push(1), sink.push(2), sink.push(3)]);
     expect(await iterator.next()).toEqual({ done: false, value: 3 });
     expect(source.value).toBe(3);
     await iterator.return?.();
@@ -390,11 +500,11 @@ describe('fromPush()', () => {
 
   it('notifies subscribers when a pull-mode iterator takes a value', async () => {
     let sink!: PushSink<number>;
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 2, prefetch: false });
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 2, prefetch: false });
     const seen: number[] = [];
     const subscription = source.subscribe(value => { seen.push(value); });
     const iterator = source[Symbol.asyncIterator]();
-    await sink.next(1);
+    await sink.push(1);
     await tick();
     // No iterator pull yet, so the accepted value stays in the buffer and the
     // subscriber has not seen it.
@@ -407,6 +517,6 @@ describe('fromPush()', () => {
   });
 
   it('validates the prefetch option', () => {
-    expect(() => fromPush(() => {}, { prefetch: 'yes' as never })).toThrowError(TypeError);
+    expect(() => __streamixConnectChannel(() => {}, { prefetch: 'yes' as never })).toThrowError(TypeError);
   });
 });

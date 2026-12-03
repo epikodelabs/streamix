@@ -279,7 +279,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
 
   /** The first emission has no prior value; expose it as its own previous. */
   const previousOf = (value: T): T =>
-    (state.previous as unknown) === NO_INITIAL_VALUE ? value : state.previous;
+    (state.previous as unknown) === NO_INITIAL_VALUE ? value : state.previous as T;
 
   /** Publishes a dequeued value to the atom and callback subscribers. */
   const deliver = (value: T): Promise<unknown>[] => {
@@ -446,7 +446,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
   instance.subscribe = callback => {
     if (closed || completed) {
       if (callback && hasCurrent && !failed) {
-        try { void Promise.resolve(callback(state.safeValue, previousOf(state.safeValue))).catch(() => {}); } catch {}
+        try { void Promise.resolve(callback(state.safeValue as T, previousOf(state.safeValue as T))).catch(() => {}); } catch {}
       }
       return createSubscription();
     }
@@ -459,7 +459,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
 
     if (callback && hasCurrent && !failed) {
       try {
-        const replay = callback(state.safeValue, previousOf(state.safeValue));
+        const replay = callback(state.safeValue as T, previousOf(state.safeValue as T));
         if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
           listener.replay = Promise.resolve(replay).then(() => {}, () => {});
         }

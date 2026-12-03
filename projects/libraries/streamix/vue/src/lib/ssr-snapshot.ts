@@ -35,8 +35,9 @@ function captureSourceValue(source: DependencySource<unknown>): unknown {
   if (disposed) {
     // A disposed source without an error completed normally. Its cached
     // emission is still readable through safeValue; a flow that completed
-    // without emitting keeps the sentinel and stays omitted.
+    // without emitting stays omitted.
     if (!('safeValue' in source)) return NO_INITIAL_VALUE;
+    if ((source as { readonly hasValue?: unknown }).hasValue === false) return NO_INITIAL_VALUE;
     return (source as { readonly safeValue: unknown }).safeValue;
   }
   try {

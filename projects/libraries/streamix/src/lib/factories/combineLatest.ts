@@ -1,6 +1,6 @@
 import { normalizeError } from "../atoms";
 import { flow, type Readable } from "../atoms/atom";
-import { toAsyncIterable, type PipeInput } from '../atoms/pipe';
+import { openIterators, type PipeInput } from '../atoms/pipe';
 import { createAsyncCoordinator, raceNext } from "../utils";
 
 /**
@@ -22,9 +22,7 @@ export function combineLatest<T extends unknown[] = any[]>(
   return flow<T>(async function* (signal) {
     if (sources.length === 0) return;
 
-    const iterators = sources.map((s) =>
-      toAsyncIterable(s)[Symbol.asyncIterator]() as AsyncIterator<T[number]>
-    );
+    const iterators = openIterators<T[number]>(sources);
     const runner = createAsyncCoordinator<T[number]>(iterators);
 
     const latestValues = new Array(sources.length).fill(undefined);

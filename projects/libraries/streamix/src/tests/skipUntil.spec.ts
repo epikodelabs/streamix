@@ -1,6 +1,6 @@
 import { atom, from, iterate, pipe, skipUntil, type SourceCapabilities } from '@epikodelabs/streamix';
 
-import { createAsyncPushable } from '../lib/utils/pushable';
+import { pushChannel } from '../lib/primitives/push-channel';
 
 const waitTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -40,7 +40,7 @@ describe('skipUntil', () => {
   });
 
   it('drops only the buffered values captured when the gate opens', async () => {
-    const buffer = createAsyncPushable<number>();
+    const buffer = pushChannel<number>();
     void buffer.push(1);
     void buffer.push(2);
     const source = {
@@ -52,7 +52,7 @@ describe('skipUntil', () => {
         if (event.status === 'available' && !event.result.done && event.result.value === 2) {
           void buffer.push(3);
           void buffer.push(4);
-          buffer.dispose();
+          buffer.complete();
         }
         return event;
       },
@@ -64,7 +64,7 @@ describe('skipUntil', () => {
   });
 
   it('keeps a newer value that replaces a captured conflated value', async () => {
-    const buffer = createAsyncPushable<number>({ conflate: true });
+    const buffer = pushChannel<number>({ conflate: true });
     void buffer.push(1);
     let polls = 0;
     const source = {
@@ -76,7 +76,7 @@ describe('skipUntil', () => {
         if (++polls === 1) return { status: 'unavailable' };
         if (polls === 2) {
           void buffer.push(2);
-          buffer.dispose();
+          buffer.complete();
         }
         return buffer.pollSync();
       },

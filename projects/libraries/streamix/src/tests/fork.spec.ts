@@ -1,4 +1,4 @@
-import { createAsyncPushable, fork, from, iterate, of, pipe, type ForkOption, type Readable } from '@epikodelabs/streamix';
+import { pushChannel, fork, from, iterate, of, pipe, type ForkOption, type Readable } from '@epikodelabs/streamix';
 
 describe('fork', () => {
   it('infers emitted values from async handler results', async () => {
@@ -95,7 +95,7 @@ describe('fork', () => {
   });
 
   it('should route rapid emissions based on predicates', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       fork(
@@ -115,14 +115,14 @@ describe('fork', () => {
     source.push(1);
     source.push(2);
     source.push(3);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([10, 100, 20, 30, 300]);
   });
 
   it('should handle predicates with index parameter in rapid emissions', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       fork(
@@ -142,14 +142,14 @@ describe('fork', () => {
     source.push(1);
     source.push(2);
     source.push(3);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([10, 100, 20, 30]);
   });
 
   it('should handle async predicates during rapid emissions', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       fork(
@@ -180,14 +180,14 @@ describe('fork', () => {
     source.push(1);
     source.push(2);
     source.push(3);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([10, 200, 300]);
   });
 
   it('should handle mixed handler types (stream, promise, array, scalar)', async () => {
-    const source = createAsyncPushable<number>();
+    const source = pushChannel<number>();
     const atom = pipe(
       source,
       fork(
@@ -209,14 +209,14 @@ describe('fork', () => {
     source.push(2);
     source.push(3);
     source.push(4);
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual([10, 20, 30, 300, 40]);
   });
 
   it('should handle sequential routing with rapid emissions', async () => {
-    const source = createAsyncPushable<string>();
+    const source = pushChannel<string>();
     const atom = pipe(
       source,
       fork(
@@ -236,7 +236,7 @@ describe('fork', () => {
     source.push('apple');
     source.push('banana');
     source.push('cherry');
-    source.dispose();
+    source.complete();
     await finished;
 
     expect(results).toEqual(['[A:apple]', '[B:banana]', '[?:cherry]']);

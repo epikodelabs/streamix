@@ -1,6 +1,34 @@
 /** Internal marker used by sequence-backed atoms whose iteration keeps only the latest pending value. */
 export const ANALOG_DELIVERY = Symbol("streamix.delivery.analog");
 
+/** Opts an operator pipeline into backpressure from its async iterators. */
+export const BOUNDED_ITERATION = Symbol("streamix.delivery.boundedIteration");
+
+const iteratorBacklogs = new WeakMap<object, Set<Promise<void>>>();
+
+/** Tracks backlogs for async iterators on an opted-in pipeline. */
+export function enableBoundedIteration(atom: object): void {
+  iteratorBacklogs.set(atom, new Set());
+}
+
+/** Registers an iterator backlog and returns its release callback. */
+export function blockOnIteratorDrain(atom: object): (() => void) | undefined {
+  const backlogs = iteratorBacklogs.get(atom);
+  if (!backlogs) return undefined;
+  const drained = Promise.withResolvers<void>();
+  backlogs.add(drained.promise);
+  return () => {
+    backlogs.delete(drained.promise);
+    drained.resolve();
+  };
+}
+
+/** Returns a wait only while an opted-in iterator has buffered output. */
+export function waitForIteratorDrain(atom: object): Promise<void[]> | undefined {
+  const backlogs = iteratorBacklogs.get(atom);
+  return backlogs?.size ? Promise.all(backlogs) : undefined;
+}
+
 /** Internal producer completion channel, independent of atom disposal. */
 export interface ProducerCompletion {
   readonly completed: boolean;

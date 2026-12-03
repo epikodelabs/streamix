@@ -15,6 +15,7 @@ export const sample = <T = any>(period: number) =>
     let hasValue = false;
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let resolvedPeriod: number | undefined = undefined;
+    let aborted = false;
 
     const emit = () => {
       if (hasValue) {
@@ -40,21 +41,26 @@ export const sample = <T = any>(period: number) =>
 
         while (true) {
           const result = await source.next();
-          if (result.done) break;
+          if (aborted || result.done) break;
 
           lastValue = result.value;
           hasValue = true;
         }
 
         // Emit the last value if pending when source completes.
-        emit();
+        if (!aborted) emit();
       } catch (err) {
-        output.fail(normalizeError(err));
+        if (!aborted) output.fail(normalizeError(err));
       } finally {
         stopSampling();
-        if (!output.disposed) output.dispose();
+        if (!aborted && !output.disposed) output.complete();
       }
     })();
 
-    return stopSampling;
+    return () => {
+      aborted = true;
+      lastValue = undefined;
+      hasValue = false;
+      stopSampling();
+    };
   });

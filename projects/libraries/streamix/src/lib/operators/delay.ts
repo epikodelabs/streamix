@@ -64,7 +64,7 @@ export function delay<T = any>(ms: number) {
         output.fail(normalizeError(err));
       } finally {
         teardown();
-        if (!output.disposed) output.dispose();
+        if (!output.disposed) output.complete();
       }
     })();
 

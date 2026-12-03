@@ -1,7 +1,8 @@
-import { createOperator, DONE, NEXT, type Operator } from "../atoms";
+import { createOperator, DONE, type Operator } from "../atoms";
 import { normalizeError } from "../atoms";
 import { COMPLETED_REPLAY } from '../atoms/replay';
 import { ɵcreateDisposer } from '../utils/disposal';
+import { pushChannel, type PushChannel } from '../primitives/push-channel';
 
 /**
  * Creates a stream operator that shares a single subscription to the source stream
@@ -39,19 +40,7 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
   let completed = false;
   let errorValue: Error | undefined;
 
-  type PendingRead = {
-    resolve(result: IteratorResult<T>): void;
-    reject(error: Error): void;
-    next?: PendingRead;
-  };
-
-  type Subscriber = {
-    done: boolean;
-    queue: Array<T | undefined>;
-    queueHead: number;
-    pending: PendingRead | undefined;
-    pendingTail: PendingRead | undefined;
-  };
+  type Subscriber = { done: boolean; channel: PushChannel<T> };
 
   const subscribers = new Set<Subscriber>();
 
@@ -69,53 +58,18 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
     ? replay.slice()
     : replay.slice(replayHead).concat(replay.slice(0, replayHead));
 
-  const dequeue = (subscriber: Subscriber): IteratorResult<T> => {
-    // Drop each consumed reference without shifting the rest of a large replay.
-    const value = subscriber.queue[subscriber.queueHead] as T;
-    subscriber.queue[subscriber.queueHead++] = undefined;
-    if (subscriber.queueHead === subscriber.queue.length) {
-      subscriber.queue = [];
-      subscriber.queueHead = 0;
-    } else if (subscriber.queueHead >= 1024 && subscriber.queueHead * 2 >= subscriber.queue.length) {
-      subscriber.queue = subscriber.queue.slice(subscriber.queueHead);
-      subscriber.queueHead = 0;
-    }
-    return NEXT(value);
-  };
-
   const broadcastValue = (value: T) => {
     for (const subscriber of subscribers) {
-      if (subscriber.done) continue;
-
-      const read = subscriber.pending;
-      if (read) {
-        subscriber.pending = read.next;
-        if (!subscriber.pending) subscriber.pendingTail = undefined;
-        read.resolve(NEXT(value));
-      } else {
-        subscriber.queue.push(value);
-      }
-    }
-  };
-
-  const finishSubscriber = (subscriber: Subscriber, error?: Error) => {
-    subscriber.done = true;
-    subscriber.queue = [];
-    subscriber.queueHead = 0;
-    let read = subscriber.pending;
-    subscriber.pending = subscriber.pendingTail = undefined;
-    for (; read; read = read.next) {
-      if (error === undefined) read.resolve(DONE);
-      else read.reject(error);
+      if (!subscriber.done) subscriber.channel.push(value);
     }
   };
 
   const broadcastTerminal = () => {
     for (const subscriber of subscribers) {
-      if (subscriber.pending) finishSubscriber(subscriber, errorValue);
+      if (errorValue !== undefined) subscriber.channel.fail(errorValue);
+      else subscriber.channel.complete();
     }
-    // Readers without pending pulls can still drain their private queues.
-    // The terminal connection will never broadcast to them again.
+    // Each reader still owns its buffered replay/live prefix.
     subscribers.clear();
   };
 
@@ -165,15 +119,13 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
     let initialized = false;
     const subscriber: Subscriber = {
       done: false,
-      queue: [],
-      queueHead: 0,
-      pending: undefined,
-      pendingTail: undefined,
+      channel: pushChannel<T>({ rejectPendingOnFailure: true }),
     };
 
     const cleanup = ɵcreateDisposer(queue => {
       if (subscriber.done) return;
-      finishSubscriber(subscriber);
+      subscriber.done = true;
+      void subscriber.channel.return();
       subscribers.delete(subscriber);
       const upstream = sourceIterator;
       if (subscribers.size === 0 && upstream) {
@@ -186,20 +138,23 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
     });
 
     const read = (): IteratorResult<T> | Promise<IteratorResult<T>> => {
-      if (subscriber.queueHead < subscriber.queue.length) return dequeue(subscriber);
-
-      if (completed) {
+      try {
+        const poll = subscriber.channel.pollSync();
+        if (poll.status === 'available') {
+          if (poll.result.done) void cleanup();
+          return poll.result;
+        }
+        return subscriber.channel.next().then(result => {
+          if (result.done) void cleanup();
+          return result;
+        }, error => {
+          void cleanup();
+          throw error;
+        });
+      } catch (error) {
         void cleanup();
-        if (errorValue !== undefined) throw errorValue;
-        return DONE;
+        throw error;
       }
-
-      return new Promise((resolve, reject) => {
-        const pending: PendingRead = { resolve, reject };
-        if (subscriber.pendingTail) subscriber.pendingTail.next = pending;
-        else subscriber.pending = pending;
-        subscriber.pendingTail = pending;
-      });
     };
 
     const iterator: AsyncIterator<T> = {
@@ -208,8 +163,10 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
         if (initialized) return read();
 
         initialized = true;
-        subscriber.queue = snapshotReplay();
+        for (const value of snapshotReplay()) subscriber.channel.push(value);
         if (!completed) subscribers.add(subscriber);
+        else if (errorValue !== undefined) subscriber.channel.fail(errorValue);
+        else subscriber.channel.complete();
 
         // Register the first request before invoking any upstream code that
         // could re-enter next(). Closing an unused source cannot block reads.

@@ -1,5 +1,5 @@
 import { collect, sleep } from './helpers/operator';
-import { createAsyncPushable, from, iterate, pipe, withLatestFrom } from '@epikodelabs/streamix';
+import { pushChannel, from, iterate, pipe, withLatestFrom } from '@epikodelabs/streamix';
 
 describe('withLatestFrom', () => {
   it('withLatestFrom completes when the main source completes before an auxiliary emits', async () => {
@@ -118,8 +118,8 @@ describe('withLatestFrom', () => {
   });
 
   it('should not emit until all auxiliary streams have a value', async () => {
-    const main = createAsyncPushable<number>();
-    const aux = createAsyncPushable<string>();
+    const main = pushChannel<number>();
+    const aux = pushChannel<string>();
 
     const atom = pipe(main, withLatestFrom(aux));
 
@@ -138,16 +138,16 @@ describe('withLatestFrom', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     main.push(2);
-    main.dispose();
-    aux.dispose();
+    main.complete();
+    aux.complete();
     await finished;
 
     expect(results).toEqual([[2, 'A']]);
   });
 
   it('should propagate errors from auxiliary streams', async () => {
-    const main = createAsyncPushable<number>();
-    const aux = createAsyncPushable<string>();
+    const main = pushChannel<number>();
+    const aux = pushChannel<string>();
 
     const atom = pipe(main, withLatestFrom(aux));
 
@@ -169,8 +169,8 @@ describe('withLatestFrom', () => {
   });
 
   it('should propagate errors from the main stream', async () => {
-    const main = createAsyncPushable<number>();
-    const aux = createAsyncPushable<string>();
+    const main = pushChannel<number>();
+    const aux = pushChannel<string>();
 
     const atom = pipe(main, withLatestFrom(aux));
 
@@ -208,7 +208,7 @@ describe('withLatestFrom', () => {
   });
 
   it('should keep dropping push-source values when a synchronous auxiliary has no initial value', async () => {
-    const main = createAsyncPushable<number>();
+    const main = pushChannel<number>();
     const atom = pipe(main, withLatestFrom(from([] as string[])));
     const results: Array<[number, string]> = [];
 
@@ -220,14 +220,14 @@ describe('withLatestFrom', () => {
 
     main.push(1);
     main.push(2);
-    main.dispose();
+    main.complete();
     await finished;
 
     expect(results).toEqual([]);
   });
 
   it('should synchronously preload auxiliary values for push-based sources', async () => {
-    const main = createAsyncPushable<number>();
+    const main = pushChannel<number>();
     const atom = pipe(main, withLatestFrom(from(['A'])));
     const results: Array<[number, string]> = [];
 
@@ -239,14 +239,14 @@ describe('withLatestFrom', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     main.push(1);
-    main.dispose();
+    main.complete();
     await finished;
 
     expect(results).toEqual([[1, 'A']]);
   });
 
   it('should preload synchronous auxiliary values when the operator is applied directly to a push source', async () => {
-    const main = createAsyncPushable<number>();
+    const main = pushChannel<number>();
     const atom = withLatestFrom(from(['A'])).apply(main as any) as unknown as AsyncIterable<[number, string]>;
     const results: Array<[number, string]> = [];
 
@@ -258,15 +258,15 @@ describe('withLatestFrom', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     main.push(1);
-    main.dispose();
+    main.complete();
     await finished;
 
     expect(results).toEqual([[1, 'A']]);
   });
 
   it('should synchronously drain a buffered auxiliary push source during setup', async () => {
-    const main = createAsyncPushable<number>();
-    const aux = createAsyncPushable<string>();
+    const main = pushChannel<number>();
+    const aux = pushChannel<string>();
     aux.push('A');
 
     const atom = withLatestFrom(aux).apply(main as any) as unknown as AsyncIterable<[number, string]>;
@@ -280,8 +280,8 @@ describe('withLatestFrom', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     main.push(1);
-    main.dispose();
-    aux.dispose();
+    main.complete();
+    aux.complete();
     await finished;
 
     expect(results).toEqual([[1, 'A']]);

@@ -8,7 +8,7 @@ import { iterate } from "./iterate";
 import { DONE, isPromiseLike, NEXT, type MaybePromise } from "./operator";
 export type { Scheduler } from "../runtime/scheduling";
 
-import { ANALOG_DELIVERY, bindProducerCompletion, forwardProducerCompletion, notifyProducerDisposal } from "./delivery";
+import { ANALOG_DELIVERY, bindProducerCompletion, forwardProducerCompletion, notifyProducerDisposal, waitForIteratorDrain } from "./delivery";
 import {
   hasAtomEmitted,
   markAtomAsEmitted,
@@ -26,6 +26,19 @@ const MARK_DIRTY = Symbol("engine.markDirty");
 const FLUSH = Symbol("engine.flush");
 
 export const NO_INITIAL_VALUE = Symbol("streamix.noInitialValue");
+
+/**
+ * Thrown when `.value` is read before a source has produced a value.
+ *
+ * Inside derived formulas the read instead interrupts the formula, so the
+ * derived stays pending until its dependencies are ready.
+ */
+export class PendingAtomError extends Error {
+  constructor(message = "Atom has no value yet. Use hasValue, peek(), valueOr(), or subscribe.") {
+    super(message);
+    this.name = "PendingAtomError";
+  }
+}
 
 /** Internal control signal: an evaluated dependency has no current value. */
 const UNAVAILABLE_DEPENDENCY = Symbol("streamix.unavailableDependency");
@@ -71,12 +84,27 @@ export interface Readable<T = any> {
   readonly type: "atom";
   /** Optional human-readable name used by integrations and diagnostics. */
   readonly name?: string;
-  /** Current value. Throws if the atom is currently in an error state. */
+  /**
+   * Current value. Throws when the atom has errored, is disposed, or has not
+   * produced a value yet (see {@link PendingAtomError}).
+   */
   readonly value: T;
-  /** Current value, returning the last safe value when the atom has errored. */
-  readonly safeValue: T;
-  /** Previously emitted value. */
-  readonly previous: T;
+  /**
+   * Non-throwing current value: the last safe value when errored, or
+   * `undefined` while pending. Never exposes the internal sentinel.
+   */
+  readonly safeValue: T | undefined;
+  /** Previously emitted value, or `undefined` before the first emission. */
+  readonly previous: T | undefined;
+  /**
+   * True while the source can produce a value: it has emitted at least once
+   * and has not reverted to an unavailable dependency.
+   */
+  readonly hasValue: boolean;
+  /** Non-throwing snapshot; `undefined` while pending or failed without a value. */
+  peek(): T | undefined;
+  /** Current value when ready, otherwise the provided fallback. */
+  valueOr<F>(fallback: F): T | F;
   /** True after the atom has been disposed. */
   readonly disposed: boolean;
   /** True when reactive work is queued but not flushed yet. */
@@ -405,6 +433,9 @@ export function asReadable<A>(atom: Readable<A>): Readable<A> {
     get value() { return atom.value; },
     get safeValue() { return atom.safeValue; },
     get previous() { return atom.previous; },
+    get hasValue() { return atom.hasValue; },
+    peek: () => atom.peek(),
+    valueOr: fallback => atom.valueOr(fallback),
     get disposed() { return atom.disposed; },
     get dirty() { return atom.dirty; },
     get error() { return atom.error; },
@@ -771,7 +802,12 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
         throw error;
       }
       ctx?.dependencies.add(instance);
-      if (ctx && value === NO_INITIAL_VALUE) throw UNAVAILABLE_DEPENDENCY;
+      if (value === NO_INITIAL_VALUE) {
+        // Inside a formula this read is an interruption, not an error: the
+        // derived stays pending until the dependency emits.
+        if (ctx) throw UNAVAILABLE_DEPENDENCY;
+        throw new PendingAtomError();
+      }
       return value;
     },
 
@@ -780,18 +816,44 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
       // must stay untracked, while an authored derived formula can follow them.
       const context = getCurrentFormulaContext();
       if (context?.trackSafeValue) context.dependencies.add(instance);
+      let safe: T;
       if (config.getSafeValue) {
-        return config.getSafeValue(instance);
+        safe = config.getSafeValue(instance);
+      } else {
+        try {
+          safe = instance.value;
+        } catch {
+          safe = config.getPrevious(instance);
+        }
       }
+      // Pending state is exposed through hasValue/peek, never as the sentinel.
+      return (safe as unknown) === NO_INITIAL_VALUE ? undefined : safe;
+    },
+
+    get hasValue() {
+      // Readiness is a cached-state probe: it must not evaluate a lazy derived
+      // or swallow the error that construction-time evaluation would surface.
+      return config.getCachedValue() !== NO_INITIAL_VALUE;
+    },
+
+    peek() {
+      const cached = config.getCachedValue();
+      return cached === NO_INITIAL_VALUE ? undefined : cached;
+    },
+
+    valueOr<F>(fallback: F): T | F {
+      if (config.getCachedValue() === NO_INITIAL_VALUE) return fallback;
       try {
         return instance.value;
       } catch {
-        return config.getPrevious(instance);
+        return fallback;
       }
     },
 
     get previous() {
-      return config.getPrevious(instance);
+      const prior = config.getPrevious(instance);
+      // Before the first emission there is no previous value.
+      return (prior as unknown) === NO_INITIAL_VALUE ? undefined : prior;
     },
 
     [NODE]: config.node,
@@ -817,8 +879,8 @@ function createAtomBase<T>(config: AtomBaseConfig<T>): AtomBaseResult<T> {
       // subscriber queue rather than invoking the callback directly so async
       // callbacks keep the same serialization/conflation guarantees as normal
       // emissions.
-      if (subscriber && !config.getDisposed() && hasAtomEmitted(instance) && instance.safeValue !== NO_INITIAL_VALUE) {
-        subs.emit(subscriber, instance.safeValue, config.getPrevious(instance));
+      if (subscriber && !config.getDisposed() && hasAtomEmitted(instance) && instance.hasValue) {
+        subs.emit(subscriber, instance.safeValue as T, config.getPrevious(instance) as T);
       }
 
       return unsubscribe;
@@ -989,6 +1051,11 @@ function fromIteratorInternal<T>(
         acquisition.resolve();
       }
       while (lifecycle.canEmit(session)) {
+        const drain = waitForIteratorDrain(instance);
+        if (drain) {
+          await drain;
+          continue;
+        }
         awaitingNext = true;
         const requestedAt = span.reports ? performance.now() : undefined;
         let result: IteratorResult<T>;
@@ -1068,8 +1135,10 @@ function fromIteratorInternal<T>(
     getDirty: () => dirty,
     getError: () => errorValue,
     getValue: () => {
-      if (disposed) throw new Error("Atom has been disposed");
+      // A stored failure survives idle disposal: report the cause instead of
+      // masking it with "Atom has been disposed".
       if (isErrorState && errorValue) throw errorValue;
+      if (disposed) throw new Error("Atom has been disposed");
       return current;
     },
     getSafeValue: () => current,
@@ -1800,7 +1869,11 @@ export function derived<T>(...args: any[]): Readable<T> {
 
     if (isTransactionActive() || transactionTouched) {
       notifyPending = true;
-    } else if (subs.size > 0 && next !== NO_INITIAL_VALUE) {
+    } else if (subs.size > 0) {
+      // A revert to NO_INITIAL_VALUE (an unavailable dependency branch) must
+      // notify subscribers too, so framework adapters can render pending
+      // instead of freezing the last value. Object.is() above guarantees this
+      // is a real transition, not a repeated sentinel commit.
       broadcast();
     }
   };
@@ -1906,7 +1979,7 @@ export function derived<T>(...args: any[]): Readable<T> {
     node.flushing = true;
     try {
       if (dirty) recompute();
-      if (notifyPending && subs.size > 0 && current !== NO_INITIAL_VALUE) {
+      if (notifyPending && subs.size > 0) {
         broadcast();
         notifyPending = false;
       }

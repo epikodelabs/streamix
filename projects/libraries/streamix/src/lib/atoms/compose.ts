@@ -1,3 +1,4 @@
+import { BOUNDED_ITERATION } from './delivery';
 import { createOperator, Operator, ValidateChain } from "./operator";
 
 /**
@@ -81,7 +82,7 @@ export function compose<
       .filter(Boolean)
       .join(" → ") || "compose";
 
-  return createOperator(
+  const composed = createOperator(
     name,
     source => {
       let current: AsyncIterator<any> = source;
@@ -93,4 +94,7 @@ export function compose<
       return current;
     }
   ) as ComposeResult<T, Ops>;
+  return operators.some(operator => BOUNDED_ITERATION in operator)
+    ? Object.assign(composed, { [BOUNDED_ITERATION]: true })
+    : composed;
 }
