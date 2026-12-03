@@ -27,8 +27,8 @@ function writeRun(run: BenchmarkRun | { error: string }): void {
   }
 
   (globalThis as typeof globalThis & {
-    __SX_BENCHMARK_RESULTS__?: BenchmarkRun | { error: string };
-  }).__SX_BENCHMARK_RESULTS__ = run;
+    __streamixBenchmarkResults__?: BenchmarkRun | { error: string };
+  }).__streamixBenchmarkResults__ = run;
 }
 
 async function main(): Promise<void> {

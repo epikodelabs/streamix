@@ -12,7 +12,7 @@ describe('Angular atomRef transport', () => {
     expect(result.template).toBe(
       '<app-child [source]="atomRef(count)"></app-child>',
     );
-    expect(result.template).not.toContain('__sxRead');
+    expect(result.template).not.toContain('__streamixRead');
     expect(result.usesAtomRef).toBeTrue();
     expect(result.bindingCount).toBe(0);
   });
@@ -24,7 +24,7 @@ describe('Angular atomRef transport', () => {
       { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
     );
 
-    expect(result.template).toContain('__sxRead');
+    expect(result.template).toContain('__streamixRead');
     expect(result.usesAtomRef).toBeFalse();
   });
 
@@ -41,7 +41,7 @@ describe('Angular atomRef transport', () => {
     expect(result.template).toBe(
       '<app-child [source]="atomRef(model.get(\'count\'))"></app-child>',
     );
-    expect(result.template).not.toContain('__sxRead');
+    expect(result.template).not.toContain('__streamixRead');
   });
 
   it('rewrites scope members in event handlers', () => {

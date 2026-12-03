@@ -67,7 +67,7 @@ describe('reactive reads that Angular evaluates', () => {
       { resolveReactiveSource },
     );
     expect(result.structuralBlockCount).toBe(0);
-    expect(result.template).toContain('@if (this.__sxRead(0, this.count) > threshold)');
+    expect(result.template).toContain('@if (this.__streamixRead(0, this.count) > threshold)');
   });
 
   it('compiles atom reads in safe attribute interpolation', () => {
@@ -93,7 +93,7 @@ describe('reactive reads that Angular evaluates', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(result.template).toBe('@if (this.__sxRead(0, this.ready)) { <span title="{{ plainTitle }}"></span> }');
+    expect(result.template).toBe('@if (this.__streamixRead(0, this.ready)) { <span title="{{ plainTitle }}"></span> }');
   });
 
   it('compiles attribute interpolation in a compiled block reactively', () => {
@@ -118,7 +118,7 @@ describe('reactive reads that Angular evaluates', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(result.template).toBe('@defer (when this.__sxRead(0, this.count) > 3) { <p>{{ this.__sxRead(0, this.count) }}</p> }');
+    expect(result.template).toBe('@defer (when this.__streamixRead(0, this.count) > 3) { <p>{{ this.__streamixRead(0, this.count) }}</p> }');
   });
 
   it('tracks atom reads in a root @let declaration', () => {
@@ -127,7 +127,7 @@ describe('reactive reads that Angular evaluates', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(result.template).toBe('@let total = this.__sxRead(0, this.count) * 2; <p>{{ total }}</p>');
+    expect(result.template).toBe('@let total = this.__streamixRead(0, this.count) * 2; <p>{{ total }}</p>');
   });
 
   for (const [kind, template, path] of [
@@ -143,7 +143,7 @@ describe('reactive reads that Angular evaluates', () => {
       const result = transformAngularComponentTemplate(template, 'inline.html', { resolveReactiveSource });
       const field = path.split('.')[0];
       expect(result.angularSourceFields).toEqual([field]);
-      expect(result.template).toContain(`this.__sxRead(0, this.${field}`);
+      expect(result.template).toContain(`this.__streamixRead(0, this.${field}`);
     });
   }
 
@@ -160,7 +160,7 @@ describe('reactive reads that Angular evaluates', () => {
     const explicit = transformAngularComponentTemplate(local.replace('{{ count', '{{ this.count'),
       'inline.html', { resolveReactiveSource });
     expect(explicit.template).toContain('track count.value');
-    expect(explicit.template).toContain('{{ this.__sxRead(0, this.count) }}');
+    expect(explicit.template).toContain('{{ this.__streamixRead(0, this.count) }}');
   });
 
   it('respects a root @let shadow and tracks explicit component reads', () => {
@@ -169,7 +169,7 @@ describe('reactive reads that Angular evaluates', () => {
       'inline.html', { resolveReactiveSource },
     );
     expect(result.bindingCount).toBe(0);
-    expect(result.template).toBe('@let count = 4; <p>{{ count + this.__sxRead(0, this.count) }}</p>');
+    expect(result.template).toBe('@let count = 4; <p>{{ count + this.__streamixRead(0, this.count) }}</p>');
   });
 
   for (const prefix of ['', '@if (ready) { ']) {
@@ -180,8 +180,8 @@ describe('reactive reads that Angular evaluates', () => {
       );
       const collectionSlot = prefix ? 1 : 0;
       expect(result.structuralBlockCount).toBe(0);
-      expect(result.template).toContain(`this.__sxRead.trackCollection(this.__sxRead(${collectionSlot}, this.model.get('items')))`);
-      expect(result.template).toContain(`track row.id + this.__sxRead(${collectionSlot + 1}, this.count)`);
+      expect(result.template).toContain(`this.__streamixRead.trackCollection(this.__streamixRead(${collectionSlot}, this.model.get('items')))`);
+      expect(result.template).toContain(`track row.id + this.__streamixRead(${collectionSlot + 1}, this.count)`);
     });
   }
 
@@ -232,7 +232,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count) * 2) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ __streamixViewSource.ready([count]) ? (__streamixViewSource.read(count) * 2) : undefined }}</span>');
     expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) * 2');
     expect(result.setup).not.toContain('$any');
   });
@@ -244,7 +244,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count) + 1) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ __streamixViewSource.ready([count]) ? (__streamixViewSource.read(count) + 1) : undefined }}</span>');
     expect(result.setup).toContain('ɵsxViewSource.read(ctx.count) + 1');
     expect(result.setup).not.toContain('$any');
   });
@@ -256,7 +256,7 @@ describe('the $any() cast', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<span>{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined }}</span>');
+    expect(result.template).toBe('<span>{{ __streamixViewSource.ready([count]) ? (__streamixViewSource.read(count)) : undefined }}</span>');
     expect(result.setup).toContain('ctx.count');
     expect(result.setup).not.toContain('$any');
   });
@@ -323,7 +323,7 @@ describe('the $any() cast', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(result.template).toBe('<span>{{ $any(this.__sxRead(0, this.count)) | uppercase }}</span>');
+    expect(result.template).toBe('<span>{{ $any(this.__streamixRead(0, this.count)) | uppercase }}</span>');
   });
 
   it('leaves an unclosed cast unchanged rather than truncating it', () => {

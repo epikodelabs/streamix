@@ -72,10 +72,10 @@ idescribe('Streamix atom bindings in Angular templates', () => {
     class HostComponent {
       readonly visible = atom(true);
       readonly form = atom({ name: 'Draft' });
-      readonly __sxRefs = ɵinstallSxSourceReferences(this, compiled.angularSourceFields);
-      readonly __sxRead = ɵinstallSxTemplateReader(this, this.__sxRefs, compiled.angularSourceFields);
-      readonly __sxViewSource = ɵsxViewSource;
-      readonly __sxWrite = ɵsxWriteValue;
+      readonly __streamixRefs = ɵinstallSxSourceReferences(this, compiled.angularSourceFields);
+      readonly __streamixRead = ɵinstallSxTemplateReader(this, this.__streamixRefs, compiled.angularSourceFields);
+      readonly __streamixViewSource = ɵsxViewSource;
+      readonly __streamixWrite = ɵsxWriteValue;
     }
 
     TestBed.overrideTemplate(HostComponent, compiled.transformedTemplate);
@@ -108,7 +108,7 @@ idescribe('Streamix atom bindings in Angular templates', () => {
     @Component({ template: '' })
     class HostComponent {
       readonly form = atom(initial);
-      readonly __sxWrite = ɵsxWriteValue;
+      readonly __streamixWrite = ɵsxWriteValue;
       readonly received: string[] = [];
       evaluations = 0;
       nextName(current: string): string {
@@ -153,12 +153,12 @@ idescribe('Streamix atom bindings in Angular templates', () => {
       usesTemplateWriter: compiled.usesTemplateWriter,
     });
     expect(compiled.bindingCount).toBe(0);
-    expect(installed.source).toContain('readonly __sxWrite = ɵsxWriteValue');
+    expect(installed.source).toContain('readonly __streamixWrite = ɵsxWriteValue');
 
     @Component({ template: '' })
     class HostComponent {
       readonly count = atom(0);
-      readonly __sxWrite = ɵsxWriteValue;
+      readonly __streamixWrite = ɵsxWriteValue;
       readonly received: number[] = [];
       evaluations = 0;
       nextValue(): number { this.evaluations++; return 2; }
@@ -200,7 +200,7 @@ idescribe('Streamix atom bindings in Angular templates', () => {
       readonly heading = 'row';
       readonly keys: number[] = [];
       readonly refs = ɵinstallSxSourceReferences(this, compiled.angularSourceFields);
-      readonly __sxRead = ɵinstallSxTemplateReader(this, this.refs, compiled.angularSourceFields);
+      readonly __streamixRead = ɵinstallSxTemplateReader(this, this.refs, compiled.angularSourceFields);
 
       recordKey(key: number): number {
         this.keys.push(key);
@@ -255,7 +255,7 @@ idescribe('Streamix atom bindings in Angular templates', () => {
       count = atom(2);
       readonly show = true;
       readonly refs = ɵinstallSxSourceReferences(this, compiled.angularSourceFields);
-      readonly __sxRead = ɵinstallSxTemplateReader(this, this.refs, compiled.angularSourceFields);
+      readonly __streamixRead = ɵinstallSxTemplateReader(this, this.refs, compiled.angularSourceFields);
     }
 
     TestBed.configureTestingModule({

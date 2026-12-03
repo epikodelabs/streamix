@@ -57,11 +57,11 @@ export async function generateReactProject(workspaceRoot: string, sourceRoot: st
     }
     if (failures.length > 0) throw new Error(failures.join("\n\n"));
     // Registration runs AFTER adoption, not before: the adoption transform
-    // typechecks the text it rewrites, and a __sxDebug wrapper around factory
+    // typechecks the text it rewrites, and a __streamixDebug wrapper around factory
     // calls would hide the atom type from it and silently disable adoption.
     // The registration pass then instruments the transformed texts, so its
     // metadata positions match the served virtual file. The program over the
-    // transformed tree binds the __sxDebug import the pass inserts.
+    // transformed tree binds the __streamixDebug import the pass inserts.
     const registrationProgram = introspection && results.size > 0
       ? createStreamixProgram(config, new Map([...results].map(([path, result]) => [path, result.transformed.code])), undefined, !config.configPath)
       : undefined;

@@ -1,5 +1,9 @@
 import ts from 'typescript';
 import { firstStatementAfterPrologue } from './introspection-activation';
+import { getLexicalChecker } from './lexical-scope';
+
+const debugHook = '__streamixDebug';
+const subscribeHook = '__streamixSubscribe';
 
 export interface SxIntrospectionTransformOptions {
   readonly file: ts.SourceFile;
@@ -8,35 +12,71 @@ export interface SxIntrospectionTransformOptions {
   readonly enabled: boolean;
 }
 
+function isStreamixModule(node: ts.Expression): boolean {
+  return ts.isStringLiteral(node) && /^@epikodelabs\/streamix(?:\/|$)/.test(node.text);
+}
+
+/** @internal Recognizes the Streamix hook inserted around a factory call. */
+export function isStreamixDebugCall(call: ts.CallExpression): boolean {
+  const callee = call.expression;
+  if (!call.arguments.length || !ts.isIdentifier(callee) || !/^__streamixDebug_*$/.test(callee.text)) return false;
+
+  const symbol = getLexicalChecker(callee.getSourceFile()).getSymbolAtLocation(callee);
+  return symbol?.declarations?.some(declaration => {
+    if (!ts.isImportSpecifier(declaration) || declaration.isTypeOnly ||
+        (declaration.propertyName ?? declaration.name).text !== debugHook) return false;
+
+    const clause = declaration.parent.parent;
+    const { moduleSpecifier } = clause.parent;
+    return !clause.isTypeOnly && ts.isStringLiteral(moduleSpecifier) && moduleSpecifier.text === '@epikodelabs/streamix';
+  }) ?? false;
+}
+
 /** Inserts metadata around original calls without reprinting or re-evaluating them. */
 export function instrumentStreamixSource({ file, checker, sourcePath, enabled }: SxIntrospectionTransformOptions): string {
   if (!enabled) return file.text;
-  let helper = '__sxDebug';
-  let subscribeHelper = '__sxSubscribe';
-  while (new RegExp('\\b(' + helper + '|' + subscribeHelper + ')\\b').test(file.text)) { helper += '_'; subscribeHelper += '_'; }
+  const identifiers = new Set<string>();
+  const collectIdentifiers = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) identifiers.add(node.text);
+    ts.forEachChild(node, collectIdentifiers);
+  };
+  collectIdentifiers(file);
+  const availableName = (name: string): string => {
+    while (identifiers.has(name)) name += '_';
+    return name;
+  };
+  const helper = availableName(debugHook);
+  const subscribeHelper = availableName(subscribeHook);
   let usesDebug = false;
   let usesSubscribe = false;
   const removals = new Map<number, number>();
   const inserts = new Map<number, string[]>();
-  const insert = (offset: number, text: string) => inserts.set(offset, [...inserts.get(offset) ?? [], text]);
+  const insert = (offset: number, text: string) => {
+    const edits = inserts.get(offset);
+    if (edits) edits.push(text);
+    else inserts.set(offset, [text]);
+  };
+  const sourceFileName = sourcePath.replace(/\\/g, '/');
   const location = (node: ts.Node) => {
     const position = file.getLineAndCharacterOfPosition(node.getStart(file));
-    return { file: sourcePath.replace(/\\/g, '/'), line: position.line + 1, column: position.character + 1 };
+    return { file: sourceFileName, line: position.line + 1, column: position.character + 1 };
+  };
+  const discriminatorType = (type: ts.Type, node: ts.Node): string | undefined => {
+    const discriminator = type.getProperty('type');
+    return discriminator && checker.typeToString(checker.getTypeOfSymbolAtLocation(discriminator, node));
   };
   function imported(node: ts.Expression): string | undefined {
     const symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(node) ? node.name : node);
     if (!symbol) return undefined;
     for (const declaration of symbol.declarations ?? []) {
-      if (ts.isImportSpecifier(declaration)) {
-        const module = declaration.parent.parent.parent.moduleSpecifier;
-        if (ts.isStringLiteral(module) && /^@epikodelabs\/streamix(?:\/|$)/.test(module.text)) return (declaration.propertyName ?? declaration.name).text;
+      if (ts.isImportSpecifier(declaration) && isStreamixModule(declaration.parent.parent.parent.moduleSpecifier)) {
+        return (declaration.propertyName ?? declaration.name).text;
       }
     }
     if (ts.isPropertyAccessExpression(node)) {
       const namespace = checker.getSymbolAtLocation(node.expression);
       if (namespace?.declarations?.some(declaration => ts.isNamespaceImport(declaration) &&
-        ts.isStringLiteral(declaration.parent.parent.moduleSpecifier) &&
-        /^@epikodelabs\/streamix(?:\/|$)/.test(declaration.parent.parent.moduleSpecifier.text))) return node.name.text;
+        isStreamixModule(declaration.parent.parent.moduleSpecifier))) return node.name.text;
     }
     return undefined;
   }
@@ -85,6 +125,18 @@ export function instrumentStreamixSource({ file, checker, sourcePath, enabled }:
       ...(contextInfo.member && contextInfo.bound ? { field: contextInfo.binding } : {}), ...site };
   }
 
+  function factoryKind(node: ts.CallExpression, factory: string): string | undefined {
+    const type = checker.getTypeAtLocation(node);
+    const runtimeKind = discriminatorType(type, node);
+    if (factory === 'scope' || runtimeKind === '"scope"') return 'scope';
+    if (['pipe', 'flow', 'fromIterator'].includes(factory)) return 'flow';
+    if (factory === 'derived') return 'derived';
+    if (factory === 'atom') return 'atom';
+    if (runtimeKind === '"operator"') return 'operator';
+    if (type.getProperty('subscribe') && (runtimeKind === '"source"' || type.getProperty('value'))) return 'source';
+    return undefined;
+  }
+
   function members(config: ts.ObjectLiteralExpression, parent: string): Record<string, unknown> {
     const result: Record<string, unknown> = {};
     for (const property of config.properties) {
@@ -92,67 +144,69 @@ export function instrumentStreamixSource({ file, checker, sourcePath, enabled }:
       const key = ts.isIdentifier(property.name) || ts.isStringLiteral(property.name) ? property.name.text : property.name.getText(file);
       const name = parent + '.' + key;
       const initializer = ts.isPropertyAssignment(property) ? property.initializer : property.name;
-      const factory = ts.isCallExpression(initializer) ? imported(initializer.expression) : undefined;
-      const kind = ts.isObjectLiteralExpression(initializer) || factory === 'scope' ? 'scope'
-        : ['derived', 'derivedExpr'].includes(factory ?? '') || ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer) ? 'derived'
-        : ['flow', 'flowExpr', 'pipe', 'pipeExpr', 'fromIterator'].includes(factory ?? '') ? 'flow' : 'atom';
+      let kind: string | undefined;
+      if (ts.isCallExpression(initializer)) {
+        const factory = imported(initializer.expression);
+        if (factory) {
+          kind = factory === 'derivedExpr' ? 'derived'
+            : factory === 'pipeExpr' || factory === 'flowExpr' ? 'flow'
+            : factoryKind(initializer, factory);
+        }
+      }
+      kind ??= ts.isObjectLiteralExpression(initializer) ? 'scope'
+        : ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer) ? 'derived' : 'atom';
       result[key] = { kind, name, ...location(property), ...(ts.isObjectLiteralExpression(initializer) ? { members: members(initializer, name) } : {}) };
     }
     return result;
   }
+  function instrumentSubscription(node: ts.CallExpression) {
+    const callee = node.expression;
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'subscribe') return;
+    const receiver = callee.expression;
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
+    if (!type.getProperty('subscribe')) return;
+    const names = discriminatorType(type, receiver)?.split(/\s*\|\s*/);
+    // Readonly source wrappers and optional receivers can have these discriminators too.
+    if (!names?.every(name => name === '"atom"' || name === '"source"' || name === '"flow"' || name === 'undefined')) return;
+
+    const metadata = { ...metadataFor(node, 'subscription', 'subscribe'), ...location(callee.name) };
+    insert(receiver.getStart(file), subscribeHelper + '(');
+    insert(receiver.end, ', ' + JSON.stringify(metadata) + ')');
+    removals.set(receiver.end, callee.end - receiver.end);
+    // Keep the short circuit for a?.subscribe() and a?.b.subscribe().
+    // For a.subscribe?.(), the original call's ?. remains in place.
+    if (ts.isOptionalChain(callee) && !node.questionDotToken) insert(callee.end, '?.');
+    usesSubscribe = true;
+  }
+
+  function scopeConfig(node: ts.CallExpression): ts.ObjectLiteralExpression | undefined {
+    let config: ts.Expression | undefined = node.arguments[0];
+    if (config && (ts.isArrowFunction(config) || ts.isFunctionExpression(config))) {
+      const body = config.body;
+      config = ts.isBlock(body) ? body.statements.find(ts.isReturnStatement)?.expression : body;
+    }
+    while (config && ts.isParenthesizedExpression(config)) config = config.expression;
+    return config && ts.isObjectLiteralExpression(config) ? config : undefined;
+  }
+
+  function instrumentFactory(node: ts.CallExpression) {
+    const factory = imported(node.expression);
+    if (!factory) return;
+    const kind = factoryKind(node, factory);
+    if (!kind) return;
+
+    const base = metadataFor(node, kind, factory);
+    const config = kind === 'scope' ? scopeConfig(node) : undefined;
+    const metadata = config ? { ...base, members: members(config, base.name) } : base;
+    insert(node.getStart(file), helper + '(');
+    insert(node.end, ', ' + JSON.stringify(metadata) + ')');
+    usesDebug = true;
+  }
+
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-        if (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'subscribe') {
-        const receiver = node.expression.expression;
-        const type = checker.getNonNullableType(checker.getTypeAtLocation(receiver));
-        const discriminator = type.getProperty('type');
-        const subscribe = type.getProperty('subscribe');
-        const names = discriminator
-          ? checker.typeToString(checker.getTypeOfSymbolAtLocation(discriminator, receiver)).split(/\s*\|\s*/) : [];
-        // Only known Streamix-compatible discriminators, not arbitrary objects
-        // that happen to have a subscribe() method. Readonly source wrappers
-        // and optional receivers are eligible too.
-        if (subscribe && names.length > 0 && names.every(name =>
-          name === '"atom"' || name === '"source"' || name === '"flow"' || name === 'undefined')) {
-          const metadata = { ...metadataFor(node, 'subscription', 'subscribe'), ...location(node.expression.name) };
-          insert(receiver.getStart(file), subscribeHelper + '(');
-          insert(receiver.end, ', ' + JSON.stringify(metadata) + ')');
-          removals.set(receiver.end, node.expression.end - receiver.end);
-          // Keep the short circuit for a?.subscribe() and a?.b.subscribe().
-          // For a.subscribe?.(), the original call's ?. remains in place.
-          if (ts.isOptionalChain(node.expression) && !node.questionDotToken) {
-            insert(node.expression.end, '?.');
-          }
-          usesSubscribe = true;
-        }
-      }
-      const factory = imported(node.expression);
-      if (factory) {
-        const type = checker.getTypeAtLocation(node);
-        const discriminator = type.getProperty('type');
-        const runtimeKind = discriminator && checker.typeToString(checker.getTypeOfSymbolAtLocation(discriminator, node));
-        // A scope is callable and has Function.apply. Ownership hooks return
-        // that same scope; do not overwrite its metadata as an operator.
-        const kind = factory === 'scope' || runtimeKind === '"scope"' ? 'scope' : ['pipe', 'flow', 'fromIterator'].includes(factory) ? 'flow'
-          : factory === 'derived' ? 'derived' : factory === 'atom' ? 'atom'
-          : type.getProperty('apply') ? 'operator' : type.getProperty('subscribe') && type.getProperty('value') ? 'source' : undefined;
-        if (kind) {
-          const base = metadataFor(node, kind, factory);
-          let config = node.arguments[0];
-          if (config && (ts.isArrowFunction(config) || ts.isFunctionExpression(config))) {
-            const body = config.body;
-            config = ts.isBlock(body) ? body.statements.find(ts.isReturnStatement)?.expression! : body;
-          }
-          while (config && ts.isParenthesizedExpression(config)) config = config.expression;
-          const metadata = { ...base,
-            ...(kind === 'scope' && config && ts.isObjectLiteralExpression(config)
-              ? { members: members(config, base.name) } : {}) };
-          usesDebug = true;
-          insert(node.getStart(file), helper + '(');
-          // Inner calls must close before outer calls ending at the same offset.
-          insert(node.end, ', ' + JSON.stringify(metadata) + ')');
-        }
-      }
+      instrumentSubscription(node);
+      instrumentFactory(node);
     }
     ts.forEachChild(node, visit);
   };
@@ -161,10 +215,13 @@ export function instrumentStreamixSource({ file, checker, sourcePath, enabled }:
   let result = file.text;
   for (const offset of [...inserts.keys()].sort((a, b) => b - a)) {
     const texts = inserts.get(offset)!;
+    // Inner calls must close before outer calls ending at the same offset.
     const text = texts[0].startsWith(', ') ? texts.reverse().join('') : texts.join('');
     result = result.slice(0, offset) + text + result.slice(offset + (removals.get(offset) ?? 0));
   }
-  const imports = [usesDebug ? `__streamixDebug as ${helper}` : '', usesSubscribe ? `__streamixSubscribe as ${subscribeHelper}` : ''].filter(Boolean);
+  const imports: string[] = [];
+  if (usesDebug) imports.push(helper === debugHook ? debugHook : `${debugHook} as ${helper}`);
+  if (usesSubscribe) imports.push(subscribeHelper === subscribeHook ? subscribeHook : `${subscribeHook} as ${subscribeHelper}`);
   const offset = firstStatementAfterPrologue(file)?.getStart(file) ?? 0;
   return result.slice(0, offset) + `import { ${imports.join(', ')} } from '@epikodelabs/streamix';\n` + result.slice(offset);
 }

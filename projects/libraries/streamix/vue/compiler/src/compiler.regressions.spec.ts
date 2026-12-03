@@ -42,7 +42,7 @@ describe('Vue atomRef transport', () => {
     `, `<button @click="send(atomRef(count))">{{ count }}</button>`);
     expectNoError(result);
     expect(result.code).toContain('send(atomRef(count))');
-    expect(result.code).not.toContain('atomRef(__sx_count)');
+    expect(result.code).not.toContain('atomRef(__streamix_count)');
   });
 
   it('keeps scope members as source accessors inside atomRef', () => {
@@ -67,9 +67,9 @@ describe('Vue atomRef transport', () => {
     expectNoError(result);
     // Source positions keep the raw atom; the Vue bridge is never passed.
     expect(result.code).toContain('pipe(count, share())');
-    expect(result.code).not.toContain('pipe(__sx_count');
+    expect(result.code).not.toContain('pipe(__streamix_count');
     // Value positions still use the bridge.
-    expect(result.code).toContain('send(__sx_count)');
+    expect(result.code).toContain('send(__streamix_count)');
   });
 
   it('passes the backing atom for scope members in source positions', () => {
@@ -312,7 +312,7 @@ describe('Vue compiler correctness regressions', () => {
     `, '{{ form.previous }}{{ status }}');
     expectNoError(result);
     expect(result.code).toContain('derived(() => form.value.error)');
-    expect(result.code).toContain('{{ __sx_form.previous }}{{ __sx_status }}');
+    expect(result.code).toContain('{{ __streamix_form.previous }}{{ __streamix_status }}');
   });
   it('bridges dynamic indexes in formulas and templates', () => {
     const result = compile(`
@@ -323,7 +323,7 @@ describe('Vue compiler correctness regressions', () => {
     `, '{{ items[index] }}');
     expectNoError(result);
     expect(result.code).toContain('items.value[index.value]');
-    expect(result.code).toContain('__sx_items[__sx_index]');
+    expect(result.code).toContain('__streamix_items[__streamix_index]');
   });
 
   it('scans directive attributes without interpreting strings inside other attributes', () => {
@@ -335,7 +335,7 @@ describe('Vue compiler correctness regressions', () => {
     expectNoError(result);
     expect(result.code).toContain(`title="keep :count here and :value='literal'"`);
     expect(result.code).toContain("'x :count y'");
-    expect(result.code).toContain(':count="__sx_count"');
+    expect(result.code).toContain(':count="__streamix_count"');
   });
   it('never rewrites derived string literals, comments, or object keys', () => {
     const result = compile(`
@@ -433,9 +433,9 @@ describe('Vue compiler correctness regressions', () => {
       const doubled = derived(() => count * 2);
     `, '{{ doubled }}');
     expectNoError(result);
-    expect(result.code).toContain("const __sx_count = useWritable(count, 'count');");
+    expect(result.code).toContain("const __streamix_count = useWritable(count, 'count');");
     expect(result.code).toContain('const doubled = derived(() => count.value * 2);');
-    expect(result.code).toContain("const __sx_doubled = useIterable(doubled, undefined, 'doubled');");
+    expect(result.code).toContain("const __streamix_doubled = useIterable(doubled, undefined, 'doubled');");
   });
 
   it('adopts cast-wrapped and parenthesized factory initializers', () => {
@@ -447,9 +447,9 @@ describe('Vue compiler correctness regressions', () => {
       const kept = derived(() => count.value + total.value + rate.value);
     `, '{{ kept }}');
     expectNoError(result);
-    expect(result.code).toContain("const __sx_count = useWritable(count, 'count');");
-    expect(result.code).toContain("const __sx_total = useWritable(total, 'total');");
-    expect(result.code).toContain("const __sx_rate = useWritable(rate, 'rate');");
+    expect(result.code).toContain("const __streamix_count = useWritable(count, 'count');");
+    expect(result.code).toContain("const __streamix_total = useWritable(total, 'total');");
+    expect(result.code).toContain("const __streamix_rate = useWritable(rate, 'rate');");
   });
 
   it('lowers atom reads through cast-wrapped derived callbacks', () => {
@@ -475,15 +475,17 @@ describe('Vue compiler correctness regressions', () => {
 
   it('adopts a cast around the introspection wrapper in either nesting order', () => {
     const result = compile(`
-      import { atom, derived } from '@epikodelabs/streamix';
-      declare const __sxDebug: (call: unknown, meta: unknown) => unknown;
-      const first = __sxDebug(atom(1), {}) as ReturnType<typeof atom>;
-      const second = __sxDebug((atom(2)), {}) satisfies unknown;
+      import { atom, derived, __streamixDebug as __streamixDebug_ } from '@epikodelabs/streamix';
+      import { __streamixDebug as __streamixDebug__ } from './other';
+      const first = __streamixDebug_(atom(1), {}) as ReturnType<typeof atom>;
+      const second = __streamixDebug_((atom(2)), {}) satisfies unknown;
+      const unrelated = __streamixDebug__(atom(3), {});
       const kept = derived(() => first.value + second.value);
-    `, '{{ kept }}');
+    `, '{{ kept }}{{ unrelated }}');
     expectNoError(result);
-    expect(result.code).toContain("const __sx_first = useWritable(first, 'first');");
-    expect(result.code).toContain("const __sx_second = useWritable(second, 'second');");
+    expect(result.code).toContain("const __streamix_first = useWritable(first, 'first');");
+    expect(result.code).toContain("const __streamix_second = useWritable(second, 'second');");
+    expect(result.code).toContain('{{ unrelated }}');
   });
 
   it('uses the generated scope bridge identifier within an assignment RHS', () => {
@@ -492,8 +494,8 @@ describe('Vue compiler correctness regressions', () => {
       const state = scope({ count: 0 });
     `, '<button @click="state.count = state.count + 1" />');
     expectNoError(result);
-    expect(result.code).toContain('state.set(\'count\', __sx_000073000074000061000074000065_00006300006f00007500006e000074 + 1)');
-    expect(result.code).not.toContain('__sx_state_count');
+    expect(result.code).toContain('state.set(\'count\', __streamix_000073000074000061000074000065_00006300006f00007500006e000074 + 1)');
+    expect(result.code).not.toContain('__streamix_state_count');
   });
 
   it('handles multiple statements within Vue event handlers', () => {
@@ -562,7 +564,7 @@ describe('Vue compiler correctness regressions', () => {
       const count = atom(1);
     `, '<widget :data="{ count }" />');
     expectNoError(result);
-    expect(result.code).toContain(':data="{ count: __sx_count }"');
+    expect(result.code).toContain(':data="{ count: __streamix_count }"');
   });
 
   it('does not duplicate pre-existing unaliased imports from the Vue bridge', () => {
@@ -607,8 +609,8 @@ describe('Vue compiler correctness regressions', () => {
       const html = atom('<strong>Ready</strong>');
     `, '<p v-text="text"></p><div v-html="html"></div>');
     expectNoError(result);
-    expect(result.code).toContain('v-text="__sx_text"');
-    expect(result.code).toContain('v-html="__sx_html"');
+    expect(result.code).toContain('v-text="__streamix_text"');
+    expect(result.code).toContain('v-html="__streamix_html"');
   });
 
   it('rejects v-model member mutation of an object-valued atom', () => {
@@ -690,7 +692,7 @@ describe('Vue compiler correctness regressions', () => {
     const result = compile(`
       import { atom } from '@epikodelabs/streamix';
       const count = atom(0);
-      const __sx_count = 'author value';
+      const __streamix_count = 'author value';
     `, '{{ count }}');
     expect(result.diagnostics.some(item => item.message.includes('collides'))).toBeTrue();
   });
@@ -702,7 +704,7 @@ describe('Vue compiler correctness regressions', () => {
       const state = scope({ count: 0 });
     `, '<button @click="state.count = state.count + increment" />');
     expectNoError(result);
-    expect(result.code).toContain(' + __sx_increment)');
+    expect(result.code).toContain(' + __streamix_increment)');
   });
 
   it('does not rewrite a v-for alias that shadows a reactive binding', () => {
@@ -712,9 +714,9 @@ describe('Vue compiler correctness regressions', () => {
       const items = atom(['a', 'b']);
     `, '<ul><li v-for="item in items">{{ item }}</li></ul>');
     expectNoError(result);
-    expect(result.code).toContain('v-for="item in __sx_items"');
+    expect(result.code).toContain('v-for="item in __streamix_items"');
     expect(result.code).toContain('{{ item }}');
-    expect(result.code).not.toContain('{{ __sx_item }}');
+    expect(result.code).not.toContain('{{ __streamix_item }}');
   });
 
   it('does not lower a v-for alias that shadows a scope name as scope usage', () => {
@@ -724,7 +726,7 @@ describe('Vue compiler correctness regressions', () => {
       const rows = atom([{ title: 'a' }]);
     `, '<div v-for="state in rows">{{ state.title }}</div>');
     expectNoError(result);
-    expect(result.code).toContain('v-for="state in __sx_rows"');
+    expect(result.code).toContain('v-for="state in __streamix_rows"');
     expect(result.code).toContain('{{ state.title }}');
     expect(result.bridgedScopes).toEqual({});
   });
@@ -737,11 +739,11 @@ describe('Vue compiler correctness regressions', () => {
       const groups = atom([{ name: 'g', rows: [{ name: 'r' }] }]);
     `, '<section v-for="group in groups"><span v-for="row in group.rows">{{ group.name }} {{ row.name }}</span></section>');
     expectNoError(result);
-    expect(result.code).toContain('v-for="group in __sx_groups"');
+    expect(result.code).toContain('v-for="group in __streamix_groups"');
     expect(result.code).toContain('v-for="row in group.rows"');
     expect(result.code).toContain('{{ group.name }} {{ row.name }}');
-    expect(result.code).not.toContain('__sx_group.name');
-    expect(result.code).not.toContain('__sx_row.name');
+    expect(result.code).not.toContain('__streamix_group.name');
+    expect(result.code).not.toContain('__streamix_row.name');
   });
 
   it('tracks destructured v-for aliases through nested patterns', () => {
@@ -752,10 +754,10 @@ describe('Vue compiler correctness regressions', () => {
       const rows = atom([{ id: 1, name: 'a' }]);
     `, '<li v-for="{ id, name: title } in rows">{{ id }} {{ title }}</li>');
     expectNoError(result);
-    expect(result.code).toContain('v-for="{ id, name: title } in __sx_rows"');
+    expect(result.code).toContain('v-for="{ id, name: title } in __streamix_rows"');
     expect(result.code).toContain('{{ id }} {{ title }}');
-    expect(result.code).not.toContain('{{ __sx_id }}');
-    expect(result.code).not.toContain('{{ __sx_name }}');
+    expect(result.code).not.toContain('{{ __streamix_id }}');
+    expect(result.code).not.toContain('{{ __streamix_name }}');
   });
 
   it('does not rewrite values bound by slot props', () => {
@@ -767,8 +769,8 @@ describe('Vue compiler correctness regressions', () => {
     expectNoError(result);
     expect(result.code).toContain('v-slot="{ count }"');
     expect(result.code).toContain('{{ count }}');
-    expect(result.code).toContain('{{ __sx_label }}');
-    expect(result.code).not.toContain('{{ __sx_count }}');
+    expect(result.code).toContain('{{ __streamix_label }}');
+    expect(result.code).not.toContain('{{ __streamix_count }}');
   });
 
   it('does not rewrite values bound by the v-slot shorthand', () => {
@@ -780,8 +782,8 @@ describe('Vue compiler correctness regressions', () => {
     expectNoError(result);
     expect(result.code).toContain('#default="{ count }"');
     expect(result.code).toContain('{{ count }}');
-    expect(result.code).toContain('{{ __sx_label }}');
-    expect(result.code).not.toContain('{{ __sx_count }}');
+    expect(result.code).toContain('{{ __streamix_label }}');
+    expect(result.code).not.toContain('{{ __streamix_count }}');
   });
 
   it('does not rewrite handler parameters or inline declarations', () => {
@@ -793,8 +795,8 @@ describe('Vue compiler correctness regressions', () => {
     expectNoError(result);
     expect(result.code).toContain('@click="(count) => log(count)"');
     expect(result.code).toContain('@click="() => { const count = 2; return count; }"');
-    expect((result.code.match(/\{\{ __sx_count \}\}/g) ?? []).length).toBe(2);
-    expect(result.code).not.toContain('log(__sx_count)');
+    expect((result.code.match(/\{\{ __streamix_count \}\}/g) ?? []).length).toBe(2);
+    expect(result.code).not.toContain('log(__streamix_count)');
   });
 
   it('keeps source member APIs raw inside derived callbacks', () => {
@@ -830,8 +832,8 @@ describe('Vue compiler correctness regressions', () => {
     expectNoError(result);
     expect(result.code).toContain('@click="count.set(count.value + 1)"');
     expect(result.code).toContain('{{ count.safeValue }}');
-    expect(result.code).toContain('{{ __sx_count }}');
-    expect(result.code).not.toContain('__sx_count.set');
+    expect(result.code).toContain('{{ __streamix_count }}');
+    expect(result.code).not.toContain('__streamix_count.set');
   });
 
 });
@@ -875,7 +877,7 @@ describe('Vue production regression gates', () => {
     expectNoError(result);
     expect(result.sourceMap?.version).toBe(3);
     expect(result.sourceMap?.sourcesContent).toEqual([source]);
-    const positions = [...result.code.matchAll(/\{\{ __sx_count \}\}/g)].map(match => match.index! + 3);
+    const positions = [...result.code.matchAll(/\{\{ __streamix_count \}\}/g)].map(match => match.index! + 3);
     const original = [...source.matchAll(/\{\{ count \}\}/g)].map(match => match.index! + 3);
     expect(positions.length).toBe(2);
     for (let index = 0; index < positions.length; index++) {

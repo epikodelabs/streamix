@@ -297,7 +297,7 @@ describe('Vue SFC compiler named formulas and writes', () => {
     </script><template><p>{{ state.x + count }}</p></template>`);
     expect(valid.diagnostics).toEqual([]);
     expect(valid.bridgedScopes).toEqual({ state: ['x'] });
-    expect(valid.code).toContain('__sx_count');
+    expect(valid.code).toContain('__streamix_count');
     for (const members of ['get x() { return 1; }', '...base', '[key]: 1']) {
       const invalid = transformVueSfc(`<script setup lang="ts">
         import { scope } from '@epikodelabs/streamix';

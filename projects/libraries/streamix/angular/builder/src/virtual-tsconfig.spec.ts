@@ -122,7 +122,7 @@ describe('Angular virtual tsconfig ownership', () => {
       await write('app.ts', parent('card'));
       await generateProject({ workspaceRoot: root, sourceRoot });
       const projected = await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8');
-      expect(projected).toContain('@if (this.__sxRead(0, this.ready))');
+      expect(projected).toContain('@if (this.__streamixRead(0, this.ready))');
       expect(projected).not.toContain('data-sx-block');
       await write('app.ts', parent('unrelated'));
       await generateProject({ workspaceRoot: root, sourceRoot });
@@ -138,7 +138,7 @@ describe('Angular virtual tsconfig ownership', () => {
       `);
       await generateProject({ workspaceRoot: root, sourceRoot });
       const moduleProjected = await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8');
-      expect(moduleProjected).toContain('@if (this.__sxRead(0, this.ready))');
+      expect(moduleProjected).toContain('@if (this.__streamixRead(0, this.ready))');
       expect(moduleProjected).not.toContain('data-sx-block');
     } finally {
       await rm(root, { recursive: true, force: true });

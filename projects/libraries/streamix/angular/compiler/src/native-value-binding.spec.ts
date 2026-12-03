@@ -44,7 +44,7 @@ describe('native .value binding ownership', () => {
   it('tracks reactive value bindings in projected content through Angular', () => {
     const result = transformAngularComponentTemplate('<app-card><input [value]="$any(count.value)"></app-card>',
       'native.html', options);
-    expect(result.template).toBe('<app-card><input [value]="$any(this.__sxRead(0, this.count))"></app-card>');
+    expect(result.template).toBe('<app-card><input [value]="$any(this.__streamixRead(0, this.count))"></app-card>');
     expect(result.bindingCount).toBe(0);
     expect(result.angularSourceFields).toEqual(['count']);
   });
