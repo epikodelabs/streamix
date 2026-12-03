@@ -4,7 +4,7 @@ import { transformVueSfc } from './compiler';
 function bridge(scope: string, path: string): string {
   const encode = (value: string): string =>
     [...value].map(char => char.codePointAt(0)!.toString(16).padStart(6, '0')).join('');
-  return `__sx_${encode(scope)}_${encode(path)}`;
+  return `__streamix_${encode(scope)}_${encode(path)}`;
 }
 
 describe('Vue SFC compiler scope member classification', () => {

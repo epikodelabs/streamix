@@ -2,7 +2,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from 'entities/lib/decode
 import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import { applyMappedEdits, insertMappedText, createVueSourceMap, type MappedEdit, type VueSourceMap } from './source-map';
-import { SOURCE_API_MEMBERS, formatStreamixDiagnostics, findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, objectValueMembers, resolveNamedFormula, staticFieldPath, type StreamixDiagnostic } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, formatStreamixDiagnostics, findAssignmentTarget, findCallbackLogArguments, findLocalFormulaCallbacks, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, isStreamixDebugCall, objectValueMembers, resolveNamedFormula, staticFieldPath, type StreamixDiagnostic } from '@epikodelabs/streamix/compiler';
 
 export type VueSfcDiagnostic = StreamixDiagnostic;
 
@@ -64,7 +64,7 @@ interface ScopeMemberRead {
 
 const STREAMIX_MODULE = /^@epikodelabs\/streamix(?:\/|$)/;
 const FACTORY_NAMES = new Set<ReactiveDeclaration['kind']>(['atom', 'derived', 'flow', 'scope']);
-const BRIDGE_PREFIX = '__sx_';
+const BRIDGE_PREFIX = '__streamix_';
 /** Composables the compiler emits; the import inserter only ships used ones. */
 const BRIDGE_COMPOSABLES = new Set(['useIterable', 'useScope', 'useScopeMember', 'useWritable']);
 const WRITE_ATOM_FIELD = '__streamixWriteAtomField';
@@ -1204,17 +1204,13 @@ function collectReactiveDeclarations(
 }
 
 /**
- * The instrumenting builders wrap factory calls in `__sxDebug(call, metadata)`
+ * The instrumenting builders wrap factory calls in `__streamixDebug(call, metadata)`
  * (the alias grows trailing underscores on name collisions). Adoption and
  * bridge spans key on the factory call, never on the wrapper around it.
  */
 function unwrapIntrospectionWrapper(call: ts.CallExpression): ts.Expression {
-  const callee = call.expression;
-  if (ts.isIdentifier(callee) && /^__sxDebug_*$/.test(callee.text) && call.arguments.length > 0) {
-    const inner = call.arguments[0];
-    return unwrapCast(inner);
-  }
-  return call;
+  const [inner] = call.arguments;
+  return inner && isStreamixDebugCall(call) ? unwrapCast(inner) : call;
 }
 
 /** Finds bare reactive identifiers in template expressions, excluding scope paths. */

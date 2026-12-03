@@ -168,8 +168,8 @@ export declare const status: AtomLike<string>;`);
           expect(await snapshot()).toEqual(reactive);
           if (introspection) {
             expect(reactive['main.ts']).toContain('introspection/activate');
-            expect(reactive[files[0]]).toContain('__sxDebug');
-            if (name === 'vue') expect(reactive['Counter.vue']).toContain('__sxDebug');
+            expect(reactive[files[0]]).toContain('__streamixDebug');
+            if (name === 'vue') expect(reactive['Counter.vue']).toContain('__streamixDebug');
           }
         } finally { await rm(root, { recursive: true, force: true }); }
       });

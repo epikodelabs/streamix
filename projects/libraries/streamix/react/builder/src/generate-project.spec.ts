@@ -178,8 +178,8 @@ describe("React Angular-hosted source generation", () => {
       const virtualRoot = await generateReactProject(root, sourceRoot, true);
       const generated = await readFile(generatedPath, "utf8");
       expect(generated).toContain("introspection/activate");
-      expect(generated).toContain("__sxMount();");
-      expect(generated).toContain("__sxDebug(atom(0)");
+      expect(generated).toContain("__streamixMount();");
+      expect(generated).toContain("__streamixDebug(atom(0)");
       expect(generated.indexOf("introspection/activate")).toBeLessThan(generated.indexOf("export const count"));
       const fullMap = await readFile(`${generatedPath}.map`, "utf8");
       expect(JSON.parse(fullMap).sources).toEqual([`${sourceRoot}/main.tsx`]);
@@ -425,7 +425,7 @@ describe("React Angular-hosted source generation", () => {
       await writeFile(join(source, "helper.ts"), helper);
       const virtualRoot = await generateReactProject(root, sourceRoot, true);
       expect(await readFile(join(virtualRoot, "main.tsx"), "utf8")).toContain("introspection/activate");
-      expect(await readFile(join(virtualRoot, "helper.ts"), "utf8")).not.toContain("__sxDebug");
+      expect(await readFile(join(virtualRoot, "helper.ts"), "utf8")).not.toContain("__streamixDebug");
     } finally {
       await rm(root, { force: true, recursive: true });
     }

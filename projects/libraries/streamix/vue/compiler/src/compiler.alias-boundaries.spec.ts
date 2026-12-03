@@ -61,7 +61,7 @@ describe('framework nested alias boundaries', () => {
     const result = transformAngularComponentTemplate('@let alias = count; <p>{{ alias }}</p>', 'alias.html', {
       resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
     });
-    expect(result.template).toBe('@let alias = this.__sxRead(0, this.count); <p>{{ alias }}</p>');
+    expect(result.template).toBe('@let alias = this.__streamixRead(0, this.count); <p>{{ alias }}</p>');
     expect(result.angularSourceFields).toEqual(['count']);
   });
 });

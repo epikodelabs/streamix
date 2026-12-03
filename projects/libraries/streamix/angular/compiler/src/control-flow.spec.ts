@@ -24,8 +24,8 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[disabled]="__sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined"');
-    expect(result.template).toContain('{{ __sxViewSource.ready([count]) ? (__sxViewSource.read(count)) : undefined }}');
+    expect(result.template).toContain('[disabled]="__streamixViewSource.ready([count]) ? (__streamixViewSource.read(count)) : undefined"');
+    expect(result.template).toContain('{{ __streamixViewSource.ready([count]) ? (__streamixViewSource.read(count)) : undefined }}');
     expect(result.setup).toContain('ɵsxProperty');
     expect(result.setup).toContain('ɵsxTextNode');
   });
@@ -81,7 +81,7 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
     expect(result.structuralBlockCount).toBe(0);
-    expect(result.template).toContain("*ngFor=\"let item of this.__sxRead(0, this.model.get('items'))\"");
+    expect(result.template).toContain("*ngFor=\"let item of this.__streamixRead(0, this.model.get('items'))\"");
     expect(result.template).toContain('{{ heading.name }} {{ item.name }}');
   });
 
@@ -127,7 +127,7 @@ describe('standard Angular atom templates', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(valueMethod.template).toContain('__sxViewSource.read(items).length');
+    expect(valueMethod.template).toContain('__streamixViewSource.read(items).length');
     expect(valueMethod.template).not.toContain('items.value.value');
   });
 
@@ -141,8 +141,8 @@ describe('standard Angular atom templates', () => {
       },
     );
     expect(result.bindingCount).toBe(1);
-    expect(result.template).toContain('__sxViewSource.read(form).error');
-    expect(result.template).toContain('__sxViewSource.read(form)["previous"]');
+    expect(result.template).toContain('__streamixViewSource.read(form).error');
+    expect(result.template).toContain('__streamixViewSource.read(form)["previous"]');
   });
 
   it('lowers a pure @switch block with literal cases and a default', () => {
@@ -169,8 +169,8 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
     expect(result.structuralBlockCount).toBe(0);
-    expect(result.template).toContain("@switch (this.__sxRead(0, this.model.get('status')))");
-    expect(result.template).toContain("@case (this.__sxRead(1, this.model.get('message')))");
+    expect(result.template).toContain("@switch (this.__streamixRead(0, this.model.get('status')))");
+    expect(result.template).toContain("@case (this.__streamixRead(1, this.model.get('message')))");
   });
 
   it('tracks atom reads inside blocks containing Angular components', () => {
@@ -180,8 +180,8 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
     expect(result.structuralBlockCount).toBe(0);
-    expect(result.template).toContain("@if (this.__sxRead(0, this.model.get('ready')))");
-    expect(result.template).toContain("[label]=\"this.__sxRead(1, this.model.get('message'))\"");
+    expect(result.template).toContain("@if (this.__streamixRead(0, this.model.get('ready')))");
+    expect(result.template).toContain("[label]=\"this.__streamixRead(1, this.model.get('message'))\"");
   });
 
   it('does not reinterpret atom-like static text in a structural block', () => {
@@ -510,7 +510,7 @@ describe('standard Angular atom templates', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[class.active]="__sxViewSource.ready([count]) ? (__sxViewSource.read(count) > 3) : undefined"');
+    expect(result.template).toContain('[class.active]="__streamixViewSource.ready([count]) ? (__streamixViewSource.read(count) > 3) : undefined"');
     expect(result.setup).toContain(
       'ɵsxClassExpression(table, 0, node0, "active", [ctx.count], () => ɵsxViewSource.read(ctx.count) > 3)',
     );
@@ -526,7 +526,7 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('ɵsxClass(table, 0, node0, "active", ctx.count');
     expect(result.setup).toContain('ɵsxViewSource.read(ctx.widths)[0]');
     expect(result.template).toContain('[style.height.px]="nativeHeight"');
-    expect(result.template).toContain('__sxViewSource.read(count) &amp;&amp; __sxViewSource.read(widths)[0]');
+    expect(result.template).toContain('__streamixViewSource.read(count) &amp;&amp; __streamixViewSource.read(widths)[0]');
   });
 
   it('compiles a compound native attribute binding', () => {
@@ -537,7 +537,7 @@ describe('standard Angular atom templates', () => {
     );
 
     expect(result.template).toContain(
-      '[attr.aria-label]="__sxViewSource.ready([count, total]) ? (__sxViewSource.read(count) + __sxViewSource.read(total)) : undefined"',
+      '[attr.aria-label]="__streamixViewSource.ready([count, total]) ? (__streamixViewSource.read(count) + __streamixViewSource.read(total)) : undefined"',
     );
     expect(result.setup).toContain('ɵsxAttributeExpression');
   });

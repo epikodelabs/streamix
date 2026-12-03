@@ -72,7 +72,7 @@ export function injectIntrospectionActivation(code: string, fileName = 'entry.ts
       ts.forEachChild(node, visit);
     };
     visit(file);
-    mount = '__sxMount';
+    mount = '__streamixMount';
     while (identifiers.has(mount)) mount += '_';
     imports += `import { mountStreamixInspector as ${mount} } from '${inspector}';\n`;
   }

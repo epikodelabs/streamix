@@ -146,10 +146,10 @@ The compiler keeps authored sources intact and adds Vue-facing bridge names:
 const count = atom(0);
 
 // Conceptual generated bridge
-const __sx_count = useWritable(count);
+const __streamix_count = useWritable(count);
 ```
 
-The template reads `__sx_count` internally, while authored script continues to
+The template reads `__streamix_count` internally, while authored script continues to
 use the raw `count` atom. Generated names are implementation details; do not
 import or reference them directly.
 

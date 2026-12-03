@@ -46,7 +46,7 @@ describe('Angular pending SSR markup', () => {
     );
     class PendingFixture {
       readonly count = atom<string>();
-      readonly __sxViewSource = ɵsxViewSource;
+      readonly __streamixViewSource = ɵsxViewSource;
     }
     Component({ selector: 'sx-pending', standalone: true, template: compiled.template })(PendingFixture);
     const html = await renderApplication(context => bootstrapApplication(PendingFixture, {
@@ -68,7 +68,7 @@ describe('Angular pending SSR markup', () => {
       { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
     );
     class ReadyFixture {
-      readonly __sxViewSource = ɵsxViewSource;
+      readonly __streamixViewSource = ɵsxViewSource;
       readonly count = atom('ready');
     }
     Component({ selector: 'sx-ready', standalone: true, template: compiled.template })(ReadyFixture);
@@ -95,7 +95,7 @@ describe('Angular pending SSR markup', () => {
       handleError(error: unknown): void { handled.push(error); }
     }
     class FailedFixture {
-      readonly __sxViewSource = ɵsxViewSource;
+      readonly __streamixViewSource = ɵsxViewSource;
       readonly count = atom<string>('stale', { terminateOnError: true });
       constructor() {
         this.count.fail(new Error('source failed'));
@@ -127,7 +127,7 @@ describe('Angular pending SSR markup', () => {
         resolveReactiveSource: path => path === 'count' ? 'count' : undefined,
       });
       class CompletedFixture {
-        readonly __sxViewSource = ɵsxViewSource;
+        readonly __streamixViewSource = ɵsxViewSource;
         readonly count = completed;
       }
       Component({ selector: 'sx-completed', standalone: true, template: compiled.template })(CompletedFixture);

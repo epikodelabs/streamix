@@ -24,7 +24,7 @@ npm run bench:angular:serve
 ```
 
 Open the printed URL. `browser-runner.ts` prints a console table and writes the
-complete JSON result to the page and to `window.__SX_BENCHMARK_RESULTS__`.
+complete JSON result to the page and to `window.__streamixBenchmarkResults__`.
 
 ```text
 ?samples=11&warmup=4&scalar=100000&coalesced=10000&rows=1000&reorders=1000

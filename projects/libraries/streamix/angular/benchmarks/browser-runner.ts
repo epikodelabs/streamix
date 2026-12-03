@@ -79,8 +79,8 @@ function render(run: BrowserBenchmarkRun): void {
   }
 
   (globalThis as typeof globalThis & {
-    __SX_BENCHMARK_RESULTS__?: BrowserBenchmarkRun;
-  }).__SX_BENCHMARK_RESULTS__ = run;
+    __streamixBenchmarkResults__?: BrowserBenchmarkRun;
+  }).__streamixBenchmarkResults__ = run;
 }
 
 queueMicrotask(() => render(runBrowserBenchmarks()));

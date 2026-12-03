@@ -94,7 +94,7 @@ async function readResults(page, url) {
   const deadline = performance.now() + BROWSER_TIMEOUT_MS;
   const read = async () => {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: BROWSER_TIMEOUT_MS });
-    const result = await page.waitForFunction(() => globalThis.__SX_BENCHMARK_RESULTS__, undefined, {
+    const result = await page.waitForFunction(() => globalThis.__streamixBenchmarkResults__, undefined, {
       timeout: Math.max(1, deadline - performance.now()),
     });
     return result.jsonValue();

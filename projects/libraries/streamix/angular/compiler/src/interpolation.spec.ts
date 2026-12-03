@@ -1,7 +1,7 @@
 import { ASTWithSource, parseTemplate, TmplAstElement } from '@angular/compiler';
 import { transformAngularComponentTemplate } from './build-transform';
 import { parseSxTemplate } from './angular-template-parser';
-import { rewriteSxTextExpression } from './text-expression';
+import { analyzeSxExpression, rewriteSxTextExpression } from './text-expression';
 
 describe('Angular interpolation combinations', () => {
   const resolveReactiveSource = (path: string) => ({
@@ -40,6 +40,13 @@ describe('Angular interpolation combinations', () => {
     expect(result.setup).not.toContain('ctx.this');
     expect(rewriteSxTextExpression('this.count.value + this.other.value'))
       .toBe('ctx.count.value + ctx.other.value');
+  });
+
+  it('keeps short reactive reads and authored identifiers distinct during analysis', () => {
+    expect(analyzeSxExpression('a.value - b.value.length')).toEqual(jasmine.objectContaining({
+      mode: 'expression', dependencies: ['a', 'b'],
+    }));
+    expect(analyzeSxExpression('a.value + __streamix0')?.mode).toBe('unsupported');
   });
 
   it('supports literal, repeated and quoted-brace interpolation runs', () => {
@@ -97,8 +104,8 @@ describe('Angular interpolation combinations', () => {
     expect(node.inputs.map(input => input.name)).toEqual(['title']);
     const expression = (node.inputs[0].value as ASTWithSource).source;
     expect(expression).toContain('Items & totals: ');
-    expect(expression).toContain('__sxViewSource.read(count)');
-    expect(expression).toContain('__sxViewSource.read(other)');
+    expect(expression).toContain('__streamixViewSource.read(count)');
+    expect(expression).toContain('__streamixViewSource.read(other)');
   });
 
   it('preserves child elements between independent text bindings', () => {
@@ -128,13 +135,13 @@ describe('Angular interpolation combinations', () => {
 
   it('retains sanitizer boundaries for interpolated URLs', () => {
     const result = compile('<a href="{{ count }}">link</a>');
-    expect(result.template).toBe('<a href="{{ this.__sxRead(0, this.count) }}">link</a>');
+    expect(result.template).toBe('<a href="{{ this.__streamixRead(0, this.count) }}">link</a>');
     expect(result.bindingCount).toBe(0);
   });
 
   it('tracks atoms alongside plain piped expressions', () => {
     const result = compile('<p>{{ count }} {{ label | uppercase }}</p>');
-    expect(result.template).toBe('<p>{{ this.__sxRead(0, this.count) }} {{ label | uppercase }}</p>');
+    expect(result.template).toBe('<p>{{ this.__streamixRead(0, this.count) }} {{ label | uppercase }}</p>');
     expect(result.bindingCount).toBe(0);
   });
 });

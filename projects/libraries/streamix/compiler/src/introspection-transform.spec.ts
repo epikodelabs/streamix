@@ -46,8 +46,9 @@ const count = state(0);
 const other = sx.atom(1);
 function local(state: (v: number) => number) { return state(2); }`;
     const result = transform(source);
-    expect(result).toContain('__sxDebug(state(0),');
-    expect(result).toContain('__sxDebug(sx.atom(1),');
+    expect(result).toContain("import { __streamixDebug } from '@epikodelabs/streamix';");
+    expect(result).toContain('__streamixDebug(state(0),');
+    expect(result).toContain('__streamixDebug(sx.atom(1),');
     expect(result).toContain('return state(2);');
     expect(result).toContain('"name":"count"');
     expect(result).toContain('"line":3,"column":15');
@@ -113,7 +114,7 @@ class App {
     expect(result).not.toContain('"name":"App.start.viewport"');
     expect(result).toContain('"name":"App.start.local"');
     expect(result).toContain('"name":"App.counter"');
-    expect(result).toContain('__sxSubscribe(__sxDebug(pipe(');
+    expect(result).toContain('__streamixSubscribe(__streamixDebug(pipe(');
     expect(ts.transpileModule(result, { reportDiagnostics: true }).diagnostics?.length).toBe(0);
   });
   it('leaves disabled builds byte-for-byte unchanged', () => {
@@ -126,7 +127,7 @@ const value = atom(sideEffect());`;
     const result = transform(source).replace(/^import .*;\n/gm, '');
     const calls: string[] = [];
     const instance = {};
-    const run = new Function('__sxDebug', 'atom', 'sideEffect', result + '\nreturn value;');
+    const run = new Function('__streamixDebug', 'atom', 'sideEffect', result + '\nreturn value;');
     expect(run((v: unknown) => { calls.push('attach'); return v; }, () => { calls.push('factory'); return instance; },
       () => { calls.push('argument'); return 1; })).toBe(instance);
     expect(calls).toEqual(['argument', 'factory', 'attach']);
@@ -139,20 +140,24 @@ describe('introspection entry activation', () => {
     const input = `#!/usr/bin/env node
 'use client';
 import { atom } from '@epikodelabs/streamix';
-const __sxDebug = 'authored';
-const value = atom(1);`;
+const __streamixDebug = 'authored';
+const __streamixSubscribe = 'authored';
+const value = atom(1);
+value.subscribe();`;
     const instrumented = transform(input);
-    expect(instrumented).toContain('__streamixDebug as __sxDebug_');
+    expect(instrumented).toContain('import { __streamixDebug as __streamixDebug_, __streamixSubscribe as __streamixSubscribe_ }');
+    expect(instrumented).toContain('__streamixDebug_(atom(1),');
+    expect(instrumented).toContain('__streamixSubscribe_(value,');
     const code = injectIntrospectionActivation(instrumented, 'entry.ts');
     expect(code.startsWith("#!/usr/bin/env node\n'use client';\n")).toBeTrue();
     expect(code.indexOf('introspection/activate')).toBeLessThan(code.indexOf('__streamixDebug as'));
   });
   it('keeps a shebang and directives in place and chooses an unbound mount alias', () => {
-    const entry = '#!/usr/bin/env node\n"use client";\nconst __sxMount = 1;\nconst __sxMount_ = 2;';
+    const entry = '#!/usr/bin/env node\n"use client";\nconst __streamixMount = 1;\nconst __streamixMount_ = 2;';
     const code = injectIntrospectionActivation(entry, 'entry.ts');
     expect(code.startsWith('#!/usr/bin/env node\n"use client";\n')).toBeTrue();
-    expect(code).toContain('mountStreamixInspector as __sxMount__');
-    expect(code.trimEnd().endsWith('__sxMount__();')).toBeTrue();
+    expect(code).toContain('mountStreamixInspector as __streamixMount__');
+    expect(code.trimEnd().endsWith('__streamixMount__();')).toBeTrue();
     expect(injectIntrospectionActivation(code, 'entry.ts')).toBe(code);
   });
 
@@ -190,7 +195,7 @@ bootstrap();`;
     const file = ts.createSourceFile('main.ts', code, ts.ScriptTarget.Latest, true);
     const imports = file.statements.filter(ts.isImportDeclaration);
     expect((imports[0].moduleSpecifier as ts.StringLiteral).text).toBe('@epikodelabs/streamix/introspection/activate');
-    expect(code).toContain('__sxMount();');
+    expect(code).toContain('__streamixMount();');
     expect(injectIntrospectionActivation(code)).toBe(code);
   });
   it('instruments compatible sources and preserves optional subscribe short circuits', () => {
@@ -200,9 +205,9 @@ const maybe = atom(2);
 node?.subscribe(() => {});
 maybe.subscribe?.(() => {});
 externalSource().subscribe(() => {});`);
-    expect(result).toMatch(/__sxSubscribe\(node,[^\n]*\)\?\.\(\(\) => \{\}\)/);
-    expect(result).toMatch(/__sxSubscribe\(maybe,[^\n]*\)\?\.\(\(\) => \{\}\)/);
-    expect(result).toContain('__sxSubscribe(externalSource()');
+    expect(result).toMatch(/__streamixSubscribe\(node,[^\n]*\)\?\.\(\(\) => \{\}\)/);
+    expect(result).toMatch(/__streamixSubscribe\(maybe,[^\n]*\)\?\.\(\(\) => \{\}\)/);
+    expect(result).toContain('__streamixSubscribe(externalSource()');
     const parsed = ts.createSourceFile('out.ts', result, ts.ScriptTarget.Latest, true) as ts.SourceFile & {
       readonly parseDiagnostics: readonly ts.Diagnostic[];
     };
@@ -217,7 +222,7 @@ externalSource().subscribe(() => {});`);
     const code = injectIntrospectionActivation(`import { createApp } from 'vue';\ncreateApp({}).mount('#app');`);
     expect(code).toContain("import '@epikodelabs/streamix/introspection/activate';");
     expect(code.indexOf('introspection/activate')).toBeLessThan(code.indexOf('createApp'));
-    expect(code.indexOf('createApp')).toBeLessThan(code.indexOf('__sxMount();'));
+    expect(code.indexOf('createApp')).toBeLessThan(code.indexOf('__streamixMount();'));
     expect(injectIntrospectionActivation(code)).toBe(code);
   });
 });

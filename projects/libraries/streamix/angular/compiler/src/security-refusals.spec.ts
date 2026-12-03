@@ -40,7 +40,7 @@ describe('security-sensitive binding refusals', () => {
         { resolveReactiveSource },
       );
       expect(result.bindingCount).toBe(0);
-      expect(result.template).toBe(`<div ${sink.replace(/="(\w+)"/, '="this.__sxRead(0, this.$1)"')}></div>`);
+      expect(result.template).toBe(`<div ${sink.replace(/="(\w+)"/, '="this.__streamixRead(0, this.$1)"')}></div>`);
     });
   }
 
@@ -57,7 +57,7 @@ describe('security-sensitive binding refusals', () => {
       'inline.html',
       { resolveReactiveSource },
     );
-    expect(result.template).toContain('@if (match(value) && this.__sxRead(0, this.model.get("count")) > 0)');
+    expect(result.template).toContain('@if (match(value) && this.__streamixRead(0, this.model.get("count")) > 0)');
     expect(result.bindingCount).toBe(0);
   });
 
@@ -69,7 +69,7 @@ describe('security-sensitive binding refusals', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toBe('<a [href]="this.__sxRead(0, this.url)">link</a>');
+    expect(result.template).toBe('<a [href]="this.__streamixRead(0, this.url)">link</a>');
     expect(result.setup).not.toContain('ɵsxProperty');
   });
 
@@ -80,7 +80,7 @@ describe('security-sensitive binding refusals', () => {
       { resolveReactiveSource },
     );
 
-    expect(result.template).toContain('[attr.aria-label]="__sxViewSource.ready([label]) ? (__sxViewSource.read(label)) : undefined"');
+    expect(result.template).toContain('[attr.aria-label]="__streamixViewSource.ready([label]) ? (__streamixViewSource.read(label)) : undefined"');
     expect(result.setup).toContain('ɵsxAttribute');
     expect(result.setup).toContain('ɵsxProperty');
     expect(result.setup).toContain('ɵsxStyle');

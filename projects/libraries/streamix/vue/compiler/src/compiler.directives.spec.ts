@@ -3,7 +3,7 @@ import { transformVueSfc } from './compiler';
 function bridge(scope: string, path: string): string {
   const encode = (value: string): string =>
     [...value].map(char => char.codePointAt(0)!.toString(16).padStart(6, '0')).join('');
-  return `__sx_${encode(scope)}_${encode(path)}`;
+  return `__streamix_${encode(scope)}_${encode(path)}`;
 }
 
 describe('Vue SFC compiler directive scanning', () => {
@@ -24,7 +24,7 @@ describe('Vue SFC compiler directive scanning', () => {
     `);
     expect(result.diagnostics).toEqual([]);
     expect(result.code).toContain('title="{{ count }}" :title="String(&quot;count&quot;) + String(&#39;count&#39;)"');
-    expect(result.code).toContain('{{ __sx_count &lt; 2 }}');
+    expect(result.code).toContain('{{ __streamix_count &lt; 2 }}');
     expect(result.code).toContain('<p v-pre :title="count">{{ count }}<i v-model="state.title"/>');
     expect(result.code).toContain('<pre>Use :title="count" to bind</pre>');
     expect(result.code).toContain('<!-- {{ state.missing }} -->');
@@ -55,7 +55,7 @@ describe('Vue SFC compiler directive scanning', () => {
     `);
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.code).toContain('v-memo="[__sx_count]"');
+    expect(result.code).toContain('v-memo="[__streamix_count]"');
   });
 
   it('scans argument-less custom directive expressions', () => {
@@ -68,7 +68,7 @@ describe('Vue SFC compiler directive scanning', () => {
     `);
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.code).toContain('v-tooltip="__sx_count"');
+    expect(result.code).toContain('v-tooltip="__streamix_count"');
   });
 
   it('scans custom directive arguments and modifiers with scope members', () => {
@@ -97,8 +97,8 @@ describe('Vue SFC compiler directive scanning', () => {
     `);
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.code).toContain(':count="__sx_count"');
-    expect(result.code).toContain('v-bind:title="__sx_title"');
+    expect(result.code).toContain(':count="__streamix_count"');
+    expect(result.code).toContain('v-bind:title="__streamix_title"');
     expect(result.code).toContain('id="fixed"');
   });
 
@@ -113,6 +113,6 @@ describe('Vue SFC compiler directive scanning', () => {
 
     expect(result.diagnostics).toEqual([]);
     expect(result.code).toContain(':plain');
-    expect(result.code).toContain(':count="__sx_count"');
+    expect(result.code).toContain(':count="__streamix_count"');
   });
 });

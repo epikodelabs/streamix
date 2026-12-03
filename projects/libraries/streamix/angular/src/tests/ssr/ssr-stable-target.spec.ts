@@ -55,7 +55,7 @@ describe('stable Streamix targets during server rendering', () => {
       javascript + '\nreturn ɵsetupSxBindings;')(createBindingTable, ɵsxFindTarget, ɵsxProperty);
     let mounts = 0;
     class StableTarget implements AfterViewInit {
-      readonly __sxViewSource = ɵsxViewSource;
+      readonly __streamixViewSource = ɵsxViewSource;
       readonly show = true;
       readonly items = ['first', 'second'];
       readonly message = atom('hello');

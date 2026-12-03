@@ -11,7 +11,7 @@ describe('Vue SFC compiler', () => {
     `);
 
     expect(result.diagnostics).toEqual([]);
-    expect(result.code).toContain('<div :style="__sx_styles"></div>');
+    expect(result.code).toContain('<div :style="__streamix_styles"></div>');
     expect(result.code).not.toContain('setProperty');
   });
 
@@ -42,7 +42,7 @@ describe('Vue SFC compiler', () => {
     expect(result.diagnostics).toEqual([]);
     // The empty branch stays Vue-owned: its condition is bridged and the
     // body is preserved verbatim — no structural code is emitted for it.
-    expect(result.code).toContain('<span v-if="__sx_count"></span>');
+    expect(result.code).toContain('<span v-if="__streamix_count"></span>');
   });
 
   it('preserves CRLF source columns in diagnostic frames', () => {
@@ -72,14 +72,14 @@ describe('Vue SFC compiler', () => {
       'import { useIterable, useWritable } from "@epikodelabs/streamix/vue";',
     );
     expect(result.code).toContain('const count = atom(0);');
-    expect(result.code).toContain("const __sx_count = useWritable(count, 'count');");
+    expect(result.code).toContain("const __streamix_count = useWritable(count, 'count');");
     expect(result.code).toContain('const factor = atom(2);');
-    expect(result.code).toContain("const __sx_factor = useWritable(factor, 'factor');");
+    expect(result.code).toContain("const __streamix_factor = useWritable(factor, 'factor');");
     expect(result.code).toContain('const doubled = derived(() => count.value * factor.value);');
-    expect(result.code).toContain("const __sx_doubled = useIterable(doubled, undefined, 'doubled');");
+    expect(result.code).toContain("const __streamix_doubled = useIterable(doubled, undefined, 'doubled');");
     expect(result.code).toContain('const updates = flow(async function* () { yield 1; });');
-    expect(result.code).toContain("const __sx_updates = useIterable(updates, undefined, 'updates');");
-    expect(result.code).toContain('{{ __sx_count }} {{ __sx_doubled }} {{ __sx_updates }}');
+    expect(result.code).toContain("const __streamix_updates = useIterable(updates, undefined, 'updates');");
+    expect(result.code).toContain('{{ __streamix_count }} {{ __streamix_doubled }} {{ __streamix_updates }}');
   });
 
   it('bridges scope reads, writes, and native v-model bindings', () => {
@@ -103,8 +103,8 @@ describe('Vue SFC compiler', () => {
     );
     expect(result.code).toContain("useScopeMember(state.get('count'), 'state.count');");
     expect(result.code).toContain("useScopeMember(state.get('title'), 'state.title');");
-    expect(result.code).toContain(':value="__sx_000073000074000061000074000065_00007400006900007400006c000065"');
-    expect(result.code).toContain('@click="state.set(\'count\', __sx_000073000074000061000074000065_00006300006f00007500006e000074 + 1)"');
+    expect(result.code).toContain(':value="__streamix_000073000074000061000074000065_00007400006900007400006c000065"');
+    expect(result.code).toContain('@click="state.set(\'count\', __streamix_000073000074000061000074000065_00006300006f00007500006e000074 + 1)"');
   });
 
   it('bridges scope members used exclusively in Vue directives', () => {
@@ -122,8 +122,8 @@ describe('Vue SFC compiler', () => {
     expect(result.bindingCount).toBe(3);
     expect(result.bridgedScopes).toEqual({ state: ['rows', 'visible'] });
     expect(result.code).toContain('const state = useScope(() => scope({ visible: true, rows: [] }));');
-    expect(result.code).toContain('v-if="__sx_000073000074000061000074000065_00007600006900007300006900006200006c000065"');
-    expect(result.code).toContain('v-for="row in __sx_000073000074000061000074000065_00007200006f000077000073"');
+    expect(result.code).toContain('v-if="__streamix_000073000074000061000074000065_00007600006900007300006900006200006c000065"');
+    expect(result.code).toContain('v-for="row in __streamix_000073000074000061000074000065_00007200006f000077000073"');
   });
 
   it('wraps a scope the template never touches so its lifetime stays component-owned', () => {

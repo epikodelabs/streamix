@@ -200,7 +200,7 @@ idescribe('ɵinstallSxCompiledView', () => {
     class HostComponent {
       source = atom('first');
       readonly replacement = atom('second');
-      readonly __sxRefs = ɵinstallSxSourceReferences(this, ['source']);
+      readonly __streamixRefs = ɵinstallSxSourceReferences(this, ['source']);
 
       constructor() {
         ɵinstallSxCompiledView(
@@ -220,7 +220,7 @@ idescribe('ɵinstallSxCompiledView', () => {
             return table;
           },
           {
-            sourceReferences: this.__sxRefs,
+            sourceReferences: this.__streamixRefs,
           },
         );
       }

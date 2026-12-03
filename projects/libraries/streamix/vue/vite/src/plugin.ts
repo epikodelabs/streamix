@@ -23,7 +23,7 @@ export interface StreamixVueViteOptions {
   /**
    * Builds the app with the inspector, mirroring the Angular builder's flag:
    * factory calls in SFC scripts and TS modules register with `__streamixDebug`
-   * and the entry gets first-import activation/`__sxMount()`. Off (default) —
+   * and the entry gets first-import activation/`__streamixMount()`. Off (default) —
    * completely without.
    */
   readonly introspection?: boolean;
@@ -118,7 +118,7 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
 
       if (options.introspection && /\.vue$/i.test(fileName)) {
         // Registration before the SFC transform (compiler ordering): the Vue
-        // compiler adopts the instrumented script, seeing through __sxDebug.
+        // compiler adopts the instrumented script, seeing through __streamixDebug.
         source = instrumentSfc(source, fileName);
       }
 

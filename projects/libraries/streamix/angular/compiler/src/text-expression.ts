@@ -690,7 +690,7 @@ function isSupportedDirectExpression(
     const name = match[0];
     const start = match.index;
 
-    if (/^__sx\d+$/.test(name) || ALLOWED_BARE_IDENTIFIERS.has(name)) {
+    if (ALLOWED_BARE_IDENTIFIERS.has(name)) {
       continue;
     }
 
@@ -718,7 +718,7 @@ function maskStringsAndReads(
   expression: string,
   reads: ReturnType<typeof findDependencyReads>,
 ): string {
-  const chars = [...expression];
+  const chars = expression.split('');
   let quote: '"' | "'" | undefined;
   let escaped = false;
 
@@ -743,19 +743,13 @@ function maskStringsAndReads(
     }
   }
 
-  let masked = chars.join('');
+  // A single digit keeps the read's position without introducing an identifier.
+  for (const read of reads) {
+    chars.fill(' ', read.start, read.end);
+    chars[read.start] = '0';
+  }
 
-  // Replace from right to left so source offsets stay valid.
-  [...reads].reverse().forEach((read, reverseIndex) => {
-    const index = reads.length - reverseIndex - 1;
-    const token = `__sx${index}`;
-    masked =
-      masked.slice(0, read.start) +
-      token.padEnd(read.end - read.start, ' ') +
-      masked.slice(read.end);
-  });
-
-  return masked;
+  return chars.join('');
 }
 
 function isIdentifierStart(char: string | undefined): boolean {

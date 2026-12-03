@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { SOURCE_API_MEMBERS, outerExpression, renameVirtualFile, createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, outerExpression, renameVirtualFile, createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, isStreamixDebugCall, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -21,8 +21,7 @@ function unwrapReactiveInitializer(expression: ts.Expression): ts.Expression {
         ts.isTypeAssertionExpression(current) || ts.isNonNullExpression(current) ||
         ts.isSatisfiesExpression(current)) {
       current = current.expression;
-    } else if (ts.isCallExpression(current) && ts.isIdentifier(current.expression) &&
-        /^__sxDebug_*$/.test(current.expression.text) && current.arguments.length > 0) {
+    } else if (ts.isCallExpression(current) && isStreamixDebugCall(current)) {
       current = current.arguments[0];
     } else return current;
   }

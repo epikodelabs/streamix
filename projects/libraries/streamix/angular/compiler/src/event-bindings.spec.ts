@@ -138,7 +138,7 @@ describe('compiled event bindings', () => {
 
     expect(transformAngularComponentTemplate(
       '<button (click)="run(count = other)">Go</button>', 'inline.html', options,
-    ).template).toBe('<button (click)="run(this.__sxWrite(this.count, this.other.value))">Go</button>');
+    ).template).toBe('<button (click)="run(this.__streamixWrite(this.count, this.other.value))">Go</button>');
   });
 
   it('keeps field writes inside structural blocks on the Angular path', () => {
@@ -151,7 +151,7 @@ describe('compiled event bindings', () => {
     );
 
     expect(result.template).toContain('@if');
-    expect(result.template).toContain('__sxWrite.field');
+    expect(result.template).toContain('__streamixWrite.field');
     expect(result.template).not.toContain('data-sx-block');
     expect(result.setup).not.toContain('ɵsxReadLocal(currentContext, "this.form")');
   });
@@ -278,7 +278,7 @@ describe('compiled event bindings', () => {
         resolveReactiveSource: path => ['count', 'other'].includes(path) ? path : undefined,
       },
     );
-    expect(result.template).toBe('<button (click)="run(this.__sxWrite(this.count, this.__sxWrite(this.other, 2)))">Add</button>');
+    expect(result.template).toBe('<button (click)="run(this.__streamixWrite(this.count, this.__streamixWrite(this.other, 2)))">Add</button>');
     expect(result.usesTemplateWriter).toBeTrue();
     expect(result.bindingCount).toBe(0);
   });
@@ -300,14 +300,14 @@ describe('compiled event bindings', () => {
       '<button (click)="state.count = state.value = 1">Go</button>', 'inline.html', options,
     );
     expect(statement.template).toBe(
-      '<button (click)="state.set(\'count\', this.__sxWrite(this.state.get(\'value\'), 1))">Go</button>',
+      '<button (click)="state.set(\'count\', this.__streamixWrite(this.state.get(\'value\'), 1))">Go</button>',
     );
 
     const expression = transformAngularComponentTemplate(
       '<button (click)="run(state.count = state.value = 1)">Go</button>', 'inline.html', options,
     );
     expect(expression.template).toBe(
-      '<button (click)="run(this.__sxWrite(this.state.get(\'count\'), this.__sxWrite(this.state.get(\'value\'), 1)))">Go</button>',
+      '<button (click)="run(this.__streamixWrite(this.state.get(\'count\'), this.__streamixWrite(this.state.get(\'value\'), 1)))">Go</button>',
     );
   });
 

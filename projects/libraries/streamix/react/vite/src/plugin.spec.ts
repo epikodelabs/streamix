@@ -191,8 +191,8 @@ describe("Streamix React Vite plugin", () => {
       code: string; map: ConstructorParameters<typeof SourceMap>[0];
     };
     expect(enabled.code).toContain("import '@epikodelabs/streamix/introspection/activate';");
-    expect(enabled.code).toContain("__sxMount();");
-    expect(enabled.code).toContain("__sxDebug(atom(0)");
+    expect(enabled.code).toContain("__streamixMount();");
+    expect(enabled.code).toContain("__streamixDebug(atom(0)");
     expect(enabled.map.sourcesContent).toEqual([source]);
     const beforeCount = enabled.code.slice(0, enabled.code.indexOf("const count") + "const ".length).split("\n");
     const location = new SourceMap(enabled.map).findEntry(beforeCount.length - 1, beforeCount.at(-1)!.length);
@@ -202,7 +202,7 @@ describe("Streamix React Vite plugin", () => {
     expect((off.config as any)?.call(off, {}, { command: "build" })).toBeUndefined();
     const plain = transformOf(off).call(context, source, entry) as { code: string };
     expect(plain.code).not.toContain('introspection/activate');
-    expect(plain.code).not.toContain("__sxDebug");
+    expect(plain.code).not.toContain("__streamixDebug");
   });
 
   it("maps authored JSX in debug entries, debug modules, and ordinary transforms", async () => {

@@ -61,7 +61,7 @@ export interface SxLifecycleInitializerOptions {
  * Generated per-component source-reference registry.
  *
  * The field is public because compiler-rewritten structural microsyntax reads
- * `__sxRefs.<field>` from the Angular template. Authored code does not need to
+ * `__streamixRefs.<field>` from the Angular template. Authored code does not need to
  * reference it.
  */
 export function emitSourceReferenceInitializer(

@@ -17,10 +17,10 @@ describe('Angular derived shorthand', () => {
 
   it('recognizes cast-wrapped class fields and debug wrappers in either order', () => {
     const transformed = rewriteDerivedAtomReads(`
-      import { atom, derived, type Writable } from '@epikodelabs/streamix';
+      import { atom, derived, __streamixDebug as __streamixDebug_, type Writable } from '@epikodelabs/streamix';
       class Counter {
-        count = (__sxDebug((atom(2) as Writable<number>), {})) satisfies Writable<number>;
-        other = (__sxDebug(atom(3), {}) as Writable<number>);
+        count = (__streamixDebug_((atom(2) as Writable<number>), {})) satisfies Writable<number>;
+        other = (__streamixDebug_(atom(3), {}) as Writable<number>);
         total = derived(() => this.count + this.other);
       }
     `);
@@ -741,10 +741,10 @@ describe('Angular debug project generation', () => {
       const generatedPath = join(root, '.angular/.streamix/demo/src/main.ts');
       await generateProject({ workspaceRoot: root, sourceRoot, introspection: true });
       const debug = await readFile(generatedPath, 'utf8');
-      expect(debug).toContain('__sxDebug(state(0),');
+      expect(debug).toContain('__streamixDebug(state(0),');
       expect(debug).toContain('"file":"projects/apps/demo/src/main.ts","line":2');
       expect(debug.indexOf('introspection/activate')).toBeLessThan(debug.indexOf('export const count'));
-      expect(debug).toContain('__sxMount();');
+      expect(debug).toContain('__streamixMount();');
       await generateProject({ workspaceRoot: root, sourceRoot, introspection: false });
       expect(await readFile(generatedPath, 'utf8')).toBe(original);
       expect(await readFile(join(src, 'main.ts'), 'utf8')).toBe(original);
@@ -774,8 +774,23 @@ describe('Angular debug project generation', () => {
   });
 
   it('normalizes derived shorthand through debug wrappers', () => {
-    const result = rewriteDerivedAtomReads('const count = __sxDebug(atom(1), {}); const total = __sxDebug(derived(() => count * 2), {});');
+    const result = rewriteDerivedAtomReads(`
+      import { atom, derived, __streamixDebug } from '@epikodelabs/streamix';
+      const count = __streamixDebug(atom(1), {});
+      const total = __streamixDebug(derived(() => count * 2), {});
+    `);
     expect(result).toContain('count.value * 2');
+  });
+
+  it('leaves calls to an authored shadow of the debug helper alone', () => {
+    const source = `
+      import { atom, derived, __streamixDebug } from '@epikodelabs/streamix';
+      function wrap(__streamixDebug: (value: unknown) => number) {
+        const count = __streamixDebug(atom(1));
+        return derived(() => count * 2);
+      }
+    `;
+    expect(rewriteDerivedAtomReads(source)).toBe(source);
   });
 });
 
@@ -872,8 +887,8 @@ describe('Angular builder watch recovery and work', () => {
       `);
       await generateProject({ workspaceRoot: root, sourceRoot });
       const emitted = await readFile(join(root, '.angular/.streamix/demo/src/counter.ts'), 'utf8');
-      expect(emitted).toContain('this.__sxRead(0, this.count) | number');
-      expect(emitted).toContain('readonly __sxRead = ɵinstallSxTemplateReader');
+      expect(emitted).toContain('this.__streamixRead(0, this.count) | number');
+      expect(emitted).toContain('readonly __streamixRead = ɵinstallSxTemplateReader');
       expect(emitted).not.toContain('ɵinstallSxCompiledView');
     } finally {
       await rm(root, { recursive: true, force: true });
