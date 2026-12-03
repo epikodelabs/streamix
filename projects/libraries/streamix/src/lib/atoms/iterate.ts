@@ -2,6 +2,7 @@ import type { Readable } from "./atom";
 import { ANALOG_DELIVERY, blockOnIteratorDrain, getProducerCompletion } from "./delivery";
 import { DONE, type MaybePromise } from "./operator";
 import { REPLAY_ITERATOR } from './replay';
+import { hasAtomEmitted } from "./scope";
 import { pushChannel } from "../primitives/push-channel";
 import type { Subscription } from "./subscription";
 import { createSourceReadiness, type SourceCapabilities, type SyncPoll } from "../utils/source-protocol";
@@ -191,11 +192,26 @@ export function iterate<T>(
 
     // Held values only — terminal completion is reported by `isTerminal`.
     hasBufferedEvents(): boolean {
-      return !done && (channel.hasBufferedEvents() || (!initialized && atom.error !== undefined));
+      if (done) return false;
+      if (channel.hasBufferedEvents()) return true;
+      // Before the first poll nothing is subscribed yet, but the atom's
+      // current state is still synchronously deliverable: subscription
+      // replays an emitted current value (unless disabled) and reports a
+      // pending error. Report that state as held so the readiness and
+      // terminal probes agree with what `pollSync()` will produce.
+      if (initialized) return false;
+      if (atom.error !== undefined) return true;
+      return options?.replayCurrent !== false && !atom.disposed &&
+        atom.hasValue && hasAtomEmitted(atom);
     },
 
     snapshotBufferedValues: channel.snapshotBufferedValues,
 
+    // Terminal means the source stopped producing, not that its output has
+    // drained: accepted values and a queued error still follow buffered
+    // delivery (see #275), so this probe may be `true` while
+    // `hasBufferedEvents()` is too. `pollSync()` remains the authority on
+    // what can be delivered right now.
     isTerminal(): boolean {
       return sourceEnded();
     },
