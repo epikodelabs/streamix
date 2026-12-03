@@ -1,8 +1,8 @@
-import { atom, derived, flow } from '../lib/atoms/atom';
-import { method, scope } from '../lib/atoms/scope';
-import { pipe } from '../lib/atoms/pipe';
-import { map } from '../lib/operators/map';
-import { internalRuntime } from '../lib/runtime/runtime';
+import { atom, derived, flow } from '../../../src/lib/atoms/atom';
+import { method, scope } from '../../../src/lib/atoms/scope';
+import { pipe } from '../../../src/lib/atoms/pipe';
+import { map } from '../../../src/lib/operators/map';
+import { internalRuntime } from '../../../src/lib/runtime/runtime';
 import { __streamixDebug, __streamixDebugDispose, __streamixSubscribe, enableStreamixIntrospection, streamixInspector, streamixPreview,
   type StreamixSourceMetadata } from '@epikodelabs/streamix/introspection';
 
