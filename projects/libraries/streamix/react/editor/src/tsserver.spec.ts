@@ -159,6 +159,22 @@ describe("Streamix React tsserver plugin", () => {
     `;
     expect(diagnose(source).map(messageOf)).toEqual([]);
   });
+  it("keeps source methods and resolves reads and writes to their actual declaration", () => {
+    const source = [
+      'import { atom, derived } from "@epikodelabs/streamix";',
+      'const enabled = atom(true);',
+      'const count = atom(1);',
+      'const label = derived(() => { const count = "local"; return count.toUpperCase(); });',
+      'export const App = () => <button onClick={() => {',
+      '  count.next(2);',
+      '  count["set"](3);',
+      '  count++;',
+      '  { let count = 1; count++; count += 2; const number: number = count; }',
+      '}}>{!enabled ? "off" : "on"} {label}</button>;',
+    ].join("\n");
+    expect(diagnose(source).map(messageOf)).toEqual([]);
+  });
+
   it("keeps derived and JSX object shorthand keys valid while rewriting their values", () => {
     const source = `
       import { atom, derived } from "@epikodelabs/streamix";

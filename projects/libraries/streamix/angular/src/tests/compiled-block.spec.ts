@@ -1,3 +1,4 @@
+import { atom } from '@epikodelabs/streamix';
 import {
   ɵcreateSxCompiledBlock,
   ɵcreateSxFragmentRange,
@@ -5,6 +6,39 @@ import {
 } from '../lib';
 
 idescribe('compiled sx block runtime', () => {
+  it('cleans up a partial subscription and preserves the initial update error', async () => {
+    const source = atom(1);
+    const node = document.createElement('span');
+    const host = document.createElement('div');
+    const updateFailure = new Error('initial update failed');
+    const cleanupFailure = new Error('cleanup failed');
+    const report = spyOn(console, 'error');
+    let stop: (() => void) | undefined;
+    let writes = 0;
+    const destroy = jasmine.createSpy('destroy').and.callFake(async () => {
+      stop?.();
+      node.remove();
+      throw cleanupFailure;
+    });
+
+    expect(() => ɵcreateSxCompiledBlock(node, node, () => {
+      host.appendChild(node);
+      stop = source.subscribe(() => { writes++; });
+      throw updateFailure;
+    }, {}, destroy)).toThrow(updateFailure);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(source.subscriberCount).toBe(0);
+    expect(host.childNodes.length).toBe(0);
+    const writesAfterConstruction = writes;
+    source.next(2);
+    expect(writes).toBe(writesAfterConstruction);
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+    expect(report).toHaveBeenCalledWith(
+      '[streamix] A block construction resource failed to destroy.', cleanupFailure,
+    );
+    await source.dispose();
+  });
+
   it('refreshes an installed body without recreating its DOM node', () => {
     const span = document.createElement('span');
     let outer = 'One';
