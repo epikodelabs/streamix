@@ -67,6 +67,43 @@ describe('operator helpers', () => {
     await expectAsync(iterator.throw?.(new Error('boom'))!).toBeResolvedTo(NEXT(99));
   });
 
+  it('should map a value recovered by source.throw() through the operator step', async () => {
+    const source: AsyncIterator<number> = {
+      next: async () => DONE,
+      throw: async () => NEXT(2),
+    };
+
+    const operator = createOperator<number, string>('stringify', src => ({
+      async next() {
+        const result = await src.next();
+        return result.done ? DONE : NEXT(`value:${result.value}`);
+      },
+    }));
+
+    const iterator = operator.apply(source);
+
+    await expectAsync(iterator.throw?.(new Error('boom'))!).toBeResolvedTo(NEXT('value:2'));
+  });
+
+  it('should discard a recovered value rejected by the operator step', async () => {
+    const source: AsyncIterator<number> = {
+      next: jasmine.createSpy('next').and.resolveTo(DONE),
+      throw: async () => NEXT(3),
+    };
+
+    const operator = createOperator<number, number>('even-only', src => ({
+      async next() {
+        const result = await src.next();
+        return result.done || result.value % 2 !== 0 ? DONE : NEXT(result.value);
+      },
+    }));
+
+    const iterator = operator.apply(source);
+
+    await expectAsync(iterator.throw?.(new Error('boom'))!).toBeResolvedTo(DONE);
+    expect(source.next).not.toHaveBeenCalled();
+  });
+
   it('should resolve default throw() to DONE when the source handles the error and completes', async () => {
     const source: AsyncIterator<number> = {
       next: async () => DONE,
@@ -174,6 +211,25 @@ describe('operator helpers', () => {
     await expectAsync(iterator.next()).toBeResolvedTo(DONE);
     expect(cleanupCalls).toBe(1);
     expect((source.return as jasmine.Spy)).toHaveBeenCalledTimes(1);
+  });
+
+  it('should forward push-operator throws to the source before teardown', async () => {
+    const events: string[] = [];
+    const source: AsyncIterator<number> = {
+      next: async () => DONE,
+      throw: async error => {
+        events.push(`source:throw:${(error as Error).message}`);
+        return DONE;
+      },
+      return: async () => {
+        events.push('source:return');
+        return DONE;
+      },
+    };
+    const iterator = createPushOperator<number>('pusher', () => {}).apply(source);
+
+    await expectAsync(iterator.throw?.('kaboom')!).toBeRejectedWithError('kaboom');
+    expect(events).toEqual(['source:throw:kaboom', 'source:return']);
   });
 
   it('should reject push-operator throws and warn when cleanup paths fail', async () => {
