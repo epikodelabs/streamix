@@ -494,7 +494,10 @@ function defineScopeStateProperty(
         // A failed member keeps delivering its error on read; only a truly
         // pending member reports the sentinel.
         if (item.error !== undefined) return item.value;
-        return NO_INITIAL_VALUE;
+        // A dirty derived may have become available since the last eager
+        // settle. Reading it recomputes on demand instead of hiding the value.
+        if (!item.dirty) return NO_INITIAL_VALUE;
+        try { return item.value; } catch { return NO_INITIAL_VALUE; }
       }
       return item.value;
     },

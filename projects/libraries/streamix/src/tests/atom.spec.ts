@@ -792,14 +792,15 @@ describe('Atom System', () => {
 
       // `b` remains the live dependency and still drives the value.
       b.next(20);
-      expect(evaluations).toBe(3);
       expect(d.value).toBe(20);
+      expect(evaluations).toBe(3);
 
       // Switching back restores `a` and removes `b`.
       useA.next(true);
-      expect(evaluations).toBe(4);
       expect(d.value).toBe(99);
+      expect(evaluations).toBe(4);
       b.next(30);
+      expect(d.value).toBe(99);
       expect(evaluations).toBe(4);
 
       useA.dispose();
@@ -1363,6 +1364,98 @@ describe('Atom System', () => {
     it('should reject async callbacks at runtime when type checking is bypassed', () => {
       const callback = (async () => 1) as any;
       expect(() => transaction(callback)).toThrowError(TypeError, 'transaction() callback must be synchronous');
+    });
+  });
+
+  describe('demand-aware derived execution', () => {
+    it('does not evaluate an abandoned derived after upstream writes', () => {
+      const source = atom(1);
+      let evaluations = 0;
+      const doubled = derived(() => {
+        evaluations++;
+        return source.value * 2;
+      });
+
+      expect(doubled.value).toBe(2);
+      expect(evaluations).toBe(1);
+
+      source.set(2);
+      source.set(3);
+      expect(evaluations).toBe(1);
+
+      expect(doubled.value).toBe(6);
+      expect(evaluations).toBe(2);
+      source.dispose();
+      doubled.dispose();
+    });
+
+    it('executes only demanded branches once per epoch in depth order', () => {
+      const source = atom(1);
+      const evaluations: string[] = [];
+      let abandonedRuns = 0;
+      const left = derived(() => {
+        evaluations.push('left');
+        return source.value + 1;
+      });
+      const right = derived(() => {
+        evaluations.push('right');
+        return source.value + 2;
+      });
+      const abandoned = derived(() => {
+        abandonedRuns++;
+        return source.value * 10;
+      });
+      const total = derived(() => {
+        evaluations.push('total');
+        return left.value + right.value;
+      });
+
+      expect(total.value).toBe(5);
+      expect(abandoned.value).toBe(10);
+      // The first evaluation enters `total`, then pulls both branches.
+      expect(evaluations).toEqual(['total', 'left', 'right']);
+      expect(abandonedRuns).toBe(1);
+
+      const seen: number[] = [];
+      const stop = total.subscribe(value => seen.push(value));
+      evaluations.length = 0;
+      source.set(2);
+
+      expect(evaluations).toEqual(['left', 'right', 'total']);
+      expect(seen.at(-1)).toBe(7);
+      expect(abandonedRuns).toBe(1);
+
+      stop();
+      source.dispose();
+      left.dispose();
+      right.dispose();
+      abandoned.dispose();
+      total.dispose();
+    });
+
+    it('recomputes a dormant derived exactly once when a subscriber attaches', () => {
+      const source = atom(1);
+      let evaluations = 0;
+      const doubled = derived(() => {
+        evaluations++;
+        return source.value * 2;
+      });
+
+      expect(doubled.value).toBe(2);
+      source.set(2);
+      expect(evaluations).toBe(1);
+
+      const seen: number[] = [];
+      const stop = doubled.subscribe(value => seen.push(value));
+
+      expect(evaluations).toBe(2);
+      expect(seen).toEqual([4]);
+      expect(doubled.value).toBe(4);
+      expect(evaluations).toBe(2);
+
+      stop();
+      source.dispose();
+      doubled.dispose();
     });
   });
 
