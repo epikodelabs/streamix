@@ -242,6 +242,31 @@ describe('Atom System', () => {
       a.dispose();
     });
 
+    it('awaits async disposal handlers after a terminal failure', async () => {
+      const a = atom(0, { terminateOnError: true });
+      const cleanup = Promise.withResolvers<void>();
+      (a as any)._onDispose.add(() => cleanup.promise);
+      a.fail(new Error('fatal'));
+
+      let disposed = false;
+      const disposal = Promise.resolve(a.dispose()).then(() => { disposed = true; });
+      await Promise.resolve();
+      expect(disposed).toBeFalse();
+
+      cleanup.resolve();
+      await disposal;
+      expect(disposed).toBeTrue();
+    });
+
+    it('reports async disposal failures after a terminal failure', async () => {
+      const a = atom(0, { terminateOnError: true });
+      const failure = new Error('cleanup failed');
+      (a as any)._onDispose.add(async () => { throw failure; });
+      a.fail(new Error('fatal'));
+
+      await expectAsync(a.dispose()).toBeRejectedWith(failure);
+    });
+
     it('should respect maxSubscribers limit', () => {
       const a = atom(0, { maxSubscribers: 2 });
       a.subscribe(() => {});
