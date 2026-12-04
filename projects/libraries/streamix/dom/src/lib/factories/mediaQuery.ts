@@ -1,4 +1,7 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import {
+  __streamixConnectChannel,
+  type Readable,
+} from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits `true` or `false` whenever a CSS media
@@ -22,16 +25,11 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
 export function mediaQuery(
   query: string
 ): Readable<boolean> {
-  /* -------------------------------------------------- */
-  /* Immediate environment check (required by tests)    */
-  /* -------------------------------------------------- */
-
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    console.warn('matchMedia is not supported in this environment');
-    return fromPush<boolean>(() => () => {}, { name: 'mediaQuery' });
-  }
-
-  return fromPush<boolean>((sink) => {
+  return __streamixConnectChannel<boolean>((sink) => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      console.warn('matchMedia is not supported in this environment');
+      return;
+    }
     let cleaned = false;
     let mql: MediaQueryList | null = null;
     let listener: ((e: MediaQueryListEvent) => void) | null = null;
@@ -54,7 +52,7 @@ export function mediaQuery(
 
     const emit = async (value: boolean) => {
       if (cleaned) return;
-      await sink.next(value);
+      await sink.push(value);
     };
 
     mql = window.matchMedia(query);
