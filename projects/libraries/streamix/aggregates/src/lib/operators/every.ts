@@ -25,6 +25,15 @@ export const every = <T = any>(
   createOperator<T, boolean>("every", function (this: Operator, source) {
     let index = 0;
     let emitted = false;
+    let closed = false;
+
+    const closeSource = async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        await source.return?.();
+      } catch {}
+    };
 
     return {
       next: async () => {
@@ -40,14 +49,15 @@ export const every = <T = any>(
           const passes = isPromiseLike(predicateResult) ? await predicateResult : predicateResult;
           if (!passes) {
             emitted = true;
-            // Short-circuit: close the still-suspended source instead of
-            // abandoning it mid-stream.
-            try {
-              await source.return?.();
-            } catch {}
+            // Short-circuit: close the still-suspended source exactly once.
+            await closeSource();
             return NEXT(false);
           }
         }
+      },
+      return: async () => {
+        await closeSource();
+        return DONE;
       },
     };
   });
