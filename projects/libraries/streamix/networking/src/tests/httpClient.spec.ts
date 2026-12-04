@@ -362,7 +362,7 @@ describe('execution middleware', () => {
       const getFetch = jasmine.createSpy('fetch').and.callFake(async () => new Response(null, { status }));
       const getClient = withFetch(getFetch).withDefaults(useRetry(2, 0));
 
-      await expectAsync(collect(getClient.get('/not-retryable', readJson))).toBeRejected();
+      await expectAsync(collect(getClient.request('/not-retryable', readJson, { method: 'GET' }))).toBeRejected();
       expect(getFetch).toHaveBeenCalledTimes(1);
     }
   });
@@ -374,7 +374,7 @@ describe('execution middleware', () => {
     });
     const client = withFetch(fetch).withDefaults(useRetry(2, 0));
 
-    expect(await collect(client.get('/retry', readJson))).toEqual([{ ok: true }]);
+    expect(await collect(client.request('/retry', readJson, { method: 'GET' }))).toEqual([{ ok: true }]);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -390,7 +390,8 @@ describe('execution middleware', () => {
       new Headers(context.init.headers).has('Idempotency-Key'),
     ));
 
-    expect(await collect(client.post('/orders', readJson, {
+    expect(await collect(client.request('/orders', readJson, {
+      method: 'POST',
       headers: { 'Idempotency-Key': 'order-1' },
       body: 'order',
     }))).toEqual([{ ok: true }]);
