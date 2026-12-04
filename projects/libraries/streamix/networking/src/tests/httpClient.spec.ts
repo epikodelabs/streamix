@@ -46,6 +46,38 @@ describe('http client', () => {
     expect(await collect(client.request('/relative', readJson))).toEqual([{ ok: true }]);
   });
 
+  it('starts the request before a consumer attaches', async () => {
+    const gate = Promise.withResolvers<void>();
+    const fetch = jasmine.createSpy('fetch').and.callFake(async () => {
+      await gate.promise;
+      return jsonResponse({ ok: true });
+    });
+    const client = withFetch(fetch as typeof globalThis.fetch);
+
+    const stream = client.request('/eager', readJson);
+
+    // The transport and middleware pipeline run eagerly so abort/timeout
+    // wiring is live before the first pull. Only iteration waits for values.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    expect(await collect(stream)).toEqual([{ ok: true }]);
+  });
+
+  it('aborts an eagerly started request that nobody consumes', async () => {
+    const fetch = jasmine.createSpy('fetch').and.callFake((request: Request) =>
+      new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => {
+          reject(new DOMException('Aborted', 'AbortError'));
+        }, { once: true });
+      }));
+    const client = withFetch(fetch as typeof globalThis.fetch);
+
+    const stream = client.request('/unconsumed', readJson);
+    stream.abort();
+
+    await expectAsync(collect(stream)).toBeRejected();
+  });
+
   it('allows re-iteration after an earlier consumer aborts', async () => {
     const requests: Request[] = [];
     let release!: () => void;
