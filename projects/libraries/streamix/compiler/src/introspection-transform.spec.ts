@@ -207,7 +207,8 @@ maybe.subscribe?.(() => {});
 externalSource().subscribe(() => {});`);
     expect(result).toMatch(/__streamixSubscribe\(node,[^\n]*\)\?\.\(\(\) => \{\}\)/);
     expect(result).toMatch(/__streamixSubscribe\(maybe,[^\n]*\)\?\.\(\(\) => \{\}\)/);
-    expect(result).toContain('__streamixSubscribe(externalSource()');
+    expect(result).toContain('__streamixSubscribe(__streamixDebug(externalSource(),');
+    expect(result).toContain('"kind":"source","name":"externalSource@');
     const parsed = ts.createSourceFile('out.ts', result, ts.ScriptTarget.Latest, true) as ts.SourceFile & {
       readonly parseDiagnostics: readonly ts.Diagnostic[];
     };
