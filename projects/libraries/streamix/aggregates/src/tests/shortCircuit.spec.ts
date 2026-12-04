@@ -1,4 +1,4 @@
-import { pipe } from '@epikodelabs/streamix';
+import { disposeAsync, pipe } from '@epikodelabs/streamix';
 import { every, none, some } from '@epikodelabs/streamix/aggregates';
 
 /**
@@ -57,6 +57,31 @@ describe('short-circuit aggregates close the source', () => {
 
     expect(await collect(stream)).toEqual([false]);
     expect(finalized).toBe(true);
+  });
+
+  it('calls upstream return exactly once after short-circuiting', async () => {
+    for (const [name, operator] of [
+      ['some', some<number>(() => true)],
+      ['every', every<number>(() => false)],
+      ['none', none<number>(() => true)],
+    ] as const) {
+      let returns = 0;
+      const input: AsyncIterable<number> = {
+        [Symbol.asyncIterator]: () => ({
+          next: async () => ({ done: false as const, value: 1 }),
+          return: async () => {
+            returns++;
+            return { done: true as const, value: undefined };
+          },
+        }),
+      };
+
+      const output = pipe(input, operator);
+      for await (const value of output) void value;
+      await disposeAsync(output);
+
+      expect(returns).withContext(name).toBe(1);
+    }
   });
 
   for (const [name, aggregate] of Object.entries({ every, some, none })) {

@@ -6,6 +6,9 @@ import { __streamixBeginLifetime, type StreamixLifetimeOutcome } from '../runtim
 import {isAsyncIterable, isIterable} from '../utils';
 import { pushChannel } from "../primitives/push-channel";
 
+/** Largest delay accepted by platform timers without 32-bit overflow. */
+const MAX_TIMER_DELAY = 2_147_483_647;
+
 /** Configuration for {@link correlate}. */
 export interface CorrelateOptions<Q, A, K> {
   /** Extracts the correlation key from an outgoing request. */
@@ -269,7 +272,10 @@ export function correlate<Q, A, K>(responses: PipeInput<A>, options: CorrelateOp
             if (responsesDone) throw new Error('Response source completed with outstanding requests');
             const entry: { request: Q; timer?: ReturnType<typeof setTimeout> } = { request: item.value };
             pending.set(key, entry);
-            if (options.timeout !== undefined) entry.timer = setTimeout(() => fail(new Error('Correlation timed out')), options.timeout);
+            if (options.timeout !== undefined) {
+              // Longer delays overflow the platform timer and fire immediately.
+              entry.timer = setTimeout(() => fail(new Error('Correlation timed out')), Math.min(options.timeout, MAX_TIMER_DELAY));
+            }
             notify();
           }
           if (stopped) return;
