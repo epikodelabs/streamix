@@ -716,7 +716,11 @@ function notifyChangeHandlers(atom: Readable<any>): void {
 export function onAtomDirtyChange(atom: Readable<any>, handler: (dirty: boolean) => void): () => void {
   const handlers = getAtomRuntimeMeta(atom).dirtyHandlers;
   handlers.add(handler);
-  return () => handlers?.delete(handler);
+  internalRuntime.demandChanged();
+  return () => {
+    handlers.delete(handler);
+    internalRuntime.demandChanged();
+  };
 }
 
 function notifyDirtyHandlers(atom: Readable<any>, dirty: boolean): void {
@@ -732,7 +736,11 @@ export function onAtomEmit(atom: Readable<any>, handler: () => void): () => void
   meta.startOnEmitObserve?.();
   const handlers = meta.emitHandlers;
   handlers.add(handler);
-  return () => handlers.delete(handler);
+  internalRuntime.demandChanged();
+  return () => {
+    handlers.delete(handler);
+    internalRuntime.demandChanged();
+  };
 }
 
 function emitAtomValue(atom: Readable<any>): void {
@@ -746,6 +754,9 @@ function emitAtomValue(atom: Readable<any>): void {
 
 function clearAtomObservers(atom: InternalAtomContainer): void {
   const meta = atom[META];
+  if (meta.changeHandlers.size || meta.dirtyHandlers.size || meta.emitHandlers.size) {
+    internalRuntime.demandChanged();
+  }
   meta.changeHandlers.clear();
   meta.dirtyHandlers.clear();
   meta.emitHandlers.clear();
@@ -756,8 +767,10 @@ export function ɵobserveAtomChange(dep: DependencySource<unknown>, handler: () 
   const meta = tryGetAtomRuntimeMeta(dep);
   if (!meta) return undefined;
   meta.changeHandlers.add(handler);
+  internalRuntime.demandChanged();
   return createSubscription(() => {
     meta.changeHandlers.delete(handler);
+    internalRuntime.demandChanged();
   });
 }
 
@@ -904,9 +917,15 @@ function createAtomBase<T>(config: AtomBaseConfig<T>) {
         throw new Error(`Maximum subscriber limit (${config.maxSubscribers}) reached`);
       }
       const subscriber = callback ? subs.add(callback) : undefined;
+      // A derived with a value subscriber is demanded by definition; other
+      // derived reads may now need to resume.
+      if (subscriber) internalRuntime.demandChanged();
 
       const unsubscribe = createSubscription(async () => {
-        if (subscriber) subs.delete(subscriber);
+        if (subscriber) {
+          subs.delete(subscriber);
+          internalRuntime.demandChanged();
+        }
         await config.onUnsubscribe?.(callback, unsubscribe, instance);
       });
       config.onSubscribed?.(callback, unsubscribe, instance);
@@ -1874,6 +1893,10 @@ export function derived<T>(...args: any[]): Readable<T> {
   const dependencies = new Set<DependencySource<any>>();
   const depSubscriptions = new Map<DependencySource<any>, Subscription>();
   let stopGraphInvalidation: (() => void) | undefined;
+  let stopDemandReader: (() => void) | undefined;
+  // Subscriptions without a value callback still observe errors and state;
+  // demand must count them even though they allocate no subscriber record.
+  let subscriptionHandles = 0;
 
   const setDirty = (next: boolean) => {
     if (dirty === next) return;
@@ -2019,6 +2042,13 @@ export function derived<T>(...args: any[]): Readable<T> {
 
   const flushInternal = () => {
     if ((!dirty && !notifyPending) || disposed || node.flushing) return;
+    // Dormant subgraphs keep their edges and dirty marker but skip eager
+    // evaluation. A later .value read or subscriber recomputes on demand.
+    if (!internalRuntime.hasDemand(instance)) {
+      notifyPending = false;
+      internalRuntime.invalidateDownstream(instance);
+      return;
+    }
     node.flushing = true;
     try {
       if (dirty) recompute();
@@ -2099,11 +2129,20 @@ export function derived<T>(...args: any[]): Readable<T> {
     beforeSubscribe: () => {
       try { instance.value; } catch {}
     },
+    onSubscribed: () => {
+      subscriptionHandles++;
+      internalRuntime.demandChanged();
+    },
+    onUnsubscribe: () => {
+      subscriptionHandles = Math.max(0, subscriptionHandles - 1);
+      internalRuntime.demandChanged();
+    },
     onDispose: () => {
       if (disposed) return;
       disposed = true;
       internalRuntime.dispose(instance);
       stopGraphInvalidation?.();
+      stopDemandReader?.();
       setDirty(false);
       getScheduler().remove(node);
       notifyPending = false;
@@ -2127,6 +2166,16 @@ export function derived<T>(...args: any[]): Readable<T> {
   // Register only after createAtomBase has produced the real derived node.
   // Registering earlier silently stores the invalidator under `undefined`.
   stopGraphInvalidation = internalRuntime.onInvalidate(instance, invalidate);
+  stopDemandReader = internalRuntime.registerDemandReader(instance, () => {
+    if (subscriptionHandles > 0) return true;
+    // Internal observers (scope loading/dirty tracking, framework recovery
+    // bridges, foreign dependency subscriptions) consume state changes even
+    // when they are not value subscribers.
+    const meta = instance[META];
+    return meta.dirtyHandlers.size > 0
+      || meta.emitHandlers.size > 0
+      || meta.changeHandlers.size > 0;
+  });
 
   return instance;
 }
