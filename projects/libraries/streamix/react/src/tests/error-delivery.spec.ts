@@ -57,7 +57,9 @@ idescribe('React error delivery', () => {
         act(() => { if (withDerived) failing.next(true); else source.fail(failure); });
         expect(caught).toEqual([failure]);
         expect(host.querySelector('#fallback')).not.toBeNull();
-        act(() => { if (withDerived) failing.next(false); else source.recover?.(); });
+        // Writable recovery uses the equal-value write trigger from the audit;
+        // derived recovery re-enables its branch and recomputes the same value.
+        act(() => { if (withDerived) failing.next(false); else source.next(10); });
         render(createElement(Boundary, { key: 'retry', children: createElement(View) }));
         expect(host.querySelector('#view')?.textContent).toBe('10');
         expect(caught).toEqual([failure]);
