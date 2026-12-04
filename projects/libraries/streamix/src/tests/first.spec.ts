@@ -1,4 +1,4 @@
-import {first, from, iterate, pipe} from '@epikodelabs/streamix';
+import {DONE, first, from, iterate, pipe} from '@epikodelabs/streamix';
 
 describe('first', () => {
   it('should emit the first value even when there is a delay', async () => {
@@ -38,6 +38,13 @@ describe('first', () => {
     }
 
     expect(caught?.message).toBe('No elements in sequence');
+  });
+
+  it('returns done after an empty-sequence failure', async () => {
+    const iterator = first<number>().apply(from([])[Symbol.asyncIterator]());
+
+    await expectAsync(iterator.next()).toBeRejectedWithError('No elements in sequence');
+    expect(await iterator.next()).toEqual(DONE);
   });
 
   it('should complete immediately after emitting the first value', async () => {
