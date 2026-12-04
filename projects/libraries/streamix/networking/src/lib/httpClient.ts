@@ -26,6 +26,15 @@ export type RequestTransform = (context: Context) => Context;
 
 export type HttpClient = {
   withDefaults(...middlewares: readonly Middleware[]): HttpClient;
+  /**
+   * Creates a request stream and starts the middleware/fetch pipeline
+   * immediately, before a subscriber or iterator attaches. The eager start
+   * keeps abort and timeout wiring live from the moment the stream exists, and
+   * means header/status middleware and the transport can run while the caller
+   * is still wiring consumers. Only the first iteration consumes that initial
+   * run; later iterations start a fresh request. Call {@link HttpStream.abort}
+   * to cancel an unconsumed or active request.
+   */
   request<T>(
     url: string,
     parser: ParserFunction<T>,
