@@ -230,7 +230,9 @@ function asyncIterableRef<T>(
   source: AsyncIterable<T>,
   initialValue: T,
   owned: boolean,
+  sourceName?: string,
 ): IterableBridge<T> {
+  const name = sourceName ?? 'async iterable';
   let value = initialValue;
   let error: unknown;
   let failed = false;
@@ -244,7 +246,17 @@ function asyncIterableRef<T>(
     return value;
   });
 
-  const iterator = source[Symbol.asyncIterator]();
+  recordStreamixDevtoolsEvent({ type: 'subscription', source: name });
+  let iterator: AsyncIterator<T>;
+  try {
+    iterator = source[Symbol.asyncIterator]();
+  } catch (reason) {
+    recordStreamixDevtoolsEvent({ type: 'unsubscribe', source: name });
+    if (owned && isDisposable(source)) {
+      try { void Promise.resolve(source.dispose()).catch(() => {}); } catch { /* best effort */ }
+    }
+    throw reason;
+  }
 
   void (async () => {
     try {
@@ -259,6 +271,7 @@ function asyncIterableRef<T>(
         failed = false;
         error = undefined;
         bridge.invalidate();
+        ɵrecordStreamixDevtoolsWrite(name, () => value);
       }
     } catch (reason) {
       if (!active) {
@@ -272,6 +285,7 @@ function asyncIterableRef<T>(
   })();
 
   const dispose = ɵcreateDisposer(queue => {
+    recordStreamixDevtoolsEvent({ type: 'unsubscribe', source: name });
     active = false;
     queue.run(() => iterator.return?.());
     if (owned && isDisposable(source)) queue.run(() => source.dispose());
@@ -382,7 +396,7 @@ function createIterableBridgeImpl<T>(
   }
 
   if (isAsyncIterable<T>(source)) {
-    return asyncIterableRef(source, initialValue as T, owned);
+    return asyncIterableRef(source, initialValue as T, owned, sourceName);
   }
 
   throw new TypeError('useIterable expects a Streamix source or AsyncIterable');
