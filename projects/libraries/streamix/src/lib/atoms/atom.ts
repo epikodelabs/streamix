@@ -1681,19 +1681,9 @@ export function atom<T = any>(
       if (resolvedOptions?.onError) try { resolvedOptions.onError(errorValue); } catch {}
 
       if (shouldTerminate) {
-        setDirty(false);
-        disposed = true;
-        internalRuntime.dispose(instance);
-        getScheduler().remove(node);
-        notifyProducerDisposal(instance);
-
-        for (const h of instance[META].disposeHandlers) Promise.resolve(h()).catch(() => {});
-        instance[META].disposeHandlers.clear();
-        for (const s of subscriptions) s();
-        subscriptions.clear();
-        subs.clear();
-        errorHandlers.clear();
-        clearAtomObservers(instance);
+        // Route through the shared disposal path so async cleanup handlers are
+        // awaited and their failures reported by a later dispose() call.
+        void instance.dispose();
       } else {
         if (propagateErrors) instance[MARK_DIRTY]();
         if (errorValue !== undefined && errorValue !== previousError && !disposed) {
