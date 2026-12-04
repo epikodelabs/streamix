@@ -347,6 +347,10 @@ idescribe("React runtime escape hatches", () => {
     expect(() => serializeAtomSnapshot({ cyclic: atom<unknown>(cyclic) })).toThrowError(/circular reference/);
     expect(() => serializeAtomSnapshot({ nestedUndefined: atom<unknown>({ skip: undefined }) })).toThrowError(/contains undefined/);
     expect(() => serializeAtomSnapshot({ nonFinite: atom<unknown>([1, NaN]) })).toThrowError(/not serializable/);
+    expect(() => serializeAtomSnapshot({ negativeZero: atom<unknown>(-0) })).toThrowError(/negative zero/);
+    expect(() => serializeAtomSnapshot({ nestedNegativeZero: atom<unknown>({ value: -0 }) })).toThrowError(/negative zero/);
+    const positiveZero = parseAtomSnapshot(serializeAtomSnapshot({ zero: atom(0) }));
+    expect(Object.is(positiveZero.atoms['zero'], 0)).toBeTrue();
     expect(() => parseAtomSnapshot('{"version":2,"atoms":{"bad":{"t":"date","v":0}}}')).toThrowError(/Invalid Streamix atom snapshot payload/);
   });
 
