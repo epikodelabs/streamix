@@ -115,7 +115,39 @@ export function createOperator<T = any, R = T>(
     name,
     type: 'operator',
     apply(source) {
-      const iterator = transformFn.call(this, source);
+      // A source that recovers from `throw()` yields a value of the operator's
+      // input type. Feeding it back through the wrapped iterator's `next()`
+      // applies the same mapping/state the operator uses for fresh pulls; the
+      // raw value must not be cast to the operator's output type.
+      let recovery: IteratorResult<T> | undefined;
+      // Only a source that supports throw() can recover, so only then does the
+      // operator need an input wrapper. Leaving non-throwing sources untouched
+      // preserves their identity for operators such as share/shareReplay.
+      let recoverableSource: AsyncIterator<T> = source;
+      if (typeof source.throw === 'function') {
+        const next = async (): Promise<IteratorResult<T>> => {
+          const recovered = recovery;
+          recovery = undefined;
+          return recovered ?? source.next();
+        };
+        // Overrides stay on the proxy: instrumentation mutates the iterator it
+        // receives (next/return/throw), and writing those through to the
+        // wrapped source would capture the proxy's own methods and recurse.
+        const overrides = new Map<PropertyKey, unknown>();
+        recoverableSource = new Proxy(source, {
+          get(target, property) {
+            if (overrides.has(property)) return overrides.get(property);
+            if (property === 'next') return next;
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+          set(_target, property, value) {
+            overrides.set(property, value);
+            return true;
+          },
+        }) as AsyncIterator<T>;
+      }
+      const iterator = transformFn.call(this, recoverableSource);
 
       if (typeof iterator.return !== 'function') {
         // Capture the source's return method before we add our own, so an
@@ -141,11 +173,11 @@ export function createOperator<T = any, R = T>(
           try {
             if (typeof source.throw === 'function') {
               const result = await source.throw(error);
-              // Source handled the throw — forward its result
+              // Source handled the throw. Feed a recovered input through the
+              // operator step so it is mapped exactly like a normal pull.
               if (result.done) return DONE;
-              // Cast the result to IteratorResult<R> since the operator transforms T → R
-              // The value may need transformation, but we're just forwarding it
-              return result as any as IteratorResult<R>;
+              recovery = result;
+              return await iterator.next();
             }
           } catch (sourceErr) {
             // source.throw() re-threw or threw a different error.
@@ -234,6 +266,16 @@ export function createPushOperator<T, R = T>(
     (output as any).throw = async (err: any) => {
       const error = normalizeError(err);
       await runCleanup();
+      // Let an upstream generator observe the throw through its own try/catch
+      // before teardown. A generator with an in-flight pull rejects here; the
+      // return() below still closes it, so teardown is never skipped.
+      try {
+        if (typeof source.throw === 'function') await source.throw(error);
+      } catch (sourceErr) {
+        if (sourceErr !== error) {
+          console.warn(`Operator '${name}': source.throw() threw during output.throw():`, sourceErr);
+        }
+      }
       try {
         if (typeof source.return === 'function') await source.return();
       } catch (cleanupErr) {
