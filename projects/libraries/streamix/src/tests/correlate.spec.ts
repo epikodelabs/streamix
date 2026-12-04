@@ -485,6 +485,25 @@ describe('correlate', () => {
     responses.complete();
   });
 
+  it('clamps timeouts above the platform timer limit', async () => {
+    const setTimeoutSpy = spyOn(globalThis, 'setTimeout').and.returnValue(0 as any);
+    const requests = pushChannel<{ id: number }>();
+    const responses = pushChannel<{ id: number }>();
+    const values = collect(pipe(requests, correlate(responses, {
+      requestKey: value => value.id,
+      responseKey: value => value.id,
+      timeout: 2_147_483_647 + 10_000,
+    })));
+
+    requests.push({ id: 1 });
+    await settleImmediatePulls();
+    expect(setTimeoutSpy).toHaveBeenCalledWith(jasmine.any(Function), 2_147_483_647);
+
+    requests.complete();
+    responses.complete();
+    await expectAsync(values).toBeRejectedWithError('Response source completed with outstanding requests');
+  });
+
   it('fails when the response stream ends with pending requests', async () => {
     const requests = pushChannel<{ id: number }>();
     const responses = pushChannel<{ id: number }>();
