@@ -23,6 +23,7 @@ export const first = <T = any>(predicate?: (value: T) => MaybePromise<boolean>) 
   createOperator<T, T>('first', function (this: Operator, source) {
     let found = false;
     let sourceDone = false;
+    let failed = false;
     let stopped = false;
 
     const stopSource = async () => {
@@ -41,6 +42,8 @@ export const first = <T = any>(predicate?: (value: T) => MaybePromise<boolean>) 
         }
 
         if (sourceDone) {
+          if (failed) return DONE;
+          failed = true;
           throw new Error("No elements in sequence");
         }
 
@@ -48,6 +51,7 @@ export const first = <T = any>(predicate?: (value: T) => MaybePromise<boolean>) 
           const result = await source.next();
           if (result.done) {
             sourceDone = true;
+            failed = true;
             await stopSource();
             throw new Error("No elements in sequence");
           }
