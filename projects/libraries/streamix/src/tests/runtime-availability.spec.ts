@@ -1,4 +1,4 @@
-import { atom, derived, NO_INITIAL_VALUE, fromIterator } from '../lib/atoms/atom';
+import { atom, derived, NO_INITIAL_VALUE, PendingAtomError, fromIterator } from '../lib/atoms/atom';
 
 describe('runtime value availability and dynamic dependencies', () => {
   it('tracks valueOr across pending, ready, failed and recovered states', () => {
@@ -58,6 +58,9 @@ describe('runtime value availability and dynamic dependencies', () => {
     const result = derived(() => select.value ? b.value : a.value);
     expect(result.value).toBe(2);
     select.set(true);
+    // The unobserved derived switches branches lazily on the next read; the
+    // new branch has no value yet, so the read reports pending.
+    expect(() => result.value).toThrowError(PendingAtomError);
     expect(result.hasValue).toBeFalse();
     expect(result.peek()).toBeUndefined();
     b.set(8);

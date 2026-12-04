@@ -103,6 +103,13 @@ by dependency depth, with insertion order breaking ties. A diamond therefore
 publishes its settled result after both branches update, without publishing a
 partial combination. Explicit `.value` reads can recompute dirty values on demand.
 
+Derived recomputation is demand-aware. A derived node is demanded when it has a
+value subscriber or a demanded downstream dependent. Dirty, undemanded nodes
+keep their edges and dirty marker but skip eager recomputation; a later
+`.value` read or subscription computes them exactly once. Dormant branches of an
+observed diamond are therefore not evaluated, while a fully demanded chain still
+settles every node once per write in depth order.
+
 ```text
 ordinary write -> invalidate -> flush -> return
 next write     -> invalidate -> flush -> return

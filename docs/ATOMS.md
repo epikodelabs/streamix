@@ -141,6 +141,13 @@ and `.value` read values.
 
 `derived()` runs synchronously. A generator formula can yield atoms and return a value. Use `flow()` for async work and cancellation.
 
+Derived nodes are demand-aware. A formula with no value subscribers and no
+demanded downstream derived keeps its dependency edges but is not eagerly
+recomputed after upstream writes. A later `.value` read or a new subscriber
+recomputes it exactly once on demand. Chains that are actually observed still
+settle once per write in dependency-depth order, and dormant branches of a
+diamond are skipped.
+
 #### C. Flow Atoms (`flow`)
 
 Flows wrap async generators, standard iterables, or stream factories. Flows respect cooperative cancellation via an `AbortSignal`. Successful source completion releases the producer without disposing the atom; explicit disposal cancels any remaining work and releases its observers.

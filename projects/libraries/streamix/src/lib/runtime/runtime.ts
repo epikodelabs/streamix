@@ -206,6 +206,11 @@ export class StreamixRuntime {
   readonly root = Object.freeze({ type: "root" as const });
   private readonly flowNodes = new WeakSet<RuntimeNode>();
   private readonly invalidators = new WeakMap<RuntimeNode, () => void>();
+  /** Nodes that can report whether they currently have an active consumer. */
+  private readonly demandReaders = new WeakMap<RuntimeNode, () => boolean>();
+  /** Demand reads are cached until a subscription or edge changes. */
+  private demandEpoch = 0;
+  private readonly demandCache = new WeakMap<RuntimeNode, { epoch: number; demanded: boolean }>();
   private readonly provisional = new WeakMap<RuntimeNode, ProvisionalRegistration>();
   private readonly provisionalObjects = new WeakSet<object>();
   private provisioning?: ProvisionalFrame;
@@ -338,7 +343,7 @@ export class StreamixRuntime {
   dependencies(node: RuntimeNode, sources: Iterable<RuntimeNode>): void {
     const provisional = this.provisional.get(node);
     if (provisional) { provisional.dependencies = new Set(sources); return; }
-    this.graph.replace(node, sources);
+    if (this.graph.replace(node, sources)) this.demandChanged();
     this.events.publish({ kind: "dependencies", node });
   }
 
@@ -348,6 +353,51 @@ export class StreamixRuntime {
     return () => {
       if (this.invalidators.get(node) === invalidate) this.invalidators.delete(node);
     };
+  }
+
+  /**
+   * Register whether a node currently has an active consumer. A derived node
+   * is demanded when it has subscribers or when any downstream dependent is
+   * demanded; dormant nodes keep their edges but skip eager recomputation.
+   */
+  registerDemandReader(node: RuntimeNode, read: () => boolean): () => void {
+    this.demandReaders.set(node, read);
+    this.demandChanged();
+    return () => {
+      if (this.demandReaders.get(node) === read) {
+        this.demandReaders.delete(node);
+        this.demandChanged();
+      }
+    };
+  }
+
+  /** Invalidate cached demand after a subscription or graph-edge change. */
+  demandChanged(): void {
+    this.demandEpoch++;
+  }
+
+  /** True when a node or one of its graph dependents has an active consumer. */
+  hasDemand(node: RuntimeNode, seen = new Set<RuntimeNode>()): boolean {
+    const cached = this.demandCache.get(node);
+    if (cached?.epoch === this.demandEpoch) return cached.demanded;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    const demanded = this.demandReaders.get(node)?.() === true
+      || [...this.graph.dependents(node)].some(dependent => this.hasDemand(dependent, seen));
+    this.demandCache.set(node, { epoch: this.demandEpoch, demanded });
+    return demanded;
+  }
+
+  /**
+   * Invalidate graph dependents without publishing a value change. Dormant
+   * derived nodes skip recomputation but must still mark their dependents
+   * dirty so a later read recomputes the chain.
+   */
+  invalidateDownstream(source: RuntimeNode): void {
+    this.graph.forEachDependent(source, dependent => {
+      if (!this.graph.hasDependency(dependent, source)) return;
+      this.invalidators.get(dependent)?.();
+    });
   }
 
   /** Publish a committed value change to current graph dependents. */
@@ -373,6 +423,8 @@ export class StreamixRuntime {
     this.provisional.delete(node);
     this.diagnostics.dispose(node);
     this.invalidators.delete(node);
+    this.demandReaders.delete(node);
+    this.demandChanged();
     this.graph.remove(node);
     this.events.publish({ kind: "dispose", node });
   }
@@ -428,7 +480,7 @@ export class RuntimeGraph {
   has(node: RuntimeNode): boolean { return this.upstream.has(node); }
 
   /** Replace dependency edges, including removal of stale dynamic dependencies. */
-  replace(node: RuntimeNode, sources: Iterable<RuntimeNode>): void {
+  replace(node: RuntimeNode, sources: Iterable<RuntimeNode>): boolean {
     this.register(node);
     const next = new Set(sources);
     if (next.has(node)) throw new Error("Streamix: self-dependency detected");
@@ -437,8 +489,10 @@ export class RuntimeGraph {
     if (added.size && this.reachesAny(node, added)) {
       throw new Error("Streamix: cyclic reactive dependency");
     }
+    let changed = added.size > 0 || previous.size !== next.size;
     for (const source of previous) {
       if (!next.has(source)) {
+        changed = true;
         const users = this.downstream.get(source);
         users?.delete(node);
         if (users?.size === 0) this.downstream.delete(source);
@@ -452,6 +506,7 @@ export class RuntimeGraph {
       }
     }
     this.upstream.set(node, next);
+    return changed;
   }
 
   private reachesAny(start: RuntimeNode, targets: ReadonlySet<RuntimeNode>): boolean {
