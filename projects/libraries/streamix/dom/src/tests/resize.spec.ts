@@ -347,4 +347,49 @@ idescribe('onResize', () => {
 
     document.body.removeChild(div);
   });
+
+  it('keeps resize deliveries monotonic under a slow bounded consumer', async () => {
+    const originalObserver = (globalThis as any).ResizeObserver;
+    let callback: ((entries: ResizeObserverEntry[]) => void) | null = null;
+    class FakeResizeObserver {
+      constructor(cb: (entries: ResizeObserverEntry[]) => void) { callback = cb; }
+      observe() {}
+      disconnect() {}
+    }
+    (globalThis as any).ResizeObserver = FakeResizeObserver;
+
+    const div = document.createElement('div');
+    document.body.appendChild(div);
+    const originalRect = div.getBoundingClientRect.bind(div);
+    (div as any).getBoundingClientRect = () => ({ width: 1, height: 1 } as any);
+
+    const iterator = on('resize', div)[Symbol.asyncIterator]();
+    try {
+      const initial = await iterator.next();
+      expect(initial.value).toEqual({ width: 1, height: 1 });
+
+      // A burst of observer notifications before the consumer pulls again.
+      // Each call enters the sink synchronously, so admission order is the
+      // notification order even though every emit awaits its push.
+      for (let width = 2; width <= 6; width++) {
+        callback!([{ contentRect: { width, height: 1 } } as any]);
+      }
+
+      const widths: number[] = [];
+      for (let index = 0; index < 5; index++) {
+        // Slow async pulls leave the producer running ahead of the consumer.
+        await new Promise(resolve => setTimeout(resolve, 1));
+        const result = await iterator.next();
+        widths.push((result.value as { width: number }).width);
+      }
+
+      expect(widths).toEqual([2, 3, 4, 5, 6]);
+    } finally {
+      await iterator.return?.();
+      (div as any).getBoundingClientRect = originalRect;
+      document.body.removeChild(div);
+      if (originalObserver) (globalThis as any).ResizeObserver = originalObserver;
+      else delete (globalThis as any).ResizeObserver;
+    }
+  });
 });
