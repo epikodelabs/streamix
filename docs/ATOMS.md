@@ -429,6 +429,7 @@ Without the wrapper, each assignment is its own transition: `fullName` recompute
 * **Reads are always current.** Writes are visible through `.value` (and plain scope properties) immediately. A `derived()` read mid-transaction recomputes on demand from the values written so far — reading never blocks or defers.
 * **Delivery is deferred.** Subscriber callbacks and dependent `derived()` recomputation wait until the outermost transaction commits.
 * **Writes to the same atom collapse.** Multiple writes to one atom produce a single subscriber notification carrying the final value.
+* **Transactional notifications are state-based.** A transaction compares the committed value with the last notified value. Setting an equal primitive, writing the same object reference again, or changing and then restoring the value produces no subscriber notification. Direct writes outside a transaction are event-based and do notify subscribers even when the value is `Object.is`-equal. `derived()` values keep their own equality gate in both cases.
 * **`previous` is captured once.** It keeps the value the atom had *before* the transaction started, not the value from the second-to-last write.
 * **The return value passes through.** `transaction()` returns whatever the callback returns.
 
