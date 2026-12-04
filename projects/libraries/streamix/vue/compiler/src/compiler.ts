@@ -499,12 +499,19 @@ export function transformVueSfc(
     const safeAccessor = write.attribute === "'"
       ? accessor.replaceAll("'", '&#39;')
       : accessor;
+    // The RHS was escaped as it was collected. The generated setter prefix is
+    // ours, so escape its string literals for the authored attribute quote
+    // without double-encoding the RHS entities.
+    const call = scopeSetCall(write.scope, write.path);
+    const safeCall = write.attribute
+      ? escapeTemplateAttribute(call, write.attribute)
+      : call;
     templateEdits.push({
       start: write.start,
       end: write.end,
       replacement: write.valueUsed
         ? `${WRITE_VALUE}(${safeAccessor}, ${write.rhs})`
-        : `${scopeSetCall(write.scope, write.path)}${write.rhs})`,
+        : `${safeCall}${write.rhs})`,
     });
   }
 

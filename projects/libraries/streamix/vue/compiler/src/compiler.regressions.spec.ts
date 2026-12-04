@@ -540,6 +540,22 @@ describe('Vue compiler correctness regressions', () => {
     expect(result.code).toContain('state.set(\'title\',');
   });
 
+  it('escapes lowered scope writes inside single-quoted event attributes', () => {
+    const result = compile(`
+      import { scope } from '@epikodelabs/streamix';
+      const state = scope({ count: 0 });
+    `, `<button @click='state.count = 2'>go</button>`);
+    expectNoError(result);
+    expect(result.code).toContain('state.set(&#39;count&#39;, 2)');
+
+    // The emitted SFC must still parse and compile its inline template, which
+    // decodes the attribute entity back into valid JavaScript.
+    const parsed = parse(result.code);
+    expect(parsed.errors).toEqual([]);
+    expect(() => compileScript(parsed.descriptor, { id: 'single-quote-write', inlineTemplate: true }))
+      .not.toThrow();
+  });
+
   it('rejects a v-model on a derived binding at build time', () => {
     const result = compile(`
       import { atom, derived } from '@epikodelabs/streamix';
