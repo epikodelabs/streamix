@@ -163,13 +163,37 @@ describe('throttle', () => {
   });
 
   it('should flush a queued trailing value before the next leading value when the timer has not fired yet', async () => {
-    const dateNowSpy = spyOn(Date, 'now').and.returnValues(0, 50, 150, 150);
+    // Control the clock per delivered value. A global call sequence would be
+    // consumed by unrelated Date.now callers when the whole suite runs.
+    let fakeNow = 0;
+    const dateNowSpy = spyOn(Date, 'now').and.callFake(() => fakeNow);
     const output: number[] = [];
+    const pending: Array<(result: IteratorResult<number>) => void> = [];
+    const source: AsyncIterableIterator<number> = {
+      next: () => new Promise<IteratorResult<number>>(resolve => pending.push(resolve)),
+      [Symbol.asyncIterator]() { return this; },
+    };
+    const reader = (async () => {
+      for await (const value of iterate(pipe(source, throttle<number>(100)))) output.push(value);
+    })();
 
-    for await (const value of iterate(pipe(from([1, 2, 3]), throttle<number>(100)))) {
-      output.push(value);
-    }
+    const deliver = (value: number) => {
+      pending.shift()!({ done: false, value });
+    };
 
+    await sleep(0); // the operator requests its first value
+    fakeNow = 0;
+    deliver(1);
+    await sleep(0);
+    fakeNow = 50;
+    deliver(2);
+    await sleep(0);
+    fakeNow = 150;
+    deliver(3);
+    await sleep(0);
+    pending.shift()!({ done: true, value: undefined });
+
+    await reader;
     expect(dateNowSpy).toHaveBeenCalled();
     expect(output).toEqual([1, 2, 3]);
   });

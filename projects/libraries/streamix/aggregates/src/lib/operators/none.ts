@@ -21,6 +21,15 @@ export const none = <T = any>(
   createOperator<T, boolean>("none", function (this: Operator, source) {
     let emitted = false;
     let index = 0;
+    let closed = false;
+
+    const closeSource = async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        await source.return?.();
+      } catch {}
+    };
 
     return {
       async next() {
@@ -37,14 +46,15 @@ export const none = <T = any>(
 
           if (passes) {
             emitted = true;
-            // Short-circuit: close the still-suspended source instead of
-            // abandoning it mid-stream.
-            try {
-              await source.return?.();
-            } catch {}
+            // Short-circuit: close the still-suspended source exactly once.
+            await closeSource();
             return NEXT(false);
           }
         }
+      },
+      return: async () => {
+        await closeSource();
+        return DONE;
       },
     };
   });
