@@ -290,6 +290,19 @@ describe('useIterable', () => {
     expect(closed).toBe(true);
   });
 
+  it('disposes an owned async iterable when iterator setup throws', () => {
+    let disposed = false;
+    const source = {
+      [Symbol.asyncIterator]() {
+        throw new Error('setup failed');
+      },
+      dispose: () => { disposed = true; },
+    } as unknown as AsyncIterable<number>;
+
+    expect(() => createIterableBridge(() => source, 0)).toThrowError('setup failed');
+    expect(disposed).toBeTrue();
+  });
+
   it('reports a rejected unsubscription instead of leaving it unhandled', async () => {
     const errorSpy = spyOn(console, 'error');
     const source = {
