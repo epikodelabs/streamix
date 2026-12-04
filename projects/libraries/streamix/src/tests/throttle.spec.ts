@@ -1,4 +1,4 @@
-import { atom, audit, buffer, debounce, delayWhile, DONE, from, iterate, pipe, sample, throttle, type Writable } from '@epikodelabs/streamix';
+import { atom, audit, buffer, debounce, delayWhile, DONE, iterate, pipe, sample, throttle, type Writable } from '@epikodelabs/streamix';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
