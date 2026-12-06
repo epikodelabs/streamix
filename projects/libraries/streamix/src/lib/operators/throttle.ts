@@ -5,6 +5,13 @@ import { createPushOperator, normalizeError } from "../atoms";
  * values for the specified duration. If new values arrive during the cooldown, the
  * last one is emitted after the cooldown expires (trailing emit).
  *
+ * Leading and trailing emission are both always enabled; unlike some operator
+ * libraries there is no configuration to disable either one. A pending
+ * trailing value is flushed before the next leading value when the cooldown
+ * has expired, and also flushed when the source completes. Source errors fail
+ * the output after normalizing the error. Cancelling the output clears the
+ * cooldown timer and discards the pending trailing value.
+ *
  * @template T The type of values emitted by the source and output.
  * @param duration The throttle duration in milliseconds.
  * @returns An Operator instance that applies throttling to the source stream.
