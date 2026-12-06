@@ -143,4 +143,64 @@ describe('Angular pending SSR markup', () => {
       await completed.dispose();
     }
   });
+
+  it('renders the retained value of a completed source after disposal', async () => {
+    const compiled = transformAngularComponentTemplate(
+      '<output>{{ count.value }}</output>',
+      'disposed.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+    class DisposedFixtureComponent {
+      readonly __streamixViewSource = ɵsxViewSource;
+      readonly count = atom('retained');
+      constructor() {
+        void this.count.dispose();
+      }
+    }
+    Component({ selector: 'sx-disposed', standalone: true, template: compiled.template })(DisposedFixtureComponent);
+
+    const html = await renderApplication(context => bootstrapApplication(DisposedFixtureComponent, {
+      providers: [provideServerRendering()],
+    }, context), {
+      document: '<sx-disposed></sx-disposed>',
+      url: 'http://localhost/',
+      allowedHosts: ['localhost'],
+    });
+
+    expect(html).toContain('<output>retained</output>');
+  });
+
+  it('renders empty for a completed source that never produced a value', async () => {
+    const compiled = transformAngularComponentTemplate(
+      '<output>{{ count.value }}</output>',
+      'completed-empty.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+    const handled: unknown[] = [];
+    class CapturingErrorHandler {
+      handleError(error: unknown): void { handled.push(error); }
+    }
+    class EmptyCompletedFixtureComponent {
+      readonly __streamixViewSource = ɵsxViewSource;
+      readonly count = atom<string>();
+      constructor() {
+        void this.count.dispose();
+      }
+    }
+    Component({ selector: 'sx-completed-empty', standalone: true, template: compiled.template })(EmptyCompletedFixtureComponent);
+
+    const html = await renderApplication(context => bootstrapApplication(EmptyCompletedFixtureComponent, {
+      providers: [
+        provideServerRendering(),
+        { provide: ErrorHandler, useClass: CapturingErrorHandler },
+      ],
+    }, context), {
+      document: '<sx-completed-empty></sx-completed-empty>',
+      url: 'http://localhost/',
+      allowedHosts: ['localhost'],
+    });
+
+    expect(html).toContain('<output></output>');
+    expect(handled).toEqual([]);
+  });
 });
