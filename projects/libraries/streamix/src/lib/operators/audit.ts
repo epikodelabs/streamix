@@ -9,6 +9,11 @@ import { normalizeError } from "../atoms";
  * when the duration elapses. Values that arrive between timer ticks and are
  * superseded before the timer fires are simply not emitted.
  *
+ * Source completion flushes a pending latest value immediately instead of
+ * waiting for the timer, then completes. Source errors fail the output and
+ * discard the pending value. Cancelling the output discards the pending value
+ * and clears the timer.
+ *
  * @template T The type of the values in the stream.
  * @param duration The time in milliseconds to wait before emitting the latest value.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.

@@ -99,7 +99,7 @@ describe("buffer", () => {
     expect(error?.message).toBe("Test error");
   });
 
-  it("should emit empty arrays if no values are received in the interval", async () => {
+  it("should not emit empty arrays if no values are received in the interval", async () => {
     const duration = 200;
     const buffered = pipe(source, buffer(duration));
     const results: number[][] = [];

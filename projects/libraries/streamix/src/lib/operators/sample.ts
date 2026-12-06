@@ -5,6 +5,13 @@ import { normalizeError } from "../atoms";
  * Creates a stream operator that emits the most recent value from the source stream
  * at a fixed periodic interval.
  *
+ * The sampling interval starts when the operator is applied and runs
+ * independently of source arrival times; values that arrive between ticks are
+ * coalesced into the next tick, and a tick with no new value emits nothing.
+ * Source completion flushes a pending latest value immediately, then
+ * completes. Source errors fail the output. Cancelling the output discards the
+ * pending value and stops the interval.
+ *
  * @template T The type of the values in the source and output streams.
  * @param period The time in milliseconds between each emission.
  * @returns An Operator instance for use in a stream's `pipe` method.
