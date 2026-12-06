@@ -351,6 +351,46 @@ idescribe('webSocket', () => {
     stream.close();
   });
 
+  it('keeps the connection usable after skipping a malformed frame', async () => {
+    const errors: unknown[] = [];
+    const stream = webSocket<any>('ws://test', {
+      factory,
+      codec: jsonWebSocketCodec,
+      codecError: 'skip',
+      onCodecError: error => errors.push(error),
+    });
+    const iterator = stream[Symbol.asyncIterator]();
+    const pending = iterator.next();
+
+    lastWs.triggerOpen();
+    lastWs.triggerRawMessage('{');
+    expect(errors.length).toBe(1);
+
+    // Skipping is per-frame: outbound sends and later inbound frames continue.
+    expect(stream.send({ after: 'skip' })).toBeTrue();
+    expect(lastWs.sent).toEqual([JSON.stringify({ after: 'skip' })]);
+
+    lastWs.triggerRawMessage('{"ok":2}');
+    expect((await pending).value).toEqual({ ok: 2 });
+
+    stream.close();
+    expect((await iterator.next()).done).toBeTrue();
+  });
+
+  it('closes the socket when the default codec policy fails the stream', async () => {
+    const stream = webSocket<any>('ws://test', { factory, codec: jsonWebSocketCodec });
+    const closeSpy = spyOn(lastWs, 'close').and.callThrough();
+    const iterator = stream[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await Promise.resolve();
+
+    lastWs.triggerRawMessage('{');
+
+    await expectAsync(pending).toBeRejected();
+    expect(closeSpy).toHaveBeenCalled();
+    expect(lastWs.readyState).toBe(3);
+  });
+
   it('rejects invalid queue limits', () => {
     expect(() => webSocket('ws://test', { factory, codec: textWebSocketCodec, maxIncoming: -1 }))
       .toThrowError(RangeError, /maxIncoming/);
