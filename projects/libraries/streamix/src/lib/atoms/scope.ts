@@ -1033,6 +1033,14 @@ function trackReferencedWritableLoading(scopeRef: Scope): void {
     let stopEmitTracking: () => void;
     const disposeHandlers = (item as any)._onDispose;
 
+    // The registry holds these exact function identities so settling can
+    // remove them; otherwise every scope that references an unemitted
+    // writable retains two cleanup closures for the scope's whole lifetime.
+    const removeDisposeHandler = () => {
+      if (disposeHandlers instanceof Set) disposeHandlers.delete(settle);
+    };
+    const removeEmitTracking = () => stopEmitTracking();
+
     const settle = () => {
       if (settled) return;
       settled = true;
@@ -1041,6 +1049,8 @@ function trackReferencedWritableLoading(scopeRef: Scope): void {
       if (disposeHandlers instanceof Set) {
         disposeHandlers.delete(settle);
       }
+      scopeRef.cleanups.delete(removeDisposeHandler);
+      scopeRef.cleanups.delete(removeEmitTracking);
 
       if (!scopeRef._disposed) {
         updateScopeHierarchy(scopeRef, { pending: -1 });
@@ -1051,9 +1061,9 @@ function trackReferencedWritableLoading(scopeRef: Scope): void {
 
     if (disposeHandlers instanceof Set) {
       disposeHandlers.add(settle);
-      scopeRef.cleanups.add(() => disposeHandlers.delete(settle));
+      scopeRef.cleanups.add(removeDisposeHandler);
     }
-    scopeRef.cleanups.add(() => stopEmitTracking());
+    scopeRef.cleanups.add(removeEmitTracking);
   }
 }
 

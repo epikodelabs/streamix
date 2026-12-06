@@ -8,6 +8,7 @@ import {
   getCurrentScope,
   globalScope,
   hasAtomEmitted,
+  iterate,
   map,
   method,
   NO_INITIAL_VALUE,
@@ -44,6 +45,105 @@ describe('Scope System', () => {
     } finally {
       await owner.dispose();
     }
+  });
+
+  it('releases tracking hooks for referenced writables once they settle', async () => {
+    const emitted = atom<number>();
+    const disposed = atom<number>();
+    const pending = atom<number>();
+    const owner = scope({ emitted, disposed, pending });
+    // Each tracked writable adds two cleanup closures; settling removes both.
+    const baseline = owner.cleanups.size;
+    try {
+      emitted.next(1);
+      await disposed.dispose();
+      await delay();
+      expect(owner.cleanups.size).toBe(baseline - 4);
+    } finally {
+      await owner.dispose();
+      await pending.dispose();
+    }
+  });
+
+  it('keeps cleanup and hierarchy counts stable for emitted, unemitted, and dirty atoms', async () => {
+    const owner = scope({});
+    const baseline = owner.cleanups.size;
+    const owned = owner._ownedAtoms.size;
+    const previous = setCurrentScope(owner);
+    let source: any;
+    let unemitted: any;
+    let doubled: any;
+    try {
+      source = atom(0);
+      unemitted = atom(1);
+      doubled = derived(() => source.value * 2);
+    } finally {
+      setCurrentScope(previous);
+    }
+
+    // Compute once so the next source write only marks the formula dirty.
+    void doubled.value;
+    transaction(() => {
+      source.next(1);
+      expect(doubled.dirty).toBeTrue();
+      void doubled.dispose();
+      void unemitted.dispose();
+      void source.dispose();
+    });
+    await delay();
+    expect(owner.cleanups.size).toBe(baseline);
+    expect(owner._ownedAtoms.size).toBe(owned);
+    expect(owner._dirtyCount).toBe(0);
+    expect(owner._pendingCount).toBe(0);
+    await owner.dispose();
+  });
+
+  it('keeps naturally completed flows readable until explicit disposal', async () => {
+    const owner = scope({});
+    const baseline = owner.cleanups.size;
+    const previous = setCurrentScope(owner);
+    let completed: any;
+    try {
+      completed = flow([1, 2]);
+    } finally {
+      setCurrentScope(previous);
+    }
+
+    const values: unknown[] = [];
+    for await (const value of iterate(completed)) values.push(value);
+
+    expect(values).toEqual([1, 2]);
+    // Natural completion releases the producer but keeps the final value
+    // readable, so scope tracking remains until the flow itself is disposed.
+    expect(completed.disposed).toBeFalse();
+    expect(owner.cleanups.size).toBeGreaterThan(baseline);
+
+    await completed.dispose();
+    await delay();
+    expect(owner.cleanups.size).toBe(baseline);
+    await owner.dispose();
+  });
+
+  it('clears early-detached atoms on whole-scope disposal', async () => {
+    const owner = scope({});
+    const previous = setCurrentScope(owner);
+    let early: any;
+    let late: any;
+    try {
+      early = atom(0);
+      late = atom(1);
+    } finally {
+      setCurrentScope(previous);
+    }
+
+    early.next(1);
+    await early.dispose();
+    await owner.dispose();
+
+    expect(early.disposed).toBeTrue();
+    expect(late.disposed).toBeTrue();
+    expect(owner.cleanups.size).toBe(0);
+    expect(owner._ownedAtoms.size).toBe(0);
   });
 
   describe('scope creation', () => {
