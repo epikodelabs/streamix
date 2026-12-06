@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Represents the current battery status.
@@ -26,7 +26,7 @@ export type BatteryState = {
  * @returns {Readable<BatteryState>}
  */
 export function battery(): Readable<BatteryState> {
-  return fromPush<BatteryState>((sink) => {
+  return __streamixConnectChannel<BatteryState>((sink) => {
     let cleaned = false;
     let battery: any = null;
 
@@ -53,7 +53,7 @@ export function battery(): Readable<BatteryState> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(snapshot());
+      await sink.push(snapshot());
     };
 
     // SSR / unsupported API guard

@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits fullscreen state changes.
@@ -17,7 +17,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  * @returns {Readable<boolean>}
  */
 export function fullscreen(): Readable<boolean> {
-  return fromPush<boolean>((sink) => {
+  return __streamixConnectChannel<boolean>((sink) => {
     let cleaned = false;
 
     const cleanup = () => {
@@ -48,7 +48,7 @@ export function fullscreen(): Readable<boolean> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(isFullscreen());
+      await sink.push(isFullscreen());
     };
 
     // SSR guard

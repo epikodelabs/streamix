@@ -401,7 +401,7 @@ idescribe("fullscreen", () => {
       throw new Error('removeEventListener error');
     });
 
-    // fromPush swallows cleanup errors
+    // the shared push source swallows cleanup errors
     let didThrow = false;
     try {
       unsubscribe();

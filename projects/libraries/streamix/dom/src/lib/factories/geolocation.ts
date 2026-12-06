@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /** Native location updates and recoverable failures, without a placeholder fix. */
 export type GeolocationState =
@@ -13,17 +13,17 @@ export type GeolocationState =
  * Errors are emitted as state, allowing a later successful fix to recover.
  */
 export function geolocation(options?: PositionOptions): Readable<GeolocationState> {
-  return fromPush<GeolocationState>((sink) => {
+  return __streamixConnectChannel<GeolocationState>((sink) => {
     const source = typeof navigator !== "undefined" ? navigator.geolocation : undefined;
     if (!source || typeof source.watchPosition !== "function") return () => {};
 
     let cleaned = false;
     const watch = source.watchPosition(
       position => {
-        if (!cleaned) void sink.next({ position, error: null });
+        if (!cleaned) void sink.push({ position, error: null });
       },
       error => {
-        if (!cleaned) void sink.next({ position: null, error });
+        if (!cleaned) void sink.push({ position: null, error });
       },
       options,
     );
