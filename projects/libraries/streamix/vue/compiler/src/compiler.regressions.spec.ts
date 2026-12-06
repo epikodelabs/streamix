@@ -608,6 +608,15 @@ describe('Vue compiler correctness regressions', () => {
     expect(body).toContain('const state = useScope(() => scope({ title: \'\' }));');
   });
 
+  it('lowers a static element-access atom field write', () => {
+    const result = compile(`
+      import { atom } from '@epikodelabs/streamix';
+      const form = atom({ name: '' });
+    `, `<button @click="form['name'] = 'Saved'">{{ form.name }}</button>`);
+    expectNoError(result);
+    expect(result.code).toContain('__streamixWriteAtomField(form, [&quot;name&quot;], ');
+  });
+
   it('bridges a scope member used only by v-model', () => {
     const result = compile(`
       import { scope } from '@epikodelabs/streamix';
