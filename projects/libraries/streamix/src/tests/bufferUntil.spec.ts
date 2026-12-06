@@ -78,6 +78,31 @@ describe("bufferUntil", () => {
     expect(results).toEqual([[1]]);
   });
 
+  it("keeps buffering after the notifier completes and flushes on source completion", async () => {
+    const source = atom<number>();
+    const notifier = atom<void>();
+    const results: number[][] = [];
+    const buffered = pipe(source, bufferUntil(notifier));
+
+    const completed = (async () => {
+      for await (const value of iterate(buffered)) {
+        results.push(value);
+      }
+    })();
+
+    source.next(1);
+    notifier.dispose();
+    await waitTick();
+
+    source.next(2);
+    source.dispose();
+
+    await waitTick();
+    await completed;
+
+    expect(results).toEqual([[1, 2]]);
+  });
+
   it("does not emit empty buffers when notifier emits with an empty buffer", async () => {
     const source = atom<number>();
     const notifier = atom<void>();
@@ -217,6 +242,27 @@ describe("bufferUntil", () => {
 
     expect(sourceReturnCalls).toBeGreaterThanOrEqual(1);
     expect(notifierReturnCalls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("discards a pending buffer when downstream returns", async () => {
+    const source = atom<number>();
+    const notifier = atom<void>();
+    const buffered = pipe(source, bufferUntil(notifier));
+    const iterator = iterate(buffered)[Symbol.asyncIterator]();
+
+    const pending = iterator.next();
+    await waitTick();
+    source.next(1);
+    await waitTick();
+
+    expect(await iterator.return?.()).toEqual({ value: undefined, done: true });
+    expect(await pending).toEqual({ value: undefined, done: true });
+
+    notifier.next();
+    await waitTick();
+    expect(await iterator.next()).toEqual({ value: undefined, done: true });
+    await source.dispose();
+    await notifier.dispose();
   });
 
   it("supports synchronous helper inspection and flushing", async () => {

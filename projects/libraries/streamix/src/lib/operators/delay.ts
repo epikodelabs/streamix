@@ -12,6 +12,9 @@ import { normalizeError } from "../atoms";
  * then pulls the next one. `n` values therefore take about `n * ms`, and the
  * source's original inter-arrival spacing is not preserved.
  *
+ * Source errors are forwarded after any value whose sleep already completed.
+ * Natural completion does not add an extra delay after the last emitted value.
+ *
  * @template T The type of the values in the source and output streams.
  * @param ms The time in milliseconds to delay each value.
  * @returns An Operator instance for use in a stream's `pipe` method.
