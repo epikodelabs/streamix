@@ -1,7 +1,9 @@
-import { DONE, NEXT, pushChannel } from '@epikodelabs/streamix';
+import { DONE, NEXT, fromPush, pushChannel } from '@epikodelabs/streamix';
 import * as publicApi from '@epikodelabs/streamix';
 
 import { __streamixConnectChannel } from '../lib/primitives/push-channel-source';
+
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 describe('pushChannel unified contract', () => {
   it('drains a bounded channel including producers blocked before completion', async () => {
@@ -78,5 +80,42 @@ describe('pushChannel unified contract', () => {
   it('rejects obsolete connection and registration forms at runtime', () => {
     expect(() => pushChannel((() => {}) as never)).toThrowError(TypeError);
     expect(() => pushChannel({ register: () => {} } as never)).toThrowError(TypeError);
+  });
+
+  it('paces a cooperative fromPush producer at admission, not at a blocked-queue cap', async () => {
+    let sink!: { next(value: number): Promise<void>; complete(): void };
+    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
+    const iterator = source[Symbol.asyncIterator]();
+    const produced: number[] = [];
+    let completed = false;
+    const producer = (async () => {
+      for (let value = 1; value <= 3; value += 1) {
+        await sink.next(value);
+        produced.push(value);
+      }
+      completed = true;
+    })();
+
+    await tick();
+    // One admitted value plus at most one pending push: the producer is paced
+    // by admission, so the blocked queue cannot grow for a sequential source.
+    expect(produced).toEqual([1]);
+    expect(completed).toBeFalse();
+
+    expect(await iterator.next()).toEqual(NEXT(1));
+    await tick();
+    expect(produced).toEqual([1, 2]);
+    expect(completed).toBeFalse();
+
+    expect(await iterator.next()).toEqual(NEXT(2));
+    await producer;
+    expect(completed).toBeTrue();
+    expect(produced).toEqual([1, 2, 3]);
+
+    sink.complete();
+    expect(await iterator.next()).toEqual(NEXT(3));
+    expect(await iterator.next()).toEqual(DONE);
+    await iterator.return?.();
+    await source.dispose();
   });
 });
