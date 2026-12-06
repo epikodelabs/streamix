@@ -1,5 +1,6 @@
-import { DONE } from '@epikodelabs/streamix';
+import { DONE, NEXT, transaction } from '@epikodelabs/streamix';
 import { __streamixConnectChannel, type PushSink } from '../lib/primitives/push-channel-source';
+import type { StreamixSource } from '../lib/utils/source-protocol';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -518,5 +519,90 @@ describe('__streamixConnectChannel()', () => {
 
   it('validates the prefetch option', () => {
     expect(() => __streamixConnectChannel(() => {}, { prefetch: 'yes' as never })).toThrowError(TypeError);
+  });
+
+  it('exposes a read-only source without the underlying writable atom methods', () => {
+    const source = __streamixConnectChannel<number>(() => {});
+    try {
+      for (const name of ['next', 'set', 'fail', 'recover', 'clearError']) {
+        expect((source as any)[name]).toBeUndefined();
+      }
+    } finally {
+      source.dispose();
+    }
+  });
+
+  it('surfaces synchronous and asynchronous listener failures on the error channel', async () => {
+    let sink!: PushSink<number>;
+    const source = __streamixConnectChannel<number>(s => { sink = s; });
+    const errors: Error[] = [];
+    const stopError = source.onError(error => errors.push(error));
+    const stopSync = source.subscribe(() => { throw new Error('sync listener'); });
+    const stopAsync = source.subscribe(async () => { throw new Error('async listener'); });
+
+    try {
+      await sink.push(1);
+      for (let index = 0; index < 20 && errors.length < 2; index++) await tick();
+      expect(errors.map(error => error.message)).toEqual(['sync listener', 'async listener']);
+    } finally {
+      await stopSync();
+      await stopAsync();
+      await stopError();
+      await source.dispose();
+    }
+  });
+
+  it('defers subscriber dispatch until a transaction commits', () => {
+    let sink!: PushSink<number>;
+    const source = __streamixConnectChannel<number>(s => { sink = s; });
+    const iterator = source[Symbol.asyncIterator]() as StreamixSource<number>;
+    const seen: number[] = [];
+    const stop = source.subscribe(value => seen.push(value));
+
+    try {
+      let inside: number[] = [];
+      transaction(() => {
+        void sink.push(1);
+        iterator.pollSync!();
+        inside = [...seen];
+      });
+      expect(inside).toEqual([]);
+      expect(seen).toEqual([1]);
+    } finally {
+      stop();
+      void iterator.return?.();
+      source.dispose();
+    }
+  });
+
+  it('reports no buffered events while the pump awaits listener delivery', async () => {
+    let sink!: PushSink<number>;
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 4 });
+    const iterator = source[Symbol.asyncIterator]() as StreamixSource<number>;
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stop = source.subscribe(async () => {
+      started.resolve();
+      await release.promise;
+    });
+
+    try {
+      await sink.push(1);
+      await sink.push(2);
+      await started.promise;
+      // Consume the prefetched value so only the source backlog remains while
+      // the pump waits for the listener.
+      expect(await iterator.next()).toEqual(NEXT(1));
+      expect(iterator.hasBufferedEvents!()).toBeFalse();
+      expect(iterator.pollSync!().status).toBe('unavailable');
+
+      release.resolve();
+      await tick();
+    } finally {
+      release.resolve();
+      stop();
+      void iterator.return?.();
+      await source.dispose();
+    }
   });
 });

@@ -292,7 +292,10 @@ export function pushChannel<T>(options?: PushChannelOptions): PushChannel<T> {
   let pendingError: { err: unknown } | null = null;
   let terminalError: { err: unknown } | undefined;
 
-  const hasRoom = () => completed || overflow === "grow" || buffer.length < capacity;
+  // Non-blocking overflow policies never stall `push()`: a value is either
+  // dropped/replaced or rejected by the error policy immediately. Only the
+  // `block` policy makes a full buffer a waiting condition.
+  const hasRoom = () => completed || overflow !== "block" || buffer.length < capacity;
 
   const releaseRoom = () => {
     while (roomWaiters.length > 0 && hasRoom()) roomWaiters.shift()!();
