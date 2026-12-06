@@ -9,6 +9,10 @@ import { createOperator, NEXT, type Operator } from "../atoms";
  * each new value, it creates a tuple of `[current, previous]` and
  * emits it to the output stream.
  *
+ * The tuple order is `[current, previous]`, matching the `(current, previous)`
+ * callback order used by `subscribe()`. This is intentionally different from
+ * RxJS `pairwise()`, which emits `[previous, current]`.
+ *
  * The very first value emitted will have `undefined` as its "previous" value.
  *
  * @template T The type of the values in the source stream.
