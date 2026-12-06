@@ -12,6 +12,10 @@ import { normalizeError } from "../atoms";
  *   and then completes.
  * - If any source errors, the output errors.
  * - If any source completes without emitting a value, `forkJoin` errors.
+ *   This is deliberate and differs from frameworks that complete empty in the
+ *   same situation.
+ * - An empty source list (`forkJoin()` or `forkJoin([])`) completes without
+ *   emitting a value; that is not an error.
  *
  * Sources may be atoms, streams, or plain values (including promises).
  *
