@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits the time delta (in milliseconds) between
@@ -22,7 +22,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  * @returns {Readable<number>} An atom emitting frame-to-frame time deltas.
  */
 export function animationFrame(): Readable<number> {
-  return fromPush<number>((sink) => {
+  return __streamixConnectChannel<number>((sink) => {
     let cleaned = false;
     // Declared before the SSR guard: `cleanup` closes over these bindings, so
     // they must be initialized before `cleanup` can ever run (a TDZ access
@@ -72,7 +72,7 @@ export function animationFrame(): Readable<number> {
 
     const emit = async (value: number) => {
       if (cleaned) return;
-      await sink.next(value);
+      await sink.push(value);
     };
 
     const tick = async (now: number) => {

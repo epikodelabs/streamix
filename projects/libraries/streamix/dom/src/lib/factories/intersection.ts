@@ -1,5 +1,5 @@
 import {
-  fromPush,
+  __streamixConnectChannel,
   type Readable,
 } from "@epikodelabs/streamix";
 
@@ -35,7 +35,7 @@ export function intersection(
   element: Element,
   options?: IntersectionObserverInit
 ): Readable<boolean> {
-  return fromPush<boolean>((sink) => {
+  return __streamixConnectChannel<boolean>((sink) => {
     let cleaned = false;
     let io: IntersectionObserver | null = null;
     let mo: MutationObserver | null = null;
@@ -47,7 +47,7 @@ export function intersection(
       if (cleaned || value === lastValue) return;
       lastValue = value;
       hasEmitted = true;
-      await sink.next(value);
+      await sink.push(value);
     };
 
     const cleanup = () => {

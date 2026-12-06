@@ -292,7 +292,7 @@ idescribe('onOrientation', () => {
     
     await new Promise(resolve => setTimeout(resolve, 50));
     
-    // fromPush swallows cleanup errors
+    // the shared push source swallows cleanup errors
     let didThrow = false;
     try {
       unsubscribe();

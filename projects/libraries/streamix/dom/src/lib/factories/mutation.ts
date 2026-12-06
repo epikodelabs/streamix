@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits arrays of `MutationRecord` objects
@@ -34,7 +34,7 @@ export function mutation(
   element: Element,
   options?: MutationObserverInit
 ): Readable<MutationRecord[]> {
-  return fromPush<MutationRecord[]>((sink) => {
+  return __streamixConnectChannel<MutationRecord[]>((sink) => {
     let cleaned = false;
     let observer: MutationObserver | null = null;
 
@@ -48,7 +48,7 @@ export function mutation(
 
     const emit = async (value: MutationRecord[]) => {
       if (cleaned) return;
-      await sink.next(value);
+      await sink.push(value);
     };
 
     // SSR / unsupported guard
@@ -69,7 +69,7 @@ export function mutation(
         !resolvedOptions.attributes &&
         !resolvedOptions.characterData
       ) {
-        sink.error(new TypeError(
+        sink.fail(new TypeError(
           'mutation options must enable at least one of childList, attributes, or characterData.',
         ));
         return;
@@ -86,7 +86,7 @@ export function mutation(
       try {
         observer.observe(resolvedElement, resolvedOptions);
       } catch (error) {
-        sink.error(error);
+        sink.fail(error);
         return;
       }
     })();

@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Represents a snapshot of the current network state.
@@ -31,7 +31,7 @@ export type NetworkState = {
  * @returns {Readable<NetworkState>}
  */
 export function network(): Readable<NetworkState> {
-  return fromPush<NetworkState>((sink) => {
+  return __streamixConnectChannel<NetworkState>((sink) => {
     let cleaned = false;
     let connection: any = null;
 
@@ -60,7 +60,7 @@ export function network(): Readable<NetworkState> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(snapshot());
+      await sink.push(snapshot());
     };
 
     // SSR / unsupported guard

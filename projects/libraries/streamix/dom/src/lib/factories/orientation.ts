@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits the current screen orientation,
@@ -15,7 +15,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  * @returns {Readable<"portrait" | "landscape">}
  */
 export function orientation(): Readable<"portrait" | "landscape"> {
-  return fromPush<"portrait" | "landscape">((sink) => {
+  return __streamixConnectChannel<"portrait" | "landscape">((sink) => {
     let cleaned = false;
     let orientation: ScreenOrientation | null = null;
 
@@ -41,7 +41,7 @@ export function orientation(): Readable<"portrait" | "landscape"> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(getOrientation());
+      await sink.push(getOrientation());
     };
 
     if (typeof window === "undefined" || !window.screen) {

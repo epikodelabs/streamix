@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits the document's visibility state
@@ -20,7 +20,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  * @returns {Readable<DocumentVisibilityState>}
  */
 export function visibilityChange(): Readable<DocumentVisibilityState> {
-  return fromPush<DocumentVisibilityState>((sink) => {
+  return __streamixConnectChannel<DocumentVisibilityState>((sink) => {
     let cleaned = false;
 
     const cleanup = () => {
@@ -45,7 +45,7 @@ export function visibilityChange(): Readable<DocumentVisibilityState> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(getState());
+      await sink.push(getState());
     };
 
     // SSR / unsupported guard
