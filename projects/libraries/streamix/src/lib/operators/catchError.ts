@@ -20,9 +20,21 @@ import { toAsyncIterable, type PipeInput } from "../atoms/pipe";
  * This is useful for error-handling strategies that clean up and terminate, or
  * that recover with a fallback stream.
  *
+ * @example
+ * ```ts
+ * // Side-effect and complete: no value replaces the failed source.
+ * pipe(source, catchError(error => report(error)));
+ *
+ * // Recover with a fallback stream or a promise of one.
+ * pipe(source, catchError(() => from([1, 2, 3])));
+ * pipe(source, catchError(async error => loadReplacement(error)));
+ * ```
+ *
  * @template T The type of the values emitted by the stream.
  * @param handler The function to call when an error is caught. It may return a
- * fallback {@link PipeInput}, `void`, or a promise of either.
+ * fallback {@link PipeInput}, `void`, or a promise of either. A thrown or
+ * rejected handler fails the output; a fallback that errors also fails the
+ * output, and the handler is never invoked again for that subscription.
  * @returns An `Operator` instance that can be used in a stream's `pipe` method.
  */
 export const catchError = <T = any>(
