@@ -74,6 +74,9 @@ export interface Correlated<Q, A> { request: Q; response: A }
  * The output completes when the request stream ends and every pending request
  * has been answered. If the response stream ends while requests are still
  * pending, or a request exceeds the optional timeout, the output fails.
+ * Once the response stream has completed, a later request fails immediately
+ * instead of waiting forever, because no future response can arrive; a request
+ * whose key matches a retained early response is still paired normally.
  *
  * Typical scenarios:
  *
