@@ -262,4 +262,48 @@ describe('pushChannel', () => {
     expect(await channel.next()).toEqual(DONE);
     expect(await channel.next()).toEqual(DONE);
   });
+
+  it('resolves waitForSpace immediately for every non-blocking overflow policy', async () => {
+    for (const overflow of ['drop-oldest', 'drop-newest', 'replace-latest', 'error'] as const) {
+      const channel = pushChannel<number>({ capacity: 1, overflow });
+      channel.push(1);
+      // The buffer is full, but push() never waits under these policies, so
+      // waitForSpace() must not wait either.
+      const ready = await Promise.race([
+        channel.waitForSpace().then(() => 'ready'),
+        new Promise<string>(resolve => setTimeout(() => resolve('stalled'), 20)),
+      ]);
+      expect(ready).toBe('ready');
+      channel.complete();
+    }
+  });
+
+  it('keeps waitForSpace blocked under the block policy until a slot frees', async () => {
+    const channel = pushChannel<number>({ capacity: 1 });
+    channel.push(1);
+
+    let ready = false;
+    const waiting = channel.waitForSpace().then(() => { ready = true; });
+    await Promise.resolve();
+    expect(ready).toBeFalse();
+
+    expect(await channel.next()).toEqual(NEXT(1));
+    await waiting;
+    expect(ready).toBeTrue();
+    channel.complete();
+  });
+
+  it('resolves waitForSpace immediately for unbounded grow channels and conflation', async () => {
+    const grow = pushChannel<number>();
+    grow.push(1);
+    grow.push(2);
+    await expectAsync(grow.waitForSpace()).toBeResolved();
+    grow.complete();
+
+    const conflate = pushChannel<number>({ conflate: true });
+    conflate.push(1);
+    conflate.push(2);
+    await expectAsync(conflate.waitForSpace()).toBeResolved();
+    conflate.complete();
+  });
 });

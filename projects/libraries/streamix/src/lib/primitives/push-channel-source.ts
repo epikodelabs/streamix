@@ -8,9 +8,11 @@ import { normalizeError } from '../atoms/atom';
 import { DONE } from '../atoms/operator';
 import { createSubscription } from '../atoms/subscription';
 import { ANALOG_DELIVERY, bindProducerCompletion } from '../atoms/delivery';
+import { DeliveryBudget, type DeliveryBudgetOptions } from '../atoms/delivery-budget';
 import { pushChannel, type PushChannel, type CyclicBufferOverflow } from './push-channel';
 import type { StreamixSource, SyncPoll } from '../utils/source-protocol';
 import { internalRuntime, type ExecutionSpan } from '../runtime/runtime';
+import { finalizeAfterTransaction, isTransactionActive } from '../runtime/scheduling';
 
 /** The write-only producer interface for adapting callback-driven APIs. */
 export interface PushSink<T> {
@@ -77,7 +79,15 @@ export interface PushChannelSourceOptions {
 
 export type PushChannelConnect<T> = (sink: PushSink<T>, signal: AbortSignal) => MaybePromise<void | (() => MaybePromise<void>)>;
 
-type Listener<T> = { callback?: (current: T, previous: T) => MaybePromise; replay?: Promise<void> };
+type ListenerDelivery<T> = { value: T; previous: T };
+
+type Listener<T> = {
+  callback?: (current: T, previous: T) => MaybePromise;
+  replay?: Promise<void>;
+  /** Per-consumer budget; set only when the subscriber opts in. */
+  budget?: DeliveryBudget<ListenerDelivery<T>>;
+  draining?: boolean;
+};
 
 type Session<T> = {
   controller: AbortController;
@@ -171,6 +181,9 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
   const prefetch = options.prefetch ?? true;
 
   const state = atom<T>();
+  // Capture the writable surface before hiding it from the returned source.
+  const emitState = state.next.bind(state);
+  const failState = state.fail.bind(state);
   const baseDispose = state.dispose.bind(state);
   const listeners = new Set<Listener<T>>();
   let consumer: { channel: PushChannel<T>; closed: boolean } | null = null;
@@ -268,7 +281,7 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
       failed = normalizeError(error);
       finishExecution(session, 'error', failed);
       completionListeners.clear();
-      state.fail(failed, { terminate: false });
+      failState(failed, { terminate: false });
       finishIterator(failed);
     });
   };
@@ -279,39 +292,95 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
     completed = true;
     finishExecution(session, 'error', failed);
     completionListeners.clear();
-    state.fail(failed, { terminate: false });
+    failState(failed, { terminate: false });
     finishIterator(failed);
     terminalCleanup = stopSession(session);
   };
 
-  /** Publishes a dequeued value to the atom and callback subscribers. */
-  const deliver = (session: Session<T>, value: T): Promise<unknown>[] => {
-    const previous = lastDelivery ? lastDelivery.value : value;
-    lastDelivery = { value, previous };
+  const reportListenerError = (reason: unknown): void => {
+    if (closed || completed) return;
+    // Consumer failures belong on the source's error channel: they must be
+    // observable, but they do not terminate the shared producer.
+    failState(normalizeError(reason), { terminate: false });
+  };
+
+  /**
+   * Serializes callback delivery for a budgeted listener. Budgeted listeners
+   * are decoupled from the pump so a slow consumer only delays itself: its
+   * queue is bounded by its own policy.
+   */
+  const drainListener = (listener: Listener<T>): void => {
+    if (listener.draining || !listener.budget) return;
+    listener.draining = true;
+    void (async () => {
+      try {
+        while (listeners.has(listener) && listener.callback) {
+          const delivery = listener.budget!.dequeue();
+          if (delivery === undefined) break;
+          try {
+            await listener.callback(delivery.value, delivery.previous);
+          } catch (error) {
+            reportListenerError(error);
+          }
+        }
+      } finally {
+        listener.draining = false;
+        // A delivery may have arrived while the drain was unwinding.
+        if (listener.budget!.pending > 0) drainListener(listener);
+      }
+    })();
+  };
+
+  const deliverToListeners = (value: T, previous: T): Promise<unknown>[] => {
     const deliveryListeners = [...listeners];
-    state.next(value);
-    session.execution?.next(value);
     const pending: Promise<unknown>[] = [];
     for (const listener of deliveryListeners) {
       if (!listener.callback || !listeners.has(listener)) continue;
+      if (listener.budget) {
+        try {
+          if (listener.budget.enqueue({ value, previous })) drainListener(listener);
+        } catch (error) {
+          reportListenerError(error);
+        }
+        continue;
+      }
       // Replays and event delivery are serialized per listener. A subscriber
       // joining during delivery gets this value through replay only.
       const callback = listener.callback;
       const invoke = () => listeners.has(listener) ? callback(value, previous) : undefined;
       if (listener.replay) {
-        const chained = listener.replay.then(invoke).catch(() => {});
+        const chained = listener.replay.then(invoke)
+          .catch(error => { reportListenerError(error); });
         listener.replay = Promise.resolve(chained).then(() => {});
         pending.push(chained);
       } else {
         try {
           const result = invoke();
           if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            pending.push(Promise.resolve(result).catch(() => {}));
+            pending.push(Promise.resolve(result).catch(error => { reportListenerError(error); }));
           }
-        } catch { /* Subscriber errors stay isolated. */ }
+        } catch (error) {
+          reportListenerError(error);
+        }
       }
     }
     return pending;
+  };
+
+  /** Publishes a dequeued value to the atom and callback subscribers. */
+  const deliver = (session: Session<T>, value: T): Promise<unknown>[] => {
+    const previous = lastDelivery ? lastDelivery.value : value;
+    lastDelivery = { value, previous };
+    emitState(value);
+    session.execution?.next(value);
+    // A synchronous poll can run the pump inside transaction(). Defer raw
+    // listener dispatch until commit so subscribers never observe a
+    // mid-transaction value while the reactive graph is still batched.
+    if (isTransactionActive()) {
+      finalizeAfterTransaction(() => { void deliverToListeners(value, previous); });
+      return [];
+    }
+    return deliverToListeners(value, previous);
   };
 
   const pump = async (
@@ -435,30 +504,62 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
   Object.defineProperties(instance, {
     name: { value: options.name, configurable: true, enumerable: true },
     subscriberCount: { get: () => listeners.size + (consumer ? 1 : 0), configurable: true },
+    // The returned value is a Readable. Shadow the underlying writable surface
+    // so external consumers cannot overwrite the atom state or corrupt the
+    // listener/channel synchronization.
+    next: { value: undefined, configurable: true },
+    set: { value: undefined, configurable: true },
+    fail: { value: undefined, configurable: true },
+    recover: { value: undefined, configurable: true },
+    clearError: { value: undefined, configurable: true },
   });
 
-  instance.subscribe = callback => {
+  instance.subscribe = (callback, deliveryOptions?: DeliveryBudgetOptions) => {
     const current = lastDelivery;
     if (closed || completed) {
       if (!closed && !terminalPending && callback && current && !failed) {
-        try { void Promise.resolve(callback(current.value, current.previous)).catch(() => {}); } catch {}
+        try {
+          const replay = callback(current.value, current.previous);
+          if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
+            void Promise.resolve(replay).catch(error => { reportListenerError(error); });
+          }
+        } catch (error) {
+          reportListenerError(error);
+        }
       }
       return createSubscription();
     }
     const listener: Listener<T> = { callback };
+    if (deliveryOptions) listener.budget = new DeliveryBudget<ListenerDelivery<T>>(deliveryOptions);
     listeners.add(listener);
     const subscription = createSubscription(() => {
       listeners.delete(listener);
+      listener.budget?.clear();
       return endIfIdle();
     });
 
     if (callback && current && !failed) {
-      try {
-        const replay = callback(current.value, current.previous);
-        if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
-          listener.replay = Promise.resolve(replay).then(() => {}, () => {});
+      if (listener.budget) {
+        // Replay goes through the same budget so a bounded consumer keeps one
+        // deterministic delivery path from the start.
+        try {
+          if (listener.budget.enqueue({ value: current.value, previous: current.previous })) {
+            drainListener(listener);
+          }
+        } catch (error) {
+          reportListenerError(error);
         }
-      } catch { /* Subscriber errors stay isolated. */ }
+      } else {
+        try {
+          const replay = callback(current.value, current.previous);
+          if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
+            listener.replay = Promise.resolve(replay)
+              .then(() => {}, error => { reportListenerError(error); });
+          }
+        } catch (error) {
+          reportListenerError(error);
+        }
+      }
     }
     startSession();
     return subscription;
@@ -508,7 +609,12 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
         return pending;
       },
       hasBufferedEvents() {
-        return !it.closed && (it.channel.hasBufferedEvents() || (currentSession?.queued.length ?? 0) > 0);
+        const session = currentSession;
+        // While the pump awaits asynchronous listener delivery it owns the
+        // backlog and pollSync cannot take over; report the same unavailable
+        // state instead of claiming buffered events.
+        if (session?.pumping) return false;
+        return !it.closed && (it.channel.hasBufferedEvents() || (session?.queued.length ?? 0) > 0);
       },
       pollSync() {
         const buffered = it.channel.pollSync();
