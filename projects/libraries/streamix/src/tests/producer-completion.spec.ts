@@ -287,7 +287,7 @@ describe('producer completion', () => {
     } finally { source.dispose(); }
   });
 
-  it('preserves queued callback delivery after the producer completes', async () => {
+  it('waits for a busy subscriber before completing', async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const source = flow([1, 2, 3]);
@@ -297,11 +297,18 @@ describe('producer completion', () => {
       if (value === 1) await gate;
     });
     try {
-      expect(await collect(source)).toEqual([1, 2, 3]);
-      expect(seen).toEqual([1]);
-      expect(source.value).toBe(3);
-      release();
+      let completed = false;
+      const collected = collect(source).then(values => { completed = true; return values; });
       await tick();
+
+      // Coordinated admission: the flow published only the first value and
+      // has not completed while its subscriber is still busy.
+      expect(seen).toEqual([1]);
+      expect(source.value).toBe(1);
+      expect(completed).toBeFalse();
+
+      release();
+      expect(await collected).toEqual([1, 2, 3]);
       expect(seen).toEqual([1, 2, 3]);
       await stop();
       expect(source.disposed).toBeFalse();
