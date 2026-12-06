@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits `IdleDeadline` objects whenever
@@ -22,7 +22,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
  * @returns {Readable<IdleDeadline>} An atom emitting idle deadlines.
  */
 export function idle(timeout?: number): Readable<IdleDeadline> {
-  return fromPush<IdleDeadline>((sink) => {
+  return __streamixConnectChannel<IdleDeadline>((sink) => {
     let cleaned = false;
     let idleId: number | null = null;
 
@@ -61,7 +61,7 @@ export function idle(timeout?: number): Readable<IdleDeadline> {
 
     const emit = async (value: IdleDeadline) => {
       if (cleaned) return;
-      await sink.next(value);
+      await sink.push(value);
     };
 
     const tick = async (deadline: IdleDeadline) => {

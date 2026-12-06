@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Represents a snapshot of the visual viewport.
@@ -27,7 +27,7 @@ export type ViewportState = {
  * @returns {Readable<ViewportState>}
  */
 export function viewportChange(): Readable<ViewportState> {
-  return fromPush<ViewportState>((sink) => {
+  return __streamixConnectChannel<ViewportState>((sink) => {
     let cleaned = false;
     let target: VisualViewport | Window | null = null;
 
@@ -76,7 +76,7 @@ export function viewportChange(): Readable<ViewportState> {
 
     const emit = async () => {
       if (cleaned) return;
-      await sink.next(snapshot());
+      await sink.push(snapshot());
     };
 
     // SSR guard

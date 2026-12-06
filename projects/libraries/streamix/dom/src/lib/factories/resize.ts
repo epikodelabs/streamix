@@ -1,4 +1,4 @@
-import { fromPush, type Readable } from "@epikodelabs/streamix";
+import { __streamixConnectChannel, type Readable } from "@epikodelabs/streamix";
 
 /**
  * Creates a reactive stream that emits the dimensions of a given DOM element
@@ -22,7 +22,7 @@ import { fromPush, type Readable } from "@epikodelabs/streamix";
 export function resize(
   element: HTMLElement
 ): Readable<{ width: number; height: number }> {
-  return fromPush<{ width: number; height: number }>((sink) => {
+  return __streamixConnectChannel<{ width: number; height: number }>((sink) => {
     let cleaned = false;
     let resolvedElement: HTMLElement | null = null;
     let observer: ResizeObserver | null = null;
@@ -84,7 +84,7 @@ export function resize(
       lastWidth = width;
       lastHeight = height;
 
-      await sink.next({ width, height });
+      await sink.push({ width, height });
     };
 
     // SSR / unsupported

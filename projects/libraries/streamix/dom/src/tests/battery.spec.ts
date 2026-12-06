@@ -216,7 +216,7 @@ idescribe('onBattery', () => {
     const unsubscribe = on('battery').subscribe();
     await new Promise(resolve => setTimeout(resolve, 100));
 
-    // fromPush swallows cleanup errors
+    // the shared push source swallows cleanup errors
     let didThrow = false;
     try {
       unsubscribe();
