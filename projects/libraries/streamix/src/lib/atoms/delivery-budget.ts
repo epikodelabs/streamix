@@ -5,7 +5,8 @@
  * apart:
  *
  * - **producer admission** — how fast a source may push work into the
- *   pipeline (owned by `pushChannel`, `fromPush`, and `push-channel-source`);
+ *   pipeline (owned by `pushChannel` and the shared connect helper in
+ *   `push-channel-source`);
  * - **subscriber delivery** — how much one consumer may lag behind without
  *   discarding, rejecting, or coalescing values.
  *

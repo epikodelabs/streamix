@@ -1,7 +1,7 @@
-import { DONE, NEXT, fromPush, pushChannel } from '@epikodelabs/streamix';
+import { DONE, NEXT, pushChannel } from '@epikodelabs/streamix';
 import * as publicApi from '@epikodelabs/streamix';
 
-import { __streamixConnectChannel } from '../lib/primitives/push-channel-source';
+import { __streamixConnectChannel, type PushSink } from '../lib/primitives/push-channel-source';
 
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -68,11 +68,9 @@ describe('pushChannel unified contract', () => {
     await b.return?.();
   });
 
-  it('keeps the legacy adapters available for compatibility with the 3.0.12 package surface', () => {
-    // This maintenance line retains the pre-push-channel API so existing
-    // consumers keep compiling while the new channel primitives are adopted.
-    for (const name of ['cyclicBuffer', 'createAsyncIterator', 'createAsyncPushable', 'fromPush']) {
-      expect(name in publicApi).toBeTrue();
+  it('no longer exports the removed legacy adapter surface', () => {
+    for (const name of ['createAsyncIterator', 'createAsyncPushable', 'fromPush']) {
+      expect(name in publicApi).toBeFalse();
     }
     expect('createPushChannel' in publicApi).toBeFalse();
   });
@@ -82,15 +80,15 @@ describe('pushChannel unified contract', () => {
     expect(() => pushChannel({ register: () => {} } as never)).toThrowError(TypeError);
   });
 
-  it('paces a cooperative fromPush producer at admission, not at a blocked-queue cap', async () => {
-    let sink!: { next(value: number): Promise<void>; complete(): void };
-    const source = fromPush<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
+  it('paces a cooperative shared-source producer at admission, not at a blocked-queue cap', async () => {
+    let sink!: PushSink<number>;
+    const source = __streamixConnectChannel<number>(s => { sink = s; }, { capacity: 1, prefetch: false });
     const iterator = source[Symbol.asyncIterator]();
     const produced: number[] = [];
     let completed = false;
     const producer = (async () => {
       for (let value = 1; value <= 3; value += 1) {
-        await sink.next(value);
+        await sink.push(value);
         produced.push(value);
       }
       completed = true;
