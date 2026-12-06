@@ -172,35 +172,63 @@ describe('subscriber delivery guarantees', () => {
     stop();
   });
 
-  it('delivers flow emissions to a busy async subscriber without loss', async () => {
-    let step: (() => void) | undefined;
-    let gate: (() => void) | undefined;
-    const source = flow<number>(async function* () {
-      for (const value of [1, 2, 3]) {
-        yield value;
-        await new Promise<void>(resolve => { step = resolve; });
-      }
-    });
+  it('paces a discrete flow to its slowest subscriber', async () => {
+    const releases: Array<() => void> = [];
+    let nextValue = 0;
+    const input: AsyncIterable<number> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            nextValue += 1;
+            if (nextValue > 3) return Promise.resolve({ done: true, value: undefined });
+            const value = nextValue;
+            return new Promise<IteratorResult<number>>(resolve => {
+              releases.push(() => resolve({ done: false, value }));
+            });
+          },
+        };
+      },
+    };
+    const source = flow(input);
 
-    const seen: number[] = [];
+    const slow: number[] = [];
+    const fast: number[] = [];
+    let gate: (() => void) | undefined;
     let first = true;
-    const stop = source.subscribe(async value => {
-      seen.push(value);
+    const stopSlow = source.subscribe(async value => {
+      slow.push(value);
       if (first) { first = false; await new Promise<void>(resolve => { gate = resolve; }); }
     });
+    const stopFast = source.subscribe(value => { fast.push(value); });
 
-    for (let i = 0; i < 20 && seen.length === 0; i++) await tick();
-    expect(seen).toEqual([1]);
+    releases.shift()?.(); // publish 1
+    for (let i = 0; i < 20 && slow.length === 0; i++) await tick();
+    expect(slow).toEqual([1]);
+    expect(fast).toEqual([1]);
 
-    step?.(); // generator yields 2 and parks; 2 queues behind the busy callback
-    gate?.(); // callback finishes 1 and drains 2
-    for (let i = 0; i < 20 && seen.length < 2; i++) await tick();
-    expect(seen).toEqual([1, 2]);
+    // The source may already have 2 available, but the flow must not publish
+    // it while the slow subscriber is still processing 1.
+    releases.shift()?.();
+    await tick();
+    expect(slow).toEqual([1]);
+    expect(fast).toEqual([1]);
 
-    step?.(); // generator yields 3; the callback drains it unprompted
-    for (let i = 0; i < 20 && seen.length < 3; i++) await tick();
-    expect(seen).toEqual([1, 2, 3]);
-    stop();
+    gate?.(); // slow finishes 1; the flow may now publish 2
+    for (let i = 0; i < 20 && slow.length < 2; i++) {
+      releases.shift()?.();
+      await tick();
+    }
+    expect(slow).toEqual([1, 2]);
+    expect(fast).toEqual([1, 2]);
+
+    for (let i = 0; i < 20 && slow.length < 3; i++) {
+      releases.shift()?.();
+      await tick();
+    }
+    expect(slow).toEqual([1, 2, 3]);
+    expect(fast).toEqual([1, 2, 3]);
+    stopSlow();
+    stopFast();
   });
 
   it('stops delivering to an unsubscribed busy callback without dropping other subscribers', async () => {

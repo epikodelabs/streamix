@@ -212,13 +212,16 @@ has other owners.
 
 ## 2. Backpressure
 
-**It depends on the source model.** Flow-backed atoms run at the source’s
-pace: consumers cannot block the producer. Bounded push channels support blocking backpressure. A producer
-that awaits `channel.push()` with `overflow: "block"` waits for buffer space.
+**It depends on the source model.** Discrete flow-backed atoms are paced by
+their direct subscribers: the producer waits for every subscriber before
+pulling the next value, so one slow subscriber stalls the flow and the other
+subscribers. Analog flows coalesce instead of waiting. Bounded push channels
+support blocking backpressure: a producer that awaits `channel.push()` with
+`overflow: "block"` waits for buffer space.
 
 | Source kind                                                                   | Producer paced by consumers?                      | Slow consumer behavior                                                                                                             |
 | ----------------------------------------------------------------------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Flow-backed (`flow`, `pipe`, `from`, …)                                        | No                                                 | Per-subscriber FIFO queue (unbounded); `mode: "analog"` keeps only the latest pending value                                         |
+| Flow-backed (`flow`, `pipe`, `from`, …)                                        | Yes for `discrete`; no for `analog`               | Discrete: the producer waits for every direct subscriber on each value. Analog: keeps only the latest pending value.                |
 | Bounded push channel (`pushChannel`) | Yes, when the producer awaits `push()` with `overflow: "block"` | `push()` waits for buffer space. `conflate: true` retains only the latest buffered value. |
 
 The atom’s `.value` always reflects the newest emission.
@@ -245,10 +248,10 @@ Shared sources also own a single cyclic buffer with an optional `capacity`:
 | `discrete` | 16               | `push` waits for a free slot (producer waits)                                 |
 | `analog`   | 1                | Replaces the newest pending value; `capacity > 1` retains the pending prefix  |
 
-Flows have no source-side buffer — `mode: "analog"` conflates each
-subscriber’s pending queue instead. Keeping the queue per-subscriber preserves
-fan-out isolation: one slow subscriber on a flow does not stall the source or
-the other subscribers.
+Flows have no source-side buffer. In `discrete` mode the producer waits for
+every direct subscriber after each value, so one slow subscriber stalls the
+flow and the other subscribers. In `analog` mode each subscriber’s pending
+queue is conflated to the latest value and the producer does not wait.
 
 There is **no public per-consumer `capacity` / `overflow` option** on
 `subscribe()` or `iterate()` in the current API. Buffering and coalescing are
@@ -309,9 +312,13 @@ subscription owns a private pending queue:
 
 - An async callback is **never re-entered**; later values wait until the
   previous invocation settles.
-- Default (discrete) delivery is FIFO and lossless for the life of the
-  subscription.
+- Discrete delivery is FIFO and lossless for the life of the subscription.
 - Analog delivery keeps only the latest pending value for a busy subscriber.
+
+For discrete flow-backed atoms the producer waits for every direct subscriber
+before pulling the next value, so the flow itself does not grow these queues.
+Synchronous writes and derived updates do not wait: a busy async subscriber
+queues later values while the producer and other subscribers continue.
 
 `atom.next()` / `.set()` are synchronous and never wait for subscribers.
 

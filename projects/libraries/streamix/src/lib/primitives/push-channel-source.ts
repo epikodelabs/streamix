@@ -8,7 +8,6 @@ import { normalizeError } from '../atoms/atom';
 import { DONE } from '../atoms/operator';
 import { createSubscription } from '../atoms/subscription';
 import { ANALOG_DELIVERY, bindProducerCompletion } from '../atoms/delivery';
-import { DeliveryBudget, type DeliveryBudgetOptions } from '../atoms/delivery-budget';
 import { pushChannel, type PushChannel, type CyclicBufferOverflow } from './push-channel';
 import type { StreamixSource, SyncPoll } from '../utils/source-protocol';
 import { internalRuntime, type ExecutionSpan } from '../runtime/runtime';
@@ -79,15 +78,7 @@ export interface PushChannelSourceOptions {
 
 export type PushChannelConnect<T> = (sink: PushSink<T>, signal: AbortSignal) => MaybePromise<void | (() => MaybePromise<void>)>;
 
-type ListenerDelivery<T> = { value: T; previous: T };
-
-type Listener<T> = {
-  callback?: (current: T, previous: T) => MaybePromise;
-  replay?: Promise<void>;
-  /** Per-consumer budget; set only when the subscriber opts in. */
-  budget?: DeliveryBudget<ListenerDelivery<T>>;
-  draining?: boolean;
-};
+type Listener<T> = { callback?: (current: T, previous: T) => MaybePromise; replay?: Promise<void> };
 
 type Session<T> = {
   controller: AbortController;
@@ -304,46 +295,11 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
     failState(normalizeError(reason), { terminate: false });
   };
 
-  /**
-   * Serializes callback delivery for a budgeted listener. Budgeted listeners
-   * are decoupled from the pump so a slow consumer only delays itself: its
-   * queue is bounded by its own policy.
-   */
-  const drainListener = (listener: Listener<T>): void => {
-    if (listener.draining || !listener.budget) return;
-    listener.draining = true;
-    void (async () => {
-      try {
-        while (listeners.has(listener) && listener.callback) {
-          const delivery = listener.budget!.dequeue();
-          if (delivery === undefined) break;
-          try {
-            await listener.callback(delivery.value, delivery.previous);
-          } catch (error) {
-            reportListenerError(error);
-          }
-        }
-      } finally {
-        listener.draining = false;
-        // A delivery may have arrived while the drain was unwinding.
-        if (listener.budget!.pending > 0) drainListener(listener);
-      }
-    })();
-  };
-
   const deliverToListeners = (value: T, previous: T): Promise<unknown>[] => {
     const deliveryListeners = [...listeners];
     const pending: Promise<unknown>[] = [];
     for (const listener of deliveryListeners) {
       if (!listener.callback || !listeners.has(listener)) continue;
-      if (listener.budget) {
-        try {
-          if (listener.budget.enqueue({ value, previous })) drainListener(listener);
-        } catch (error) {
-          reportListenerError(error);
-        }
-        continue;
-      }
       // Replays and event delivery are serialized per listener. A subscriber
       // joining during delivery gets this value through replay only.
       const callback = listener.callback;
@@ -514,7 +470,7 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
     clearError: { value: undefined, configurable: true },
   });
 
-  instance.subscribe = (callback, deliveryOptions?: DeliveryBudgetOptions) => {
+  instance.subscribe = (callback) => {
     const current = lastDelivery;
     if (closed || completed) {
       if (!closed && !terminalPending && callback && current && !failed) {
@@ -530,35 +486,21 @@ export function __streamixConnectChannel<T>(connect: PushChannelConnect<T>, opti
       return createSubscription();
     }
     const listener: Listener<T> = { callback };
-    if (deliveryOptions) listener.budget = new DeliveryBudget<ListenerDelivery<T>>(deliveryOptions);
     listeners.add(listener);
     const subscription = createSubscription(() => {
       listeners.delete(listener);
-      listener.budget?.clear();
       return endIfIdle();
     });
 
     if (callback && current && !failed) {
-      if (listener.budget) {
-        // Replay goes through the same budget so a bounded consumer keeps one
-        // deterministic delivery path from the start.
-        try {
-          if (listener.budget.enqueue({ value: current.value, previous: current.previous })) {
-            drainListener(listener);
-          }
-        } catch (error) {
-          reportListenerError(error);
+      try {
+        const replay = callback(current.value, current.previous);
+        if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
+          listener.replay = Promise.resolve(replay)
+            .then(() => {}, error => { reportListenerError(error); });
         }
-      } else {
-        try {
-          const replay = callback(current.value, current.previous);
-          if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
-            listener.replay = Promise.resolve(replay)
-              .then(() => {}, error => { reportListenerError(error); });
-          }
-        } catch (error) {
-          reportListenerError(error);
-        }
+      } catch (error) {
+        reportListenerError(error);
       }
     }
     startSession();

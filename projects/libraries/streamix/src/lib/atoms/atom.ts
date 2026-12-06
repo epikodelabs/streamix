@@ -10,7 +10,6 @@ export { NO_INITIAL_VALUE };
 export type { Scheduler } from "../runtime/scheduling";
 
 import { ANALOG_DELIVERY, bindProducerCompletion, forwardProducerCompletion, notifyProducerDisposal, waitForIteratorDrain } from "./delivery";
-import { DeliveryBudget, type DeliveryBudgetOptions, type DeliveryBudgetStats } from "./delivery-budget";
 import {
   hasAtomEmitted,
   markAtomAsEmitted,
@@ -120,16 +119,8 @@ export interface Readable<T = any> {
    * that have not produced a value yet wait for their first emission. The
    * returned subscription must be disposed when the listener is no longer
    * needed.
-   *
-   * @param options Internal per-consumer delivery budget. Omit for the
-   * historical unbounded FIFO behavior (or the atom's analog mode). This
-   * parameter is an internal contract until the delivery-budget design is
-   * committed publicly.
    */
-  subscribe(
-    callback?: (current: T, previous: T) => MaybePromise,
-    options?: DeliveryBudgetOptions,
-  ): Subscription;
+  subscribe(callback?: (current: T, previous: T) => MaybePromise): Subscription;
   /** Subscribes to atom errors. */
   onError(handler: (error: any) => void): Subscription;
   /** Stops delivery synchronously. Await the result to join resource cleanup. */
@@ -596,8 +587,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
   type Subscriber = {
     callback: (current: T, previous: T) => MaybePromise;
     busy: boolean;
-    /** Per-consumer budget; owns pending delivery, overflow, and counters. */
-    budget: DeliveryBudget<Delivery>;
+    pending: Delivery[];
   };
 
   const subs = new Set<Subscriber>();
@@ -610,16 +600,38 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
   const pendingBroadcasts: { delivery: Delivery; recipients: Subscriber[] }[] = [];
   let broadcasting = false;
 
+  // Producers that need coordinated admission (discrete flows) wait until
+  // every subscriber has drained this emission. Subscribers that are idle and
+  // have no queued deliveries keep the wait free in the common synchronous
+  // case.
+  const idleWaiters: Array<() => void> = [];
+
   const reportCallbackError = (reason: unknown): void => {
     const error = normalizeError(reason);
     for (const handler of [...errorHandlers]) try { handler(error); } catch {}
   };
 
+  const isIdle = (): boolean => {
+    for (const sub of subs) {
+      if (sub.busy || sub.pending.length > 0) return false;
+    }
+    return true;
+  };
+
+  const settleIdle = (): void => {
+    if (idleWaiters.length === 0 || !isIdle()) return;
+    for (const resolve of idleWaiters.splice(0)) resolve();
+  };
+
   const finish = (sub: Subscriber): void => {
-    if (!subs.has(sub)) return;
+    if (!subs.has(sub)) {
+      settleIdle();
+      return;
+    }
     sub.busy = false;
-    const queued = sub.budget.dequeue();
+    const queued = sub.pending.shift();
     if (queued !== undefined) invoke(sub, queued);
+    else settleIdle();
   };
 
   const invoke = (sub: Subscriber, initial: Delivery): void => {
@@ -629,7 +641,8 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
     while (queued !== undefined) {
       if (!subs.has(sub)) {
         sub.busy = false;
-        sub.budget.clear();
+        sub.pending.length = 0;
+        settleIdle();
         return;
       }
 
@@ -656,22 +669,18 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
 
       // Drain synchronously emitted follow-up values iteratively so feedback
       // loops (a subscriber writing the same atom) cannot grow the stack.
-      queued = sub.budget.dequeue();
+      queued = sub.pending.shift();
     }
 
     sub.busy = false;
+    settleIdle();
   };
 
   const deliver = (sub: Subscriber, delivery: Delivery): void => {
     if (!subs.has(sub)) return;
     if (sub.busy) {
-      try {
-        sub.budget.enqueue(delivery);
-      } catch (error) {
-        // The error overflow policy rejects this delivery explicitly; report
-        // it to the atom's error channel without failing the whole broadcast.
-        reportCallbackError(error);
-      }
+      if (conflate) sub.pending.length = 0;
+      sub.pending.push(delivery);
     } else {
       invoke(sub, delivery);
     }
@@ -679,29 +688,32 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
 
   return {
     get size() { return subs.size; },
-    add(callback: Subscriber["callback"], options?: DeliveryBudgetOptions) {
-      // Omitted options preserve the atom's historical behavior: unbounded
-      // FIFO except for explicitly analog delivery.
-      const budget = new DeliveryBudget<Delivery>(
-        options ?? { delivery: conflate ? "analog" : "discrete" },
-      );
-      const subscriber: Subscriber = { callback, busy: false, budget };
+    add(callback: Subscriber["callback"]) {
+      const subscriber: Subscriber = { callback, busy: false, pending: [] };
       subs.add(subscriber);
       return subscriber;
-    },
-    deliveryStats(): readonly DeliveryBudgetStats[] {
-      return [...subs].map(sub => sub.budget.stats);
     },
     emit(sub: Subscriber, current: T, previous: T) {
       deliver(sub, { current, previous });
     },
     delete(sub: Subscriber) {
       subs.delete(sub);
-      sub.budget.clear();
+      sub.pending.length = 0;
+      settleIdle();
     },
-    clear() { subs.clear(); },
-    broadcast(current: T, previous: T) {
-      if (subs.size === 0) return;
+    clear() {
+      subs.clear();
+      settleIdle();
+    },
+    /**
+     * Returns a completion promise when some subscriber is still busy (or has
+     * queued deliveries). Discrete flows await it before pulling the next
+     * value, so a slow subscriber paces the producer and every other
+     * subscriber. Writable and derived atoms ignore the promise because their
+     * producers are synchronous.
+     */
+    broadcast(current: T, previous: T): Promise<void> | undefined {
+      if (subs.size === 0) return undefined;
       // A subscriber added after this write gets the latest value via replay.
       const emission = { delivery: { current, previous }, recipients: [...subs] };
       if (broadcasting) {
@@ -710,7 +722,7 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
         // every subscriber, including ones not yet visited by the outer loop.
         if (conflate) pendingBroadcasts.length = 0;
         pendingBroadcasts.push(emission);
-        return;
+        return undefined;
       }
 
       broadcasting = true;
@@ -723,6 +735,9 @@ function createSubscriberSet<T>(errorHandlers: Set<(error: any) => void>, confla
       } finally {
         broadcasting = false;
       }
+
+      if (isIdle()) return undefined;
+      return new Promise<void>(resolve => idleWaiters.push(resolve));
     }
   };
 }
@@ -933,13 +948,13 @@ function createAtomBase<T>(config: AtomBaseConfig<T>) {
     [MARK_DIRTY]() { config.markDirty(instance); },
     [FLUSH]() { config.node.flush(); },
 
-    subscribe(callback, options) {
+    subscribe(callback) {
       config.beforeSubscribe?.(instance);
       if (config.getDisposed()) return createSubscription(() => {});
       if (subs.size >= config.maxSubscribers) {
         throw new Error(`Maximum subscriber limit (${config.maxSubscribers}) reached`);
       }
-      const subscriber = callback ? subs.add(callback, options) : undefined;
+      const subscriber = callback ? subs.add(callback) : undefined;
       // A derived with a value subscriber is demanded by definition; other
       // derived reads may now need to resume.
       if (subscriber) internalRuntime.demandChanged();
@@ -995,8 +1010,7 @@ function createAtomBase<T>(config: AtomBaseConfig<T>) {
     internalRuntime.diagnostics.registerAtomState(instance, () => {
       const value = config.getCachedValue();
       return { hasValue: value !== NO_INITIAL_VALUE, value: value === NO_INITIAL_VALUE ? undefined : value,
-        subscribers: config.getSubscriberCount?.() ?? subs.size, error: config.getError(),
-        delivery: subs.deliveryStats() };
+        subscribers: config.getSubscriberCount?.() ?? subs.size, error: config.getError() };
     });
   }
   return {
@@ -1150,13 +1164,19 @@ function fromIteratorInternal<T>(
         emitAtomValue(instance);
         notifyChangeHandlers(instance);
 
+        let delivered: Promise<void> | undefined;
         if (conflate) {
           if (subs.size > 0) instance[MARK_DIRTY]();
         } else {
-          broadcast(current);
+          delivered = broadcast(current);
         }
         // Settle downstream derived nodes synchronously with the emission.
         getScheduler().flush();
+        // Coordinated admission: a discrete flow pulls its next value only
+        // after every direct subscriber has drained this emission, so one
+        // slow subscriber paces the producer and the other subscribers.
+        // Analog flows keep coalescing and do not wait.
+        if (delivered) await delivered;
       }
       if (lifecycle.canEmit(session)) {
         executionExit = "complete";

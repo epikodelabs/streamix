@@ -4,7 +4,6 @@ import { RuntimeEventBus } from "./events";
 import { isRuntimeInstrumentationEnabled } from "./instrumentation";
 import type { RuntimeOrigin } from "./origin";
 import { WeakKeyMap } from "./weak-key-map";
-import type { DeliveryBudgetStats } from "../atoms/delivery-budget";
 
 export type RuntimeNode = object;
 export type { RuntimeEvent, RuntimeEventKind, RuntimeEventBus } from "./events";
@@ -53,8 +52,6 @@ export interface AtomStateReader {
   value: unknown;
   subscribers: number;
   error: unknown;
-  /** Per-consumer delivery budgets; development diagnostics only. */
-  delivery?: readonly DeliveryBudgetStats[];
 }
 
 /** One live flow as listed by the diagnostics port. */
