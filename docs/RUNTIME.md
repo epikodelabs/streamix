@@ -194,43 +194,50 @@ terminal result. On cancellation, closing the buffer resolves waiting consumers
 immediately; it does not wait for an upstream `iterator.return()` that may never
 settle.
 
-## Delivery budgets
+## Admission and delivery
 
-Producer admission and subscriber delivery are separate budgets. A channel's
-`capacity`/`overflow` decides how much work a source may admit; a subscriber's
-`DeliveryBudget` decides how much that one consumer may lag. Keeping them apart
-means one slow consumer can neither grow an unbounded backlog nor slow another
-consumer of the same atom.
+Producer admission and subscriber delivery follow one coordinated rule:
 
-The contract lives in `src/lib/atoms/delivery-budget.ts` and is internal until
-the design is committed publicly. Each budget resolves one delivery class:
+> A producer does not publish its next value until every required downstream
+> consumer can accept the current one.
 
-| Class | Backlog | Overflow |
-| --- | --- | --- |
-| `discrete` | Every value, FIFO; unbounded by default | A finite capacity only supports `error` |
-| `ordered` | Bounded FIFO (default capacity 16) | `drop-oldest` (default), `drop-newest`, or `error` |
-| `analog` | At most one pending value | Replaces the pending value |
-| `pull` | None | Values are only delivered when the consumer is ready; otherwise dropped |
+For discrete delivery, a slow consumer therefore paces the producer and every
+other consumer of the same source: a fast consumer receives the next value
+only after the slow one finishes the previous value. Delivery stays lossless,
+and a producer-driven source does not accumulate an unbounded per-subscriber
+backlog.
 
-Defaults preserve historical behavior: a subscription without a configured
-budget is `discrete` and unbounded, and an analog flow (interval/timer) uses the
-`analog` class. A bounded overflow that uses the `error` policy is reported
-through the atom's error channel; it does not terminate the atom or interrupt
-other subscribers.
+The rule applies where the producer can await:
 
-`DeliveryBudget.stats` exposes `pending`, `delivered`, `dropped`, and `rejected`
-counts. When development instrumentation is enabled, the atom state reader
-includes one frozen stats object per subscriber, so the inspector can show
-per-consumer backlogs without enabling the production event bus.
+- `pushChannel` owns one bounded ring. A producer that awaits `push()` under
+  `overflow: "block"` waits for a free slot; blocked producers are admitted
+  one per freed slot, and cancellation resolves blocked producers and waiting
+  readers. Multiple `waitForSpace()` callers can wake for the same slot, but
+  `push()` re-checks capacity, so a slot is never assigned twice.
+- The shared connect helper (`__streamixConnectChannel`) pauses its pump while
+  the iterator delivery queue is full, or while a pull-mode iterator has no
+  pending pull. It awaits every callback subscriber before dequeuing the next
+  accepted value. With `prefetch: false`, no delivery queue is populated and
+  the producer advances only as the consumer pulls.
+- Discrete flow-backed atoms await every direct subscriber after broadcasting
+  a value before pulling the next one from their source.
 
-Push sources (`pushChannel` and the internal connect helper) keep their
-existing admission policies: a timer-backed producer applies blocking
-backpressure by awaiting admission, and a dropping policy keeps admission
-bounded for producers that cannot await. Callback subscribers that opt into a budget are
-drained independently of the source pump, so their callback speed does not
-change another consumer's delivery rate. Iterators that set `prefetch: false`
-are the pull class: no delivery queue is populated and the producer advances
-only as the consumer pulls.
+Exceptions:
+
+- `mode: "analog"` coalesces instead of waiting: the latest pending value wins
+  and a slow consumer never backpressures the producer.
+- Synchronous writes (`atom.next()` / `.set()`) cannot wait. A busy async
+  subscriber queues later values for that subscriber while the producer and
+  other subscribers continue. Derived nodes downstream of a flow are also
+  updated synchronously, so their subscribers are outside the flow's
+  admission wait.
+- A producer that ignores the promise returned by `push()` can still queue
+  blocked pushes without bound; awaiting admission is the cooperative
+  boundary (#69).
+
+There is no per-consumer delivery-budget configuration. The runtime exposes no
+per-subscriber overflow policy; analog mode is the explicit latest-value
+exception.
 
 ## Replacing and cancelling sources
 

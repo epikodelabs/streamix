@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Breaking change.** Discrete flow-backed atoms now use coordinated admission: the producer waits until every direct subscriber has finished the current value, so a slow subscriber paces the flow and the other subscribers. Analog flows keep latest-value coalescing and do not wait. Synchronous atom writes still queue per subscriber.
+
 - **Breaking change.** The remaining legacy iterator adapters are removed: `fromPush()`, `createAsyncPushable()`, `createAsyncIterator()`, and their internal state helpers. Use `pushChannel(options?)` for push-to-pull streams; built-in factories and the DOM entry point use the internal shared connect channel.
 
 - **Breaking change.** `useRetry()` now retries idempotent methods on transport failures and HTTP 408, 425, 429, 500, 502, 503, and 504 by default. A custom `shouldRetry` replaces this policy. Use replayable bodies when enabling retries.
