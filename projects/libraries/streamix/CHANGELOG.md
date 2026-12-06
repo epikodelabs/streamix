@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Breaking change.** The remaining legacy iterator adapters are removed: `fromPush()`, `createAsyncPushable()`, `createAsyncIterator()`, and their internal state helpers. Use `pushChannel(options?)` for push-to-pull streams; built-in factories and the DOM entry point use the internal shared connect channel.
+
 - **Breaking change.** `useRetry()` now retries idempotent methods on transport failures and HTTP 408, 425, 429, 500, 502, 503, and 504 by default. A custom `shouldRetry` replaces this policy. Use replayable bodies when enabling retries.
 
 - `of(value)` emits one value. Use `from([1, 2, 3])` for multiple emissions. `from('abc')` emits a single string. Use `from(Array.from('abc'))` for individual characters. `range(start, count, step?)` requires a count. Use `range(0, 5)` for five values starting at zero.

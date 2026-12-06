@@ -223,10 +223,10 @@ counts. When development instrumentation is enabled, the atom state reader
 includes one frozen stats object per subscriber, so the inspector can show
 per-consumer backlogs without enabling the production event bus.
 
-Push sources (`fromPush`, `pushChannel`) keep their existing admission policies:
-a timer-backed producer applies blocking backpressure by awaiting
-`next()`/`push()` admission, and a dropping policy keeps admission bounded for
-producers that cannot await. Callback subscribers that opt into a budget are
+Push sources (`pushChannel` and the internal connect helper) keep their
+existing admission policies: a timer-backed producer applies blocking
+backpressure by awaiting admission, and a dropping policy keeps admission
+bounded for producers that cannot await. Callback subscribers that opt into a budget are
 drained independently of the source pump, so their callback speed does not
 change another consumer's delivery rate. Iterators that set `prefetch: false`
 are the pull class: no delivery queue is populated and the producer advances

@@ -280,22 +280,20 @@ readings.complete();
 The consumer pulls from `readings` concurrently. Awaiting `push()` lets the
 producer pause when the buffer fills.
 
-A timer-backed `connect` callback must keep its timer handle and await each
-emission before scheduling the next tick. Calling `sink.next()` from
-`setInterval` as fire-and-forget defeats admission backpressure: with
-`overflow: "block"`, the ignored promises accumulate in the session's blocked
-queue without bound.
+A timer-backed producer must keep its timer handle and await each admission
+before scheduling the next tick. Calling `push()` from `setInterval` as
+fire-and-forget defeats admission backpressure: with `overflow: "block"`, the
+ignored promises accumulate in the blocked queue without bound.
 
 ```ts
-fromPush<number>(sink => {
-  let timer: ReturnType<typeof setTimeout>;
-  const tick = async () => {
-    await sink.next(readSensor());
-    timer = setTimeout(tick, 16);
-  };
+const readings = pushChannel<number>({ capacity: 1 });
+let timer: ReturnType<typeof setTimeout>;
+const tick = async () => {
+  await readings.push(readSensor());
   timer = setTimeout(tick, 16);
-  return () => clearTimeout(timer);
-});
+};
+timer = setTimeout(tick, 16);
+// Later: clearTimeout(timer); readings.complete();
 ```
 
 DOM event sources cannot be paced by the browser: `addEventListener` ignores
