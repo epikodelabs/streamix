@@ -194,6 +194,44 @@ terminal result. On cancellation, closing the buffer resolves waiting consumers
 immediately; it does not wait for an upstream `iterator.return()` that may never
 settle.
 
+## Delivery budgets
+
+Producer admission and subscriber delivery are separate budgets. A channel's
+`capacity`/`overflow` decides how much work a source may admit; a subscriber's
+`DeliveryBudget` decides how much that one consumer may lag. Keeping them apart
+means one slow consumer can neither grow an unbounded backlog nor slow another
+consumer of the same atom.
+
+The contract lives in `src/lib/atoms/delivery-budget.ts` and is internal until
+the design is committed publicly. Each budget resolves one delivery class:
+
+| Class | Backlog | Overflow |
+| --- | --- | --- |
+| `discrete` | Every value, FIFO; unbounded by default | A finite capacity only supports `error` |
+| `ordered` | Bounded FIFO (default capacity 16) | `drop-oldest` (default), `drop-newest`, or `error` |
+| `analog` | At most one pending value | Replaces the pending value |
+| `pull` | None | Values are only delivered when the consumer is ready; otherwise dropped |
+
+Defaults preserve historical behavior: a subscription without a configured
+budget is `discrete` and unbounded, and an analog flow (interval/timer) uses the
+`analog` class. A bounded overflow that uses the `error` policy is reported
+through the atom's error channel; it does not terminate the atom or interrupt
+other subscribers.
+
+`DeliveryBudget.stats` exposes `pending`, `delivered`, `dropped`, and `rejected`
+counts. When development instrumentation is enabled, the atom state reader
+includes one frozen stats object per subscriber, so the inspector can show
+per-consumer backlogs without enabling the production event bus.
+
+Push sources (`fromPush`, `pushChannel`) keep their existing admission policies:
+a timer-backed producer applies blocking backpressure by awaiting
+`next()`/`push()` admission, and a dropping policy keeps admission bounded for
+producers that cannot await. Callback subscribers that opt into a budget are
+drained independently of the source pump, so their callback speed does not
+change another consumer's delivery rate. Iterators that set `prefetch: false`
+are the pull class: no delivery queue is populated and the producer advances
+only as the consumer pulls.
+
 ## Replacing and cancelling sources
 
 Two boundaries prevent obsolete async results from reaching a current
