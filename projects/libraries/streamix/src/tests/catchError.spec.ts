@@ -56,6 +56,52 @@ describe('catchError', () => {
     source.complete();
   });
 
+  it('awaits an async handler that resolves a fallback stream', async () => {
+    const source = pushChannel<number>();
+    const atom = pipe(
+      source,
+      map(value => {
+        if (value === 2) throw new Error('boom');
+        return value;
+      }),
+      catchError(async () => from([10, 20])),
+    );
+
+    const results: number[] = [];
+    const finished = (async () => {
+      for await (const value of iterate(atom)) results.push(value);
+    })();
+
+    source.push(1);
+    source.push(2);
+    await finished;
+
+    expect(results).toEqual([1, 10, 20]);
+    source.complete();
+  });
+
+  it('propagates a failure raised by the fallback iterator', async () => {
+    const source = pushChannel<number>();
+    const fallback = {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => { throw new Error('fallback failed'); },
+      }),
+    };
+    const atom = pipe(
+      source,
+      map(() => { throw new Error('source failed'); }),
+      catchError(() => fallback),
+    );
+
+    const finished = (async () => {
+      for await (const _ of iterate(atom)) void _;
+    })();
+
+    source.push(1);
+    await expectAsync(finished).toBeRejectedWithError('fallback failed');
+    source.complete();
+  });
+
   it('propagates errors from the fallback stream', async () => {
     const source = pushChannel<number>();
     const atom = pipe(
