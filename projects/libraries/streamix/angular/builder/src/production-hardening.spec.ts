@@ -86,6 +86,46 @@ describe('Angular production compiler fail-closed boundaries', () => {
     } finally { await f.dispose(); }
   });
 
+  it('mirrors the installed @angular/build option and definition surface', async () => {
+    interface JsonSchema {
+      properties?: Record<string, unknown>;
+      definitions?: Record<string, unknown>;
+    }
+    const read = async (path: string): Promise<JsonSchema> =>
+      JSON.parse(await readFile(path, 'utf8')) as JsonSchema;
+    const wrapperOnly = new Set(['delegateTarget', 'introspection', 'lowering', 'sourceRoot']);
+
+    const cases = [
+      {
+        label: 'application',
+        upstream: 'node_modules/@angular/build/src/builders/application/schema.json',
+        wrapper: 'projects/libraries/streamix/angular/builder/schema.json',
+      },
+      {
+        label: 'dev-server',
+        upstream: 'node_modules/@angular/build/src/builders/dev-server/schema.json',
+        wrapper: 'projects/libraries/streamix/angular/builder/schema-dev-server.json',
+      },
+    ];
+
+    for (const { label, upstream, wrapper } of cases) {
+      const upstreamSchema = await read(upstream);
+      const wrapperSchema = await read(wrapper);
+
+      expect(Object.keys(wrapperSchema.properties ?? {}))
+        .withContext(`${label}: every delegated option is exposed`)
+        .toEqual(jasmine.arrayContaining(Object.keys(upstreamSchema.properties ?? {})));
+      expect(Object.keys(wrapperSchema.properties ?? {})
+        .filter(key => !(key in (upstreamSchema.properties ?? {})))
+        .sort())
+        .withContext(`${label}: only builder-owned options are added`)
+        .toEqual([...wrapperOnly].sort());
+      expect(Object.keys(wrapperSchema.definitions ?? {}))
+        .withContext(`${label}: every delegated definition is exposed`)
+        .toEqual(jasmine.arrayContaining(Object.keys(upstreamSchema.definitions ?? {})));
+    }
+  });
+
   it('refuses multiple reactive components in one file rather than adopting one arbitrarily', async () => {
     const f = await fixture([
       '@Component({template:`<p>one</p>`}) export class One { count = atom(1); }',
