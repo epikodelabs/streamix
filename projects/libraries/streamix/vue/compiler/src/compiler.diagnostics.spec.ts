@@ -326,6 +326,9 @@ describe('Vue SFC compiler named formulas and writes', () => {
     for (const [template, diagnostic] of [
       ['<button @click="state.a.b = 1"/>', /holding an object/],
       ['<button @click="delete state.a"/>', /deletion/],
+      ["<button @click=\"state['a'] = 1\"/>", /Unsupported dynamic scope access/],
+      ['<button @click="delete form.name"/>', /mutate a member/],
+      ['<button @click="delete result.name"/>', /mutate a member/],
       ['<button @click="form.value.name = 1"/>', /mutate a member/],
       ['<button @click="(form.value).name = 1"/>', /mutate a member/],
       ['<button @click="form!.value.name = 1"/>', /mutate a member/],
