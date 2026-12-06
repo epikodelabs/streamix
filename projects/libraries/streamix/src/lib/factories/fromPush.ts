@@ -10,6 +10,7 @@ import { normalizeError } from '../atoms/atom';
 import { DONE } from '../atoms/operator';
 import { createSubscription } from '../atoms/subscription';
 import { ANALOG_DELIVERY, bindProducerCompletion } from '../atoms/delivery';
+import { DeliveryBudget, type DeliveryBudgetOptions } from '../atoms/delivery-budget';
 import { cyclicBuffer, type CyclicBuffer, type CyclicBufferOverflow } from '../primitives/cyclicBuffer';
 
 /** The write-only producer interface for adapting callback-driven APIs. */
@@ -76,7 +77,15 @@ export interface FromPushOptions {
 type Cleanup = () => MaybePromise<void>;
 type Connect<T> = (sink: PushSink<T>, signal: AbortSignal) => MaybePromise<void | Cleanup>;
 
-type Listener<T> = { callback?: (current: T, previous: T) => MaybePromise; replay?: Promise<void> };
+type ListenerDelivery<T> = { value: T; previous: T };
+
+type Listener<T> = {
+  callback?: (current: T, previous: T) => MaybePromise;
+  replay?: Promise<void>;
+  /** Per-consumer budget; set only when the subscriber opts in. */
+  budget?: DeliveryBudget<ListenerDelivery<T>>;
+  draining?: boolean;
+};
 type IteratorWaiter<T> = { resolve: (value: IteratorResult<T>) => void; reject: (error: Error) => void };
 type ConsumerIterator<T> = {
   queue: CyclicBuffer<T>;
@@ -180,6 +189,9 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
   const prefetch = options.prefetch ?? true;
 
   const state = atom<T>(NO_INITIAL_VALUE) as Writable<T>;
+  // Capture the writable surface before hiding it from the returned source.
+  const emitState = state.next.bind(state);
+  const failState = state.fail.bind(state);
   const baseDispose = state.dispose.bind(state);
   const listeners = new Set<Listener<T>>();
   let consumer: ConsumerIterator<T> | null = null;
@@ -272,7 +284,7 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
     failed = normalizeError(reason);
     completed = true;
     completionListeners.clear();
-    state.fail(failed, { terminate: false });
+    failState(failed, { terminate: false });
     finishIterator(failed);
     void stopSession(session);
   };
@@ -281,27 +293,71 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
   const previousOf = (value: T): T =>
     (state.previous as unknown) === NO_INITIAL_VALUE ? value : state.previous as T;
 
+  const reportListenerError = (reason: unknown): void => {
+    if (closed || completed) return;
+    // Consumer failures belong on the source's error channel: they must be
+    // observable, but they do not terminate the shared producer.
+    failState(normalizeError(reason), { terminate: false });
+  };
+
+  /**
+   * Serializes callback delivery for a budgeted listener. Budgeted listeners
+   * are decoupled from the pump so a slow consumer only delays itself.
+   */
+  const drainListener = (listener: Listener<T>): void => {
+    if (listener.draining || !listener.budget) return;
+    listener.draining = true;
+    void (async () => {
+      try {
+        while (listeners.has(listener) && listener.callback) {
+          const delivery = listener.budget!.dequeue();
+          if (delivery === undefined) break;
+          try {
+            await listener.callback(delivery.value, delivery.previous);
+          } catch (error) {
+            reportListenerError(error);
+          }
+        }
+      } finally {
+        listener.draining = false;
+        // A delivery may have arrived while the drain was unwinding.
+        if (listener.budget!.pending > 0) drainListener(listener);
+      }
+    })();
+  };
+
   /** Publishes a dequeued value to the atom and callback subscribers. */
   const deliver = (value: T): Promise<unknown>[] => {
-    state.next(value);
+    emitState(value);
     hasCurrent = true;
     const previous = previousOf(value);
     const pending: Promise<unknown>[] = [];
     for (const listener of listeners) {
       if (!listener.callback) continue;
+      if (listener.budget) {
+        try {
+          if (listener.budget.enqueue({ value, previous })) drainListener(listener);
+        } catch (error) {
+          reportListenerError(error);
+        }
+        continue;
+      }
       // Replays and event delivery are serialized per listener.
       const invoke = () => listener.callback!(value, previous);
       if (listener.replay) {
-        const chained = listener.replay.then(invoke).catch(() => {});
+        const chained = listener.replay.then(invoke)
+          .catch(error => { reportListenerError(error); });
         listener.replay = Promise.resolve(chained).then(() => {});
         pending.push(chained);
       } else {
         try {
           const result = invoke();
           if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            pending.push(Promise.resolve(result).catch(() => {}));
+            pending.push(Promise.resolve(result).catch(error => { reportListenerError(error); }));
           }
-        } catch { /* Subscriber errors stay isolated. */ }
+        } catch (error) {
+          reportListenerError(error);
+        }
       }
     }
     return pending;
@@ -441,29 +497,64 @@ export function createPushSource<T>(connect: Connect<T>, options: FromPushOption
   Object.defineProperties(instance, {
     name: { value: options.name, configurable: true, enumerable: true },
     subscriberCount: { get: () => listeners.size + (consumer ? 1 : 0), configurable: true },
+    // The returned value is a Readable. Shadow the underlying writable surface
+    // so external consumers cannot overwrite the atom state or corrupt the
+    // listener/queue synchronization.
+    next: { value: undefined, configurable: true },
+    set: { value: undefined, configurable: true },
+    fail: { value: undefined, configurable: true },
+    recover: { value: undefined, configurable: true },
+    clearError: { value: undefined, configurable: true },
   });
 
-  instance.subscribe = callback => {
+  instance.subscribe = (callback, deliveryOptions?: DeliveryBudgetOptions) => {
     if (closed || completed) {
       if (callback && hasCurrent && !failed) {
-        try { void Promise.resolve(callback(state.safeValue as T, previousOf(state.safeValue as T))).catch(() => {}); } catch {}
+        try {
+          const replay = callback(state.safeValue as T, previousOf(state.safeValue as T));
+          if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
+            void Promise.resolve(replay).catch(error => { reportListenerError(error); });
+          }
+        } catch (error) {
+          reportListenerError(error);
+        }
       }
       return createSubscription();
     }
     const listener: Listener<T> = { callback };
+    if (deliveryOptions) listener.budget = new DeliveryBudget<ListenerDelivery<T>>(deliveryOptions);
     listeners.add(listener);
     const subscription = createSubscription(() => {
       listeners.delete(listener);
+      listener.budget?.clear();
       return endIfIdle();
     });
 
     if (callback && hasCurrent && !failed) {
-      try {
-        const replay = callback(state.safeValue as T, previousOf(state.safeValue as T));
-        if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
-          listener.replay = Promise.resolve(replay).then(() => {}, () => {});
+      if (listener.budget) {
+        // Replay goes through the same budget so a bounded consumer keeps one
+        // deterministic delivery path from the start.
+        try {
+          if (listener.budget.enqueue({
+            value: state.safeValue as T,
+            previous: previousOf(state.safeValue as T),
+          })) {
+            drainListener(listener);
+          }
+        } catch (error) {
+          reportListenerError(error);
         }
-      } catch { /* Subscriber errors stay isolated. */ }
+      } else {
+        try {
+          const replay = callback(state.safeValue as T, previousOf(state.safeValue as T));
+          if (replay && typeof (replay as PromiseLike<unknown>).then === 'function') {
+            listener.replay = Promise.resolve(replay)
+              .then(() => {}, error => { reportListenerError(error); });
+          }
+        } catch (error) {
+          reportListenerError(error);
+        }
+      }
     }
     startSession();
     return subscription;
