@@ -9,6 +9,12 @@ import { normalizeError } from "../atoms";
  * empty-array emission. (RxJS `bufferTime` emits `[]` for empty windows; use
  * the flush timing itself only if you do not rely on empty windows.)
  *
+ * When the source completes, values buffered since the last flush are emitted
+ * immediately as a final array and the output completes; the operator does not
+ * wait for the next period. Source errors fail the output and discard the
+ * pending buffer. Cancelling the output discards the pending buffer, and the
+ * interval timer stops with the operator.
+ *
  * @template T The type of the values in the source stream.
  * @param period Time in milliseconds between each buffer flush.
  * @returns An Operator instance for use in a stream's `pipe` method.

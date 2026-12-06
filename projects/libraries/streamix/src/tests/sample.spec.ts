@@ -67,6 +67,27 @@ describe('sample', () => {
     expect(results).toEqual([]);
   });
 
+  it('should propagate errors from the source', async () => {
+    const period = 100;
+    const sampled = pipe(subject, sample(period));
+    let caught: any;
+
+    (async () => {
+      try {
+        for await (const _ of iterate(sampled)) {
+          void _;
+        }
+      } catch (error) {
+        caught = error;
+      }
+    })();
+
+    subject.fail(new Error('Test error'));
+    await wait(150);
+
+    expect(caught?.message).toBe('Test error');
+  });
+
   it('should emit the last value even if the source completes early', async () => {
     const period = 100;
     const sampled = pipe(subject, sample(period));

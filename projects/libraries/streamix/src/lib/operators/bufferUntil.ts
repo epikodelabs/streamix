@@ -7,6 +7,11 @@ import { createAsyncCoordinator, createCoordinatedIterator } from "../utils";
  * Buffers values from the source iterator until the notifier emits.
  * Once the notifier emits, the buffered values are flushed as an array.
  *
+ * Source completion flushes any remaining buffer and completes the output.
+ * Notifier completion does not complete the output; buffering continues until
+ * the source completes. Errors from either input fail the output. Cancelling
+ * the output discards the pending buffer.
+ *
  * @template T Type of values emitted by the source iterator.
  * @template N Type of values emitted by the notifier stream (ignored).
  * @param {Stream<N>} notifier - Stream whose emissions trigger buffer flush.
