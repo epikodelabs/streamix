@@ -7,7 +7,6 @@ export * from './EMPTY';
 export * from './firstValueFrom';
 export * from './forkJoin';
 export * from './from';
-export { fromPush, type FromPushOptions, type PushOverflow, type PushSink } from './fromPush';
 export * from './iif';
 export * from './interval';
 export * from './lastValueFrom';
