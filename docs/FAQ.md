@@ -259,11 +259,10 @@ handled by the delivery mode and the runtime’s internal buffers.
 A push-based producer can be paced, but only cooperatively:
 
 - In **discrete** mode, `push(value)` settles when the ring buffer admits the
-  value or the overflow policy drops it. It does not wait for delivery or
-  subscriber callbacks; a slow async subscriber delays delivery, not
-  admission. Because distribution is shared, that subscriber also delays every
-  other consumer, and a producer that awaits admission still pauses once the
-  buffer is full.
+  value or the overflow policy drops it. It does not wait for subscriber
+  callbacks. A shared source's pump delivers accepted values to callback
+  subscribers before admitting more, so a slow subscriber can pause the
+  producer once the buffer is full.
 - In **analog** mode, `push` replaces the newest pending value (retaining the
   pending prefix when `capacity > 1`) and returns immediately; consumers never
   slow the producer.
@@ -280,6 +279,24 @@ readings.complete();
 
 The consumer pulls from `readings` concurrently. Awaiting `push()` lets the
 producer pause when the buffer fills.
+
+A timer-backed `connect` callback must keep its timer handle and await each
+emission before scheduling the next tick. Calling `sink.next()` from
+`setInterval` as fire-and-forget defeats admission backpressure: with
+`overflow: "block"`, the ignored promises accumulate in the session's blocked
+queue without bound.
+
+```ts
+fromPush<number>(sink => {
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = async () => {
+    await sink.next(readSensor());
+    timer = setTimeout(tick, 16);
+  };
+  timer = setTimeout(tick, 16);
+  return () => clearTimeout(timer);
+});
+```
 
 DOM event sources cannot be paced by the browser: `addEventListener` ignores
 the listener’s returned promise. Awaiting `push` in discrete mode preserves
