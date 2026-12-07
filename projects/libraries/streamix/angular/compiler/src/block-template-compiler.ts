@@ -24,6 +24,7 @@ import { jsStringLiteral } from './codegen';
 import type { SxReactiveSourceResolver } from './source-resolution';
 import {
   analyzeSxExpression,
+  rewriteComponentReads,
   rewriteLocalReads,
   stripAnyCasts,
   rewriteSxTextExpression,
@@ -415,14 +416,8 @@ function compileBlockEvent(
 
   // The event-write pre-pass qualifies component reads with `this.` (for
   // example the source object passed to the template writer). Compiled
-  // listeners run against `ctx`, where those argument paths cannot be
-  // resolved reliably, so leave the whole block to Angular instead.
-  if (/(^|[^\w$])this\s*\./.test(parsed.argumentText)) {
-    throw new Error(
-      `Unsupported this-qualified event argument on <${element.name}> inside a compiled block.`,
-    );
-  }
-
+  // listeners run against `ctx`; rewriteEventArguments maps `this.x` to
+  // `ctx.x`, so writer calls remain valid instead of rejecting the block.
   const method = parsed.method.replace(/^this\./, '');
   if (!parsed.method.startsWith('this.') && state.localNames?.has(method.split('.')[0])) {
     throw new Error(`Unsupported loop-local event handler ${JSON.stringify(method)}. Pass the local to a component method instead.`);
@@ -455,10 +450,18 @@ function rewriteEventArguments(argumentText: string, state: EmitState): string {
         return `ctx.${source}.value`;
       }
 
-      return rewriteLocalReads(
-        substituteLets(part, state),
-        'currentContext',
-      );
+      const expression = substituteLets(part, state);
+      // Only proven template locals belong to currentContext. Everything else
+      // (including lowered writer sources) resolves against the component
+      // context `ctx`; emitting currentContext in an @if branch produced an
+      // undeclared identifier.
+      if (state.localNames && state.localNames.size > 0) {
+        return rewriteLocalReads(
+          rewriteComponentReads(expression, 'ctx', state.localNames),
+          'currentContext',
+        );
+      }
+      return rewriteComponentReads(expression, 'ctx', new Set());
     })
     .join(', ');
 }
