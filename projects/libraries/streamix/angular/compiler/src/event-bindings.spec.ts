@@ -141,7 +141,7 @@ describe('compiled event bindings', () => {
     ).template).toBe('<button (click)="run(this.__streamixWrite(this.count, this.other.value))">Go</button>');
   });
 
-  it('keeps field writes inside structural blocks on the Angular path', () => {
+  it('compiles field writes inside structural blocks with the component context', () => {
     const result = transformAngularComponentTemplate(
       '@if (count > 0) { <button (click)="form.name = \'Ada\'">Go</button> }',
       'inline.html',
@@ -150,13 +150,14 @@ describe('compiled event bindings', () => {
       },
     );
 
-    expect(result.template).toContain('@if');
-    expect(result.template).toContain('__streamixWrite.field');
-    expect(result.template).not.toContain('data-sx-block');
-    expect(result.setup).not.toContain('ɵsxReadLocal(currentContext, "this.form")');
+    expect(result.template).toContain('data-sx-block');
+    expect(result.template).not.toContain('@if');
+    expect(result.setup).toContain(`ctx.__streamixWrite.field(ctx.form, ["name"], 'Ada')`);
+    expect(result.setup).not.toContain('currentContext');
+    expect(result.usesTemplateWriter).toBeTrue();
   });
 
-  it('keeps atom reads on write right sides inside blocks on the Angular path', () => {
+  it('compiles atom reads on write right sides inside blocks with the component context', () => {
     const result = transformAngularComponentTemplate(
       '@if (count > 0) { <button (click)="count = other">Go</button> }',
       'inline.html',
@@ -165,9 +166,10 @@ describe('compiled event bindings', () => {
       },
     );
 
-    expect(result.template).toContain('@if');
-    expect(result.template).toContain('count.set(this.other.value)');
-    expect(result.template).not.toContain('data-sx-block');
+    expect(result.template).toContain('data-sx-block');
+    expect(result.template).not.toContain('@if');
+    expect(result.setup).toContain('ctx.count.set(ctx.other.value)');
+    expect(result.setup).not.toContain('currentContext');
   });
 
   it('lowers writes later in an Angular-owned event without confusing comparisons with writes', () => {
