@@ -1,6 +1,6 @@
 import { atom, derived, transaction } from '@epikodelabs/streamix';
 import { WeakKeyMap } from '../lib/runtime/weak-key-map';
-import { RuntimeGraph } from '../lib/runtime/runtime';
+import { internalRuntime, RuntimeGraph } from '../lib/runtime/runtime';
 import { DefaultScheduler, getScheduler, RuntimeScheduling, setScheduler, type SchedulableNode, type Scheduler } from '../lib/runtime/scheduling';
 
 describe('runtime transaction cleanup', () => {
@@ -226,6 +226,44 @@ describe('scheduler reentrancy and replacement', () => {
       source.dispose();
       getScheduler().flush();
       setScheduler(previous);
+    }
+  });
+
+  it('advances the publication epoch once per outermost commit', () => {
+    const scheduling = new RuntimeScheduling();
+    const before = scheduling.publicationEpoch;
+
+    scheduling.transaction(() => {
+      scheduling.transaction(() => {});
+      expect(scheduling.isPublicationEpochOpen()).toBeTrue();
+    });
+
+    expect(scheduling.publicationEpoch).toBe(before + 1);
+    expect(scheduling.isPublicationEpochOpen()).toBeFalse();
+  });
+
+  it('publishes at most one graph change event per node per publication epoch', async () => {
+    const source = atom(1);
+    const doubled = derived(() => source.value * 2);
+    const changes: unknown[] = [];
+    const stopObserving = internalRuntime.events.observe(event => {
+      if (event.kind === 'change' && event.node === doubled) changes.push(event);
+    });
+    const unsubscribe = doubled.subscribe(() => {});
+    try {
+      changes.length = 0;
+      transaction(() => {
+        source.set(2);
+        expect(doubled.value).toBe(4);
+        source.set(3);
+      });
+      expect(doubled.value).toBe(6);
+      expect(changes.length).toBe(1);
+    } finally {
+      unsubscribe();
+      stopObserving();
+      await doubled.dispose();
+      await source.dispose();
     }
   });
 

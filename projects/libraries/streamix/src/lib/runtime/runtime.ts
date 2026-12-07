@@ -82,6 +82,7 @@ export interface RuntimeInspection {
     readonly pending: number;
     readonly paused: boolean;
     readonly transactionDepth: number;
+    readonly epoch: number;
   };
   readonly executions: FlowExecutionSnapshot;
   readonly nodes: readonly NodeDiagnostics[];
@@ -162,6 +163,7 @@ class NoopRuntimeDiagnostics implements RuntimeDiagnosticsPort {
         pending: runtime.scheduling.scheduler.pending ?? 0,
         paused: runtime.scheduling.scheduler.isPaused === true,
         transactionDepth: runtime.scheduling.transactionDepth,
+        epoch: runtime.scheduling.publicationEpoch,
       }),
       executions: NOOP_EXECUTION_SNAPSHOT,
       nodes: Object.freeze([]),
@@ -229,6 +231,8 @@ export class StreamixRuntime {
   private readonly provisionalObjects = new WeakSet<object>();
   private provisioning?: ProvisionalFrame;
   private readonly schedulables = new WeakMap<RuntimeNode, SchedulableNode>();
+  /** Last publication epoch that emitted a graph change event per node. */
+  private readonly changedEpoch = new WeakMap<RuntimeNode, number>();
 
   /** Record a flow-backed atom's identity. Unconditional: the graph 'change'
    * dedupe in `changed()` must not depend on instrumentation being enabled. */
@@ -419,7 +423,14 @@ export class StreamixRuntime {
     if (this.provisional.has(source)) return;
     // Flows report emissions as execution 'next' events; the valueless graph
     // 'change' would double-count each emission in diagnostics consumers.
-    if (this.events.observed && !this.hasFlow(source)) {
+    // Within one publication epoch a node publishes at most one change event;
+    // dependents are still invalidated on every call.
+    const epoch = this.scheduling.isPublicationEpochOpen()
+      ? this.scheduling.publicationEpoch
+      : undefined;
+    if (this.events.observed && !this.hasFlow(source) &&
+        (epoch === undefined || this.changedEpoch.get(source) !== epoch)) {
+      if (epoch !== undefined) this.changedEpoch.set(source, epoch);
       this.events.publish({ kind: "change", node: source });
     }
     // Iterate the live downstream set: every dependent runs an idempotent

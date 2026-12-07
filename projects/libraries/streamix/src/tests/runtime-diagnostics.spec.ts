@@ -214,7 +214,9 @@ describe('runtime inspection', () => {
   it('reads scheduler pending work through the default scheduler', () => {
     const scheduler = getScheduler();
     expect(scheduler.pending).toBe(0);
-    expect(internalRuntime.diagnostics.inspect(internalRuntime).scheduler.paused).toBe(false);
+    const inspection = internalRuntime.diagnostics.inspect(internalRuntime);
+    expect(inspection.scheduler.paused).toBe(false);
+    expect(inspection.scheduler.epoch).toBe(internalRuntime.scheduling.publicationEpoch);
   });
 });
 
