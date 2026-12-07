@@ -17,6 +17,37 @@ const delay = (ms = 10) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 describe('Atom System', () => {
   describe('atom()', () => {
+    it('keeps a fire-and-forget subscription active without a retained handle', async () => {
+      const source = atom(0);
+      const seen: number[] = [];
+      (() => { source.subscribe(value => seen.push(value)); })();
+
+      expect(source.subscriberCount).toBe(1);
+      source.next(1);
+      await delay(0);
+      expect(seen).toEqual([0, 1]);
+
+      await source.dispose();
+      expect(source.subscriberCount).toBe(0);
+    });
+
+    it('releases subscription ownership from one atom without touching another', async () => {
+      const first = atom(1);
+      const second = atom(2);
+      const seen: number[] = [];
+      const unsubscribe = second.subscribe(value => seen.push(value));
+      first.subscribe(() => {});
+
+      await first.dispose();
+      second.next(3);
+      await delay(0);
+
+      expect(seen).toEqual([2, 3]);
+      expect(second.subscriberCount).toBe(1);
+      unsubscribe();
+      await second.dispose();
+    });
+
     it('keeps repeated subscriptions to the same callback independent', async () => {
       const source = atom(0);
       const seen: number[] = [];
