@@ -279,6 +279,7 @@ export function collectInspection(runtime: StreamixRuntime, diagnostics: Runtime
       pending: runtime.scheduling.scheduler.pending ?? 0,
       paused: runtime.scheduling.scheduler.isPaused === true,
       transactionDepth: runtime.scheduling.transactionDepth,
+      epoch: runtime.scheduling.publicationEpoch,
     }),
     executions: diagnostics.executions.snapshot(),
     nodes: Object.freeze(nodes),

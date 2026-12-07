@@ -176,12 +176,22 @@ export class DefaultScheduler implements Scheduler {
 export class RuntimeScheduling {
   scheduler: Scheduler = new DefaultScheduler(() => this.isTransactionActive());
   transactionDepth = 0;
+  /** Monotonic publication epoch used by diagnostics to correlate a commit. */
+  publicationEpoch = 0;
+  private epochOpen = false;
   readonly transactionFinalizers = new Set<() => void>();
 
   isTransactionActive(): boolean { return this.transactionDepth > 0; }
+  /** True from the first change of an epoch through its commit flush. */
+  isPublicationEpochOpen(): boolean { return this.epochOpen; }
   finalizeAfterTransaction(callback: () => void): void { this.transactionFinalizers.add(callback); }
 
   transaction<T>(fn: () => T extends PromiseLike<any> ? never : T): T {
+    const outermost = this.transactionDepth === 0;
+    if (outermost) {
+      this.publicationEpoch++;
+      this.epochOpen = true;
+    }
     this.transactionDepth++;
     let callbackFailed = false;
     try {
@@ -222,6 +232,8 @@ export class RuntimeScheduling {
           this.scheduler.flush();
         } catch (error) {
           if (!failed) { firstError = error; failed = true; }
+        } finally {
+          this.epochOpen = false;
         }
         // Cleanup must not mask the callback's original error, even undefined.
         if (failed && !callbackFailed) throw firstError;
