@@ -42,6 +42,29 @@ describe('standard Angular atom templates', () => {
     expect(result.setup).toContain('rowCount');
   });
 
+  it('resolves component event arguments inside @if against the component context', () => {
+    const result = transformAngularComponentTemplate(
+      '@if (count > 0) { <button (click)="save(plainProp)">Save</button> }',
+      'inline.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+
+    expect(result.setup).toContain('ctx.save(ctx.plainProp)');
+    expect(result.setup).not.toContain('ɵsxReadLocal(currentContext, "plainProp")');
+  });
+
+  it('compiles lowered compound writes inside @if with balanced arguments', () => {
+    const result = transformAngularComponentTemplate(
+      '@if (count > 0) { <button (click)="count = count + 1">Add</button> }',
+      'inline.html',
+      { resolveReactiveSource: path => path === 'count' ? 'count' : undefined },
+    );
+
+    expect(result.setup).toContain('ɵsxListener');
+    expect(result.setup).toContain('ctx.count.set(ctx.count.value + 1)');
+    expect(result.setup).not.toContain('currentContext');
+  });
+
   it('lowers a pure @if/@else block to a direct-DOM conditional block', () => {
     const result = transformAngularComponentTemplate(
       `@if (model.ready) { <p class="msg">{{ model.message }}</p> } @else { <p>waiting</p> }`,

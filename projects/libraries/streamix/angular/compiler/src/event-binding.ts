@@ -5,6 +5,8 @@
  * a top-level binding must handle literals and `$event` only).
  */
 
+import ts from 'typescript';
+
 /** Native events the compiler installs itself. */
 export const NATIVE_EVENT_TYPES = new Set([
   'click', 'dblclick', 'input', 'change', 'submit', 'reset', 'focus', 'blur',
@@ -59,8 +61,33 @@ export interface SxParsedNativeEvent {
 const LITERAL_ARGUMENT =
   /^'[^']*'$|^"[^"]*"$|^-?\d+(\.\d+)?$|^(?:true|false|null|undefined)$/;
 
-const METHOD_CALL =
-  /^\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\(([^()]*)\)\s*$/;
+/**
+ * Parses a method-call handler with balanced argument parentheses.
+ *
+ * Lowered writes produce nested calls — `count.set(count.value + 1)` or
+ * `this.__streamixWriteField.field(this.form, ["name"], value)` — which the
+ * previous `[^()]*` pattern rejected as unsupported.
+ */
+function parseMethodCall(handler: string): { method: string; argumentText: string } | undefined {
+  const file = ts.createSourceFile('handler.ts', `(${handler});`, ts.ScriptTarget.Latest, true);
+  // A handler that chains statements cannot be reproduced as one listener call.
+  if (file.statements.length !== 1) return undefined;
+  const statement = file.statements[0];
+  if (!ts.isExpressionStatement(statement)) return undefined;
+  let expression = statement.expression;
+  while (ts.isParenthesizedExpression(expression)) expression = expression.expression;
+  if (!ts.isCallExpression(expression)) return undefined;
+
+  const callee = expression.expression;
+  const method = callee.getText(file);
+  if (!/^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(method)) return undefined;
+  // Reject optional/type arguments and computed calls; generated listeners
+  // only reproduce a plain dotted call.
+  const text = expression.getText(file);
+  const rest = text.slice(method.length).trimStart();
+  if (!rest.startsWith('(') || !rest.endsWith(')')) return undefined;
+  return { method, argumentText: rest.slice(1, -1) };
+}
 
 /**
  * Splits a call's argument text on top-level commas only. A plain `split(',')`
@@ -146,13 +173,13 @@ export function parseNativeEventBinding(
     }
   }
 
-  const call = METHOD_CALL.exec(handler);
+  const call = parseMethodCall(handler);
 
   if (!call) {
     return undefined;
   }
 
-  const argumentText = call[2];
+  const argumentText = call.argumentText;
 
   if (!options.allowValueArguments) {
     for (const argument of splitArguments(argumentText)) {
@@ -169,7 +196,7 @@ export function parseNativeEventBinding(
   return {
     type,
     modifiers,
-    method: call[1],
+    method: call.method,
     argumentText,
   };
 }

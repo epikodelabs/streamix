@@ -761,7 +761,7 @@ function isPathContinuation(char: string | undefined): boolean {
 }
 
 /** Qualifies sampled component reads while preserving keys, strings and globals. */
-function rewriteComponentReads(expression: string, contextName: string, preserveNames: ReadonlySet<string>): string {
+export function rewriteComponentReads(expression: string, contextName: string, preserveNames: ReadonlySet<string>): string {
   const file = ts.createSourceFile('expression.ts', '(' + expression + ')', ts.ScriptTarget.Latest, true);
   const edits: Array<{ start: number; end: number; text: string }> = [];
   const visit = (node: ts.Node): void => {
