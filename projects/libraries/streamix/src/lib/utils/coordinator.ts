@@ -180,7 +180,12 @@ export function createAsyncCoordinator<T = any>(
    * @param sourceIndex The index of the source that generated the event.
    */
   function pushEvent(event: RunnerEvent<T>, sourceIndex: number, result?: IteratorYieldResult<T>) {
-    if (event.type === "complete") completionTokens.set(event, slotTokens[sourceIndex]);
+    // Completion and failure are both terminal for their slot. The token lets
+    // consumers detach only the source that produced the event, never a
+    // replacement that reused the slot before the event was consumed.
+    if (event.type === "complete" || event.type === "error") {
+      completionTokens.set(event, slotTokens[sourceIndex]);
+    }
     if (event.type === "value" && result) options?.onValueQueued?.(event, result);
     execution.publish(sourceIndex, event);
   }
@@ -230,11 +235,16 @@ export function createAsyncCoordinator<T = any>(
   }
 
   function acceptEvent(result: IteratorResult<RunnerEvent<T>>): IteratorResult<RunnerEvent<T>> {
-    // Keep the slot until its completion event is consumed: reusing it earlier
-    // would discard buffered values and completion via the replacement epoch.
-    if (!result.done && result.value.type === "complete" &&
+    // Keep the slot until its terminal event is consumed: reusing it earlier
+    // would discard buffered values from the replacement epoch. Failed sources
+    // must release their slot too, or dynamic flattening grows without bound.
+    if (!result.done &&
+        (result.value.type === "complete" || result.value.type === "error") &&
         completionTokens.get(result.value) === slotTokens[result.value.sourceIndex]) {
-      detachSource(result.value.sourceIndex);
+      const source = detachSource(result.value.sourceIndex);
+      // A failed source still owns its iterator teardown. Completed iterators
+      // have already ended, but a rejected pull must release its resources.
+      if (result.value.type === "error" && source) void safeReturnSource(source);
     }
     return result;
   }
@@ -383,7 +393,17 @@ export function createAsyncCoordinator<T = any>(
     const onReady = src.onReady;
     if (!onReady) return;
     readyUnwires[index] = onReady.call(src, () => {
-      if (sourceList[index] !== src) return;
+      if (sourceList[index] !== src || iteratorReturned) return;
+      if (isDraining) {
+        // Readiness may fire synchronously while another source is being
+        // drained. Queue the re-pass instead of re-entering drainSources().
+        Promise.resolve().then(() => {
+          if (sourceList[index] !== src || iteratorReturned) return;
+          drainOneSource(index);
+          notify();
+        });
+        return;
+      }
       // Drain this source immediately on readiness to preserve push-time ordering.
       drainOneSource(index);
       notify();
