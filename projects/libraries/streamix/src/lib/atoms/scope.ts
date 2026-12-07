@@ -122,12 +122,26 @@ function isRuntimeAtom(value: unknown): value is Readable<any> {
   return isAtom(value) && typeof (value as Readable<any>).dispose === "function";
 }
 
-function createTrackedScope(scopeRef: Scope, reader: <T>(atom: Readable<T>) => T): any {
-  const readValue = (item: unknown) =>
-    isRuntimeAtom(item) ? reader(item) : isAtomLike(item) ? item.value : item;
+function createTrackedScope(
+  scopeRef: Scope,
+  reader: <T>(atom: Readable<T>) => T,
+  onAtomAccess?: () => void,
+): any {
+  const readValue = (item: unknown) => {
+    if (isRuntimeAtom(item)) {
+      onAtomAccess?.();
+      return reader(item);
+    }
+    if (isAtomLike(item)) {
+      onAtomAccess?.();
+      return item.value;
+    }
+    return item;
+  };
 
   return new Proxy(scopeRef as any, {
     get(target, prop, receiver) {
+      onAtomAccess?.();
       const resolved = Reflect.get(target, prop, receiver);
       return isAtomLike(resolved) ? readValue(resolved) : resolved;
     },
@@ -138,6 +152,7 @@ function createTrackedScope(scopeRef: Scope, reader: <T>(atom: Readable<T>) => T
       );
     },
     apply(_target, _thisArg, argArray) {
+      onAtomAccess?.();
       return argArray.length > 1 ? argArray.map(readValue) : readValue(argArray[0]);
     },
   });
@@ -153,18 +168,44 @@ function evaluateExprMarker(
     return atom(marker.hasInitialValue ? marker.initialValue : NO_INITIAL_VALUE, marker.options);
   }
   if (isDerivedExpr(marker)) {
-    return derived((derivedSelf) => marker.fn(createTrackedScope(scopeRef, derivedSelf.read.bind(derivedSelf)), atoms));
+    // Probe once so a dependency failure becomes deferred member state rather
+    // than aborting scope() construction. The derived node below owns the
+    // real dependency set and replays the failure on its error channel.
+    const probed = new Set<DependencySource<any>>();
+    const probeScope = createTrackedScope(scopeRef, <T>(atomInstance: Readable<T>) => {
+      probed.add(atomInstance);
+      return atomInstance.value;
+    });
+    const probe = trackDependencies(
+      () => marker.fn(probeScope, atoms),
+      { allowUnavailable: true, captureErrors: true },
+    );
+    const member = derived((derivedSelf) =>
+      marker.fn(createTrackedScope(scopeRef, derivedSelf.read.bind(derivedSelf)), atoms));
+    if ("error" in probe) {
+      if (probe.error instanceof PendingAtomError) return member;
+      const dependencyFailure = [...probed, ...probe.dependencies].some(
+        dependency => (dependency as { error?: unknown }).error === probe.error,
+      );
+      if (dependencyFailure) DEFERRED_MEMBER_ERRORS.add(member);
+      else throw probe.error;
+    }
+    return member;
   }
   if (isPipeExpr(marker)) return marker.fn(scopeRef as any, atoms);
   if (isFlowExpr(marker)) return marker.fn(scopeRef as any, atoms);
   if (isDynamicExpr(marker)) {
     const initialDependencies = new Set<DependencySource<any>>();
+    // Reading through `self` marks a selector input. Dependencies the formula
+    // picks up incidentally (for example a flow seeding its value from an
+    // atom) must not turn a directly returned atom into a derived member.
+    let selfAccessed = false;
     const initialScope = createTrackedScope(scopeRef, <T>(atomInstance: Readable<T>) => {
       initialDependencies.add(atomInstance as Readable<any>);
       // Scope construction may seed from a flow that has not emitted yet.
       // The derived node installed below still tracks its first emission.
       return atomInstance.value;
-    });
+    }, () => { selfAccessed = true; });
     const evaluateDynamic = (self: any) => marker.fn(self, atoms);
     // Evaluating the callback now lets an atom- or marker-valued formula be
     // returned as itself. A pending input leaves the member pending, and a
@@ -183,7 +224,11 @@ function evaluateExprMarker(
     }
 
     if (!hasProbeError) {
-      if (isAtomLike(value)) {
+      // A selector that conditionally returns one of several atoms must keep
+      // the selector dependency; returning the atom directly would freeze the
+      // member on the first branch. A formula that returns a freshly created
+      // pipeline without reading `self` stays an atom member.
+      if (isAtomLike(value) && !selfAccessed) {
         return value;
       }
 
@@ -723,7 +768,15 @@ function createScopeInternal<T extends Record<string, any>>(
 
     for (const item of Object.values(newScope._rawState)) {
       if (isScope(item as Scope | RootScope | null)) {
-        (item as Scope).parent = newScope as any;
+        const child = item as Scope;
+        const previousParent = child.parent;
+        // Re-parenting moves ownership: the old parent must not dispose the
+        // child, and this scope must dispose it with its own lifetime.
+        if (isScope(previousParent) && previousParent !== newScope) {
+          previousParent._ownedAtoms.delete(child);
+        }
+        child.parent = newScope as any;
+        newScope._ownedAtoms.add(child);
       }
     }
 
@@ -944,7 +997,20 @@ function attachToScope(atomInstance: Readable<any>, targetContext: Scope): void 
   atomScopeRegistry.set(atomInstance, targetContext);
 
   updateScopeHierarchy(targetContext, { pending: 1, dirty: atomInstance.dirty ? 1 : 0 });
-  if (targetContext._disposed || atomInstance.disposed) return;
+  if (targetContext._disposed || atomInstance.disposed) {
+    // A loading observer may dispose the atom synchronously during the
+    // hierarchy update. Roll back the provisional ownership/counters: no
+    // detachment hook was installed yet, so nothing else will.
+    if (!targetContext._disposed) {
+      updateScopeHierarchy(targetContext, {
+        pending: -1,
+        dirty: atomInstance.dirty ? -1 : 0,
+      });
+    }
+    targetContext._ownedAtoms.delete(atomInstance);
+    atomScopeRegistry.delete(atomInstance);
+    return;
+  }
 
   let trackingStopped = false;
   const trackingCleanups: Array<() => void> = [];
