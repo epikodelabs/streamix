@@ -416,6 +416,32 @@ describe('external Angular component templates', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it('passes through non-reactive components with unresolvable external templates', async () => {
+    const { mkdtemp, mkdir, readFile, writeFile, rm } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const { tmpdir } = await import('node:os');
+    const { generateProject } = await import('./generate-project');
+    const root = await mkdtemp(join(tmpdir(), 'sx-pass-through-template-'));
+    try {
+      const src = join(root, 'projects/apps/demo/src');
+      await mkdir(src, { recursive: true });
+      await writeFile(join(root, 'projects/apps/demo/tsconfig.app.json'), JSON.stringify({
+        compilerOptions: { target: 'ES2022', experimentalDecorators: true, moduleResolution: 'Node' },
+        include: ['src/**/*.ts'],
+      }));
+      const component = (url: string) =>
+        `@Component({ templateUrl: "${url}" }) export class App { title = 'card'; }`;
+      for (const url of ['../shared/card.html', 'missing.html', 'extensionless']) {
+        await writeFile(join(src, 'app.ts'), component(url));
+        await generateProject({ workspaceRoot: root, sourceRoot: 'projects/apps/demo/src' });
+        const copied = await readFile(join(root, '.angular/.streamix/demo/src/app.ts'), 'utf8');
+        expect(copied).withContext(url).toContain(`templateUrl: "${url}"`);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('compiles an authored templateUrl without changing the authored HTML file', async () => {
     const { mkdtemp, mkdir, readFile, writeFile, rm } = await import('node:fs/promises');
     const { join } = await import('node:path');
