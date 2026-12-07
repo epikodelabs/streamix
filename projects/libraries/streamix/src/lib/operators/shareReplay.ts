@@ -141,14 +141,15 @@ export function shareReplay<T = any>(bufferSize: number = Infinity) {
       try {
         const poll = subscriber.channel.pollSync();
         if (poll.status === 'available') {
-          if (poll.result.done) void cleanup();
+          // Completion is not settled until upstream teardown settles.
+          if (poll.result.done) return cleanup().then(() => poll.result);
           return poll.result;
         }
-        return subscriber.channel.next().then(result => {
-          if (result.done) void cleanup();
+        return subscriber.channel.next().then(async result => {
+          if (result.done) await cleanup();
           return result;
-        }, error => {
-          void cleanup();
+        }, async error => {
+          await cleanup();
           throw error;
         });
       } catch (error) {

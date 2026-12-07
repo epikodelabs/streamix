@@ -1,4 +1,4 @@
-import { DONE, NEXT, iterate, map, pipe, shareReplay } from '@epikodelabs/streamix';
+import { DONE, from, NEXT, iterate, map, pipe, shareReplay } from '@epikodelabs/streamix';
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -340,6 +340,33 @@ describe('shareReplay', () => {
 
     await expectAsync(collect(op.apply(source as any))).toBeRejectedWith(jasmine.objectContaining({ message: 'Test error' }));
     await expectAsync(collect(op.apply(emptySource<number>() as any))).toBeRejectedWith(jasmine.objectContaining({ message: 'Test error' }));
+  });
+
+  it('does not replay cached values after explicit disposal', async () => {
+    const shared = pipe(from([1, 2, 3]), shareReplay<number>(2));
+    expect(await collect(iterate(shared))).toEqual([1, 2, 3]);
+
+    await shared.dispose();
+
+    expect(await collect(iterate(shared))).toEqual([]);
+  });
+
+  it('awaits upstream return() when the shared iterator closes', async () => {
+    const returned = Promise.withResolvers<IteratorResult<number>>();
+    const source: AsyncIterator<number> = {
+      next: async () => NEXT(1),
+      return: () => returned.promise,
+    };
+    const output = shareReplay<number>(1).apply(source as any);
+    expect(await output.next()).toEqual(NEXT(1));
+
+    let settled = false;
+    const closing = output.return!().then(result => { settled = true; return result; });
+    for (let index = 0; index < 20 && !settled; index++) await Promise.resolve();
+    expect(settled).toBeFalse();
+
+    returned.resolve(DONE);
+    expect(await closing).toEqual(DONE);
   });
 
   it('cancels extra source iterators while already connected', async () => {
