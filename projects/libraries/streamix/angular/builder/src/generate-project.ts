@@ -7,7 +7,7 @@ import ts from 'typescript';
 // published subpath so ng-packagr treats it as an external dependency rather
 // than folding its sources into this entry.
 import { instrumentStreamixSource } from '@epikodelabs/streamix/angular/compiler';
-import { SOURCE_API_MEMBERS, outerExpression, renameVirtualFile, createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, isStreamixDebugCall, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, outerExpression, renameVirtualFile, collectImportedReactiveSources, createStreamixProgram, createTokenSourceMap, findCallbackLogArguments, findLocalFormulaCallbacks, injectIntrospectionActivation, isArithmeticOperand, isConsoleLogArgument, isSourceArgument, isStreamixDebugCall, mapVirtualTypeScriptRoots, objectValueMembers, resolveNamedFormula } from '@epikodelabs/streamix/compiler';
 import { compileSxComponent } from '@epikodelabs/streamix/angular/compiler';
 import { installSxLifecycleIntoComponentSource } from '@epikodelabs/streamix/angular/compiler';
 import { findSxComponentTemplate, installSxComponentTemplate, resolveSourceRoot, virtualRootOf } from './options';
@@ -711,7 +711,11 @@ async function compileVirtualSource({
   const original = program.getSourceFile(sourcePath) ?? ts.createSourceFile(sourcePath, authored, ts.ScriptTarget.Latest, true);
   const instrumented = instrumentStreamixSource({ file: original, checker,
     sourcePath: relative(workspaceRoot, sourcePath), enabled: introspection });
-  let source = rewriteDerivedAtomReads(instrumented, relative(workspaceRoot, sourcePath));
+  let source = rewriteDerivedAtomReads(
+    instrumented,
+    relative(workspaceRoot, sourcePath),
+    collectImportedReactiveSources(original, checker),
+  );
   if (introspection && activateEntry) {
     // Enable before bootstrapApplication constructs any component instances.
     source = injectIntrospectionActivation(source, sourcePath);
@@ -959,7 +963,11 @@ async function findEntry(root: string): Promise<string | undefined> {
  * Lowers value reads in formulas and atom arguments to console.log in Angular
  * callbacks, while preserving explicit source references.
  */
-export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts'): string {
+export function rewriteDerivedAtomReads(
+  source: string,
+  fileName = 'component.ts',
+  importedReactiveNames: ReadonlySet<string> = new Set(),
+): string {
   const file = ts.createSourceFile('component.ts', source, ts.ScriptTarget.Latest, true);
   // Bind the authored file so lexical locals and each class's fields have
   // distinct identities. No module or library resolution is needed here.
@@ -994,6 +1002,26 @@ export function rewriteDerivedAtomReads(source: string, fileName = 'component.ts
     } else if (bindings && ts.isNamespaceImport(bindings)) {
       const symbol = checker.getSymbolAtLocation(bindings.name);
       if (symbol) namespaces.add(symbol);
+    }
+  }
+  // Reactive sources imported from another module are resolved by the caller's
+  // semantic program; the lexical checker cannot follow the module boundary.
+  // Register the local import bindings so formula reads lower like local atoms.
+  if (importedReactiveNames.size > 0) {
+    for (const statement of file.statements) {
+      if (!ts.isImportDeclaration(statement) || !statement.importClause) continue;
+      const clause = statement.importClause;
+      const identifiers = [
+        ...(clause.name ? [clause.name] : []),
+        ...(clause.namedBindings && ts.isNamedImports(clause.namedBindings)
+          ? clause.namedBindings.elements.map(element => element.name)
+          : []),
+      ];
+      for (const identifier of identifiers) {
+        if (!importedReactiveNames.has(identifier.text)) continue;
+        const symbol = checker.getSymbolAtLocation(identifier);
+        if (symbol) atoms.set(symbol, undefined);
+      }
     }
   }
   const factoryKind = (node: ts.Expression): string | undefined => {
