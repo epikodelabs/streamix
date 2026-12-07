@@ -50,7 +50,10 @@ export function iterate<T>(
   }
 
   const atom = source as Readable<T>;
-  const replay = (atom as any)[REPLAY_ITERATOR]?.();
+  // Explicit disposal wins over replay: a disposed shareReplay pipeline must
+  // not expose its cached values to a late iterator. The regular iterator path
+  // below still supplies the source-capability probes.
+  const replay = atom.disposed ? undefined : (atom as any)[REPLAY_ITERATOR]?.();
   if (replay) return replay;
   const conflate = (atom as any)[ANALOG_DELIVERY] === true;
 
