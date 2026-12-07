@@ -82,6 +82,13 @@ const label = derived(() => enabled ? primary : fallback);
 When `enabled` changes branches, `primary` is removed and `fallback` is added.
 Subsequent writes to the inactive branch do not invalidate `label`.
 
+Flow setup dependencies follow the same replacement rule on restart: a source
+dropped during setup is unsubscribed before the replacement run starts, and a
+failed recoverable run keeps the dependencies read before the failure so a
+later write can restart it. Scope selector shorthands keep the selector
+dependency even when they return an atom directly, so switching branches
+re-reads the newly selected atom.
+
 The graph rejects direct self-dependencies and cycles. When a node is disposed,
 the runtime removes its edges and its invalidation callback so that it cannot be
 scheduled again.
@@ -281,6 +288,23 @@ example, `switchMap` chooses replacement, while `mergeMap` chooses concurrency
 and overflow behaviour. The runtime supplies the safe execution and lifecycle
 boundaries that make those policies reliable.
 
+## Cancellation and settlement
+
+Cancellation is a request; settlement is the guarantee that cleanup finished.
+The shared contract across flows, operators, coordinators, and transports is:
+
+- `return()`, `throw()`, and abort stop admission of new work immediately.
+- A pending read resolves with `DONE` (or the declared terminal rejection); it
+  does not hang waiting for the upstream producer.
+- Work admitted before the request may finish cleanup, but a superseded
+  execution cannot publish values once its generation is cancelled.
+- Settlement awaits the owned `iterator.return()` calls, disposers, and
+  resource teardown. A cleanup failure is reported once and does not mask the
+  original error.
+- Replacement workflows keep the active resource live until the replacement is
+  ready (`handoff`), and completion in replay/caching operators does not settle
+  before upstream teardown (`shareReplay`).
+
 ## Relationship to scopes and atoms
 
 Atoms register with the runtime so derived dependencies can be tracked,
@@ -298,6 +322,17 @@ ownership:   scope  ──► atom lifetime
 
 Dependencies decide what must be recomputed. Ownership decides what must be
 released.
+
+### Subscription ownership
+
+A subscription is owned by its atom's lifecycle, not by the returned handle.
+Dropping the handle does not cancel work; call the handle to unsubscribe, or
+dispose the atom/scope that owns it. While a subscription is active the atom
+strongly retains its execution and callback; completion, terminal failure, or
+cancellation releases that ownership only after cleanup settles. Garbage
+collection and `FinalizationRegistry` never decide whether a subscription
+continues. Ownership stays with the atom or scope instance, so disposing one
+does not affect subscriptions owned by another.
 
 ## Boundaries
 

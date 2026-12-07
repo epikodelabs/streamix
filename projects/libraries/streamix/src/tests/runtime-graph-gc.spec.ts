@@ -23,6 +23,26 @@ describe('runtime graph ownership', () => {
     }
   });
 
+  it('retains an active subscription after its handle becomes unreachable', async () => {
+    const gc = (globalThis as typeof globalThis & { gc?: () => void }).gc;
+    if (!gc) { pending('Run this spec in an isolated Node process with --expose-gc'); return; }
+    const source = atom(0);
+    const seen: number[] = [];
+    (() => { source.subscribe(value => seen.push(value)); })();
+
+    for (let round = 0; round < 6; round++) {
+      await tick();
+      gc();
+    }
+
+    source.next(1);
+    await tick();
+    expect(seen).toContain(1);
+    expect(source.subscriberCount).toBe(1);
+    await source.dispose();
+    expect(source.subscriberCount).toBe(0);
+  });
+
   for (const instrument of [false, true]) {
     it(`reclaims otherwise unreachable graphs with instrumentation ${instrument ? 'on' : 'off'}`, async () => {
       const gc = (globalThis as typeof globalThis & { gc?: () => void }).gc;
