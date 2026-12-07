@@ -2,7 +2,7 @@ import { isRuntimeInstrumentationEnabled } from "../runtime/instrumentation";
 import { captureOrigin } from "../runtime/origin";
 import { internalRuntime, type ExecutionSpan, type FlowExit } from "../runtime/runtime";
 import { DefaultScheduler, finalizeAfterTransaction, getScheduler, isTransactionActive, setScheduler, type Scheduler } from "../runtime/scheduling";
-import { createAsyncCoordinator, getIterator, raceNext, type AsyncCoordinator } from "../utils/coordinator";
+import { createAsyncCoordinator, getIterator, raceNext, type AsyncCoordinator, type RunnerEvent } from "../utils/coordinator";
 import { isAtom, NO_INITIAL_VALUE } from "../utils/helpers";
 import { iterate } from "./iterate";
 import { DONE, isPromiseLike, NEXT, type MaybePromise } from "./operator";
@@ -1137,7 +1137,11 @@ function fromIteratorInternal<T>(
       acquiringIterator = acquisition.promise;
       try {
         iterator = acquire(error => {
-          if (lifecycle.canEmit(session)) instance.fail(error, { terminate: false });
+          if (lifecycle.canEmit(session)) {
+            lifecycle.noteRecoverableFailure();
+            execution?.error(error);
+            instance.fail(error, { terminate: false });
+          }
         }, error => supersededCleanupErrors.push(error));
       } finally {
         acquiringIterator = undefined;
@@ -1161,6 +1165,7 @@ function fromIteratorInternal<T>(
         current = result.value;
         hasNewValue = true;
         errorValue = undefined;
+        lifecycle.noteHealthyEmission();
         emitAtomValue(instance);
         notifyChangeHandlers(instance);
 
@@ -1345,10 +1350,24 @@ function watchDependencies(
 function createLatestAsyncCoordinator<T>() {
   let generation = 0;
   let coordinator: AsyncCoordinator<T> | undefined;
+  let closed = false;
   const sourceGeneration = new Map<number, number>();
+  const restartWaiters = new Set<(restarted: boolean) => void>();
+
+  const wakeRestartWaiters = (restarted: boolean): void => {
+    const waiting = [...restartWaiters];
+    restartWaiters.clear();
+    for (const resolve of waiting) resolve(restarted);
+  };
 
   return {
+    get epoch(): number { return generation; },
+
     addLatestSource(source: AsyncIterator<T>): number {
+      if (closed) {
+        try { void source.return?.(); } catch { /* source already closing */ }
+        return generation;
+      }
       generation++;
       if (!coordinator) {
         coordinator = createAsyncCoordinator<T>([source], { syncDrain: true });
@@ -1357,7 +1376,15 @@ function createLatestAsyncCoordinator<T>() {
         const index = coordinator.addSource(source);
         sourceGeneration.set(index, generation);
       }
+      wakeRestartWaiters(true);
       return generation;
+    },
+
+    /** Waits for a replacement source after a recoverable failure. */
+    waitForRestart(epoch: number): Promise<boolean> {
+      if (closed) return Promise.resolve(false);
+      if (generation !== epoch) return Promise.resolve(true);
+      return new Promise<boolean>(resolve => restartWaiters.add(resolve));
     },
 
     async next() {
@@ -1374,7 +1401,9 @@ function createLatestAsyncCoordinator<T>() {
     },
 
     async return() {
+      closed = true;
       sourceGeneration.clear();
+      wakeRestartWaiters(false);
       await coordinator?.return?.();
       coordinator = undefined;
     }
@@ -1511,7 +1540,12 @@ export function flow<T>(
             yield result.value;
           }
         } finally {
-          cleanupDeps?.();
+          // A recoverable runtime failure keeps its dependency watchers so a
+          // dependency update can replace this source. Completion, explicit
+          // cancellation, and terminating failures release them as before.
+          if (completed || signal.aborted || stopped || options?.terminateOnError) {
+            cleanupDeps?.();
+          }
           try { await iterator?.return?.(); }
           catch (error) {
             if (controller !== localController) retainCleanupError(error);
@@ -1529,7 +1563,16 @@ export function flow<T>(
     const iterator: AsyncIterator<T> = {
       async next() {
         while (!stopped) {
-          const event = await latest.next();
+          const epoch = latest.epoch;
+          let event: IteratorResult<RunnerEvent<T>>;
+          try {
+            event = await latest.next() as IteratorResult<RunnerEvent<T>>;
+          } catch (error) {
+            if (options?.terminateOnError) throw error;
+            reportError(error);
+            if (!(await latest.waitForRestart(epoch))) return DONE;
+            continue;
+          }
           if (event.done) return DONE;
 
           const item = event.value;
@@ -1539,7 +1582,12 @@ export function flow<T>(
           }
 
           if (item.type === "error") {
-            throw item.error;
+            if (options?.terminateOnError) throw item.error;
+            // Recoverable failure: publish the error state and keep this
+            // producer alive for a dependency-triggered replacement.
+            reportError(item.error);
+            if (!(await latest.waitForRestart(epoch))) return DONE;
+            continue;
           }
 
           if (item.type === "complete") {
@@ -1932,6 +1980,10 @@ export function derived<T>(...args: any[]): Readable<T> {
   let notifyPending = false;
   let dirty = false;
   let transactionTouched = false;
+  // Value last delivered to (or published for) subscribers. Mid-transaction
+  // reads may advance `current`; comparing against this keeps the commit
+  // notification to one per transaction and skips a net-zero epoch.
+  let lastNotified = current;
 
   let instance!: Readable<T> & InternalAtomContainer;
   const dependencies = new Set<DependencySource<any>>();
@@ -1959,7 +2011,7 @@ export function derived<T>(...args: any[]): Readable<T> {
         transactionTouched = true;
         finalizeAfterTransaction(() => { transactionTouched = false; });
       }
-    } else if (!transactionTouched) {
+    } else if (!transactionTouched && !notifyPending) {
       previous = current;
     }
     current = next;
@@ -1970,14 +2022,19 @@ export function derived<T>(...args: any[]): Readable<T> {
 
     notifyChangeHandlers(instance);
 
-    if (isTransactionActive() || transactionTouched) {
+    if (isTransactionActive() || transactionTouched || node.flushing) {
+      // Hold the notification until the transaction (or the scheduler flush
+      // that is recomputing this node) publishes it exactly once.
       notifyPending = true;
-    } else if (subs.size > 0) {
-      // A revert to NO_INITIAL_VALUE (an unavailable dependency branch) must
-      // notify subscribers too, so framework adapters can render pending
-      // instead of freezing the last value. Object.is() above guarantees this
-      // is a real transition, not a repeated sentinel commit.
-      broadcast();
+    } else {
+      lastNotified = current;
+      if (subs.size > 0) {
+        // A revert to NO_INITIAL_VALUE (an unavailable dependency branch) must
+        // notify subscribers too, so framework adapters can render pending
+        // instead of freezing the last value. Object.is() above guarantees this
+        // is a real transition, not a repeated sentinel commit.
+        broadcast();
+      }
     }
   };
 
@@ -2096,8 +2153,11 @@ export function derived<T>(...args: any[]): Readable<T> {
     node.flushing = true;
     try {
       if (dirty) recompute();
-      if (notifyPending && subs.size > 0) {
-        broadcast();
+      if (notifyPending) {
+        if (!Object.is(lastNotified, current)) {
+          lastNotified = current;
+          if (subs.size > 0) broadcast();
+        }
         notifyPending = false;
       }
     } catch (err) {
@@ -2130,6 +2190,10 @@ export function derived<T>(...args: any[]): Readable<T> {
           const { result } = compute();
           current = result;
           previous = current;
+          // The first computed value is the published baseline: subscribers
+          // replay it, and a later transaction that returns to it must not
+          // notify against the creation sentinel.
+          lastNotified = current;
           if (result !== NO_INITIAL_VALUE) {
             emitAtomValue(instance);
           }

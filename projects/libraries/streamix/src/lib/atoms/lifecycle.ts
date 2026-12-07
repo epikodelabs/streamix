@@ -32,6 +32,8 @@ export class AtomLifecycle {
   private disposal?: Promise<void>;
   private releases = new Set<Promise<void>>();
   private activated = false;
+  /** A recoverable failure remains observable while no consumers are attached. */
+  private retainOnIdle = false;
 
   constructor(
     private readonly adapter: AtomLifecycleAdapter,
@@ -88,6 +90,20 @@ export class AtomLifecycle {
     return this.retireIfIdle();
   }
 
+  /**
+   * Marks the producer as failed but recoverable. Idle retirement keeps the
+   * state alive so late consumers can observe the failure and a dependency
+   * update can restart production.
+   */
+  noteRecoverableFailure(): void {
+    if (!this.disposed) this.retainOnIdle = true;
+  }
+
+  /** Clears the recoverable-failure retention after a successful emission. */
+  noteHealthyEmission(): void {
+    this.retainOnIdle = false;
+  }
+
   onComplete(listener: () => void): () => void {
     if (this.completed) { try { listener(); } catch {} }
     else if (!this.disposed && !this.terminalReason) this.completionListeners.add(listener);
@@ -128,7 +144,11 @@ export class AtomLifecycle {
 
   private retireIfIdle(): Promise<void> {
     // Detaching a terminal consumer must not dispose retained successful state.
-    if (this.completed) return this.settled();
+    // A recoverable failure is also retained: without a consumer the error must
+    // stay observable and dependency watchers must be able to restart it.
+    if (this.completed || this.terminalReason === "error" || this.retainOnIdle) {
+      return this.settled();
+    }
     if (this.subscribers || this.references || this.onIdle === "keepAlive") return Promise.resolve();
     return this.onIdle === "dispose" ? this.dispose("idle") : this.retire("idle");
   }
