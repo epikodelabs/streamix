@@ -25,6 +25,42 @@ describe('two-way bindings', () => {
       resolveReactiveWritable(path) ?? rewriteWritable(path),
   };
 
+  it('keeps attribute-selector component two-way bindings Angular-owned', () => {
+    const result = transformAngularComponentTemplate(
+      '<div appInput [(value)]="model.name"></div>',
+      'inline.html',
+      { ...options, componentSelectors: ['div[appInput]'] },
+    );
+
+    expect(result.template).toContain('[value]="');
+    expect(result.template).toContain('(valueChange)="');
+    expect(result.template).not.toContain('[(value)]');
+    expect(result.template).not.toContain('(input)=');
+  });
+
+  it('leaves plain attribute-selector component bindings to Angular', () => {
+    const result = transformAngularComponentTemplate(
+      '<div appInput [(value)]="plainProp"></div>',
+      'inline.html',
+      { ...options, componentSelectors: ['div[appInput]'] },
+    );
+
+    expect(result.template).toContain('[(value)]="plainProp"');
+    expect(result.template).not.toContain('[value]="');
+    expect(result.template).not.toContain('(valueChange)="');
+  });
+
+  it('leaves attribute-selector component events to Angular', () => {
+    const result = transformAngularComponentTemplate(
+      '<button appAction (click)="save()">Save</button>',
+      'inline.html',
+      { ...options, componentSelectors: ['button[appAction]'] },
+    );
+
+    expect(result.template).toContain('(click)="save()"');
+    expect(result.setup).not.toContain('ɵsxListener');
+  });
+
   it('lowers a writable atom two-way binding to a property plus a listener', () => {
     const result = transformAngularComponentTemplate(
       '<input [(value)]="count">',
