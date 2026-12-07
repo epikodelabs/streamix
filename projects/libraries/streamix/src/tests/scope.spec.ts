@@ -1165,6 +1165,62 @@ describe('Scope System', () => {
   });
 
   describe('expression markers in object shorthand', () => {
+    it('keeps the selector dependency when a shorthand conditionally returns atoms', async () => {
+      const flag = atom(true);
+      const first = atom(1);
+      const second = atom(2);
+      const s = scope({
+        flag,
+        out: (self: any) => self.flag ? first : second,
+      });
+
+      try {
+        expect(s.out).toBe(1);
+        flag.next(false);
+        await delay();
+        expect(s.out).toBe(2);
+      } finally {
+        s.dispose();
+        flag.dispose();
+        first.dispose();
+        second.dispose();
+      }
+    });
+
+    it('defers a failed dependency in derivedExpr instead of rejecting scope()', async () => {
+      const failed = atom(0);
+      failed.fail(new Error('dependency failed'));
+      const s = scope({
+        broken: derivedExpr(() => failed.value * 2),
+      });
+
+      try {
+        expect(() => (s.get('broken') as any).value).toThrowError('dependency failed');
+      } finally {
+        s.dispose();
+        failed.dispose();
+      }
+    });
+
+    it('moves a re-parented nested scope into its new owner', async () => {
+      const child = scope({ value: atom(1) });
+      const first = scope({ child });
+      const second = scope({ child });
+
+      try {
+        await first.dispose();
+        expect((child as any)._disposed).toBeFalse();
+        expect(child.get('value').value).toBe(1);
+
+        await second.dispose();
+        expect((child as any)._disposed).toBeTrue();
+      } finally {
+        await first.dispose();
+        await second.dispose();
+        await child.dispose();
+      }
+    });
+
     it('should support derivedExpr with self reference', async () => {
       const s = scope({
         count: 0,
