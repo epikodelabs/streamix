@@ -338,6 +338,10 @@ describe('debug runtime introspection', () => {
       expect(record.value).toBe('1');
       expect(streamixInspector.trace().some(event => event.id === record.id && event.error === 'offline')).toBe(true);
     } finally { await stop(); }
+    // The recoverable failure stays observable without consumers; an explicit
+    // dispose releases the live record.
+    expect(streamixInspector.inspect({ name: 'failed' }).length).toBe(1);
+    await node.dispose();
     expect(streamixInspector.inspect({ name: 'failed' }).length).toBe(0);
   });
 });
