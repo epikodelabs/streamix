@@ -6,5 +6,6 @@ export * from './lexical-scope';
 export * from './source-value-shape';
 export * from './source-arguments';
 export * from './assignment-targets';
+export * from './imported-sources';
 export * from './virtual-application-options';
 export * from './virtual-file-rename';

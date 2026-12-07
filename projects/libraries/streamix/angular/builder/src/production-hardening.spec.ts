@@ -86,6 +86,52 @@ describe('Angular production compiler fail-closed boundaries', () => {
     } finally { await f.dispose(); }
   });
 
+  it('lowers imported reactive shorthand in component formulas', async () => {
+    const f = await fixture('@Component({template:``}) export class App {}');
+    try {
+      const types = join(f.root, 'node_modules/@epikodelabs/streamix');
+      await mkdir(types, { recursive: true });
+      await writeFile(join(types, 'package.json'), JSON.stringify({
+        name: '@epikodelabs/streamix',
+        types: 'index.d.ts',
+      }));
+      await writeFile(join(types, 'index.d.ts'), [
+        'export interface Readable<T> {',
+        "  readonly type: 'atom';",
+        '  readonly value: T;',
+        '  subscribe(callback: (value: T, previous: T) => void): () => void;',
+        '}',
+        'export declare function atom<T>(value: T): Readable<T>;',
+        'export declare function derived<T>(callback: () => T): Readable<T>;',
+        'export declare function flow<T>(source: AsyncIterable<T>): Readable<T>;',
+      ].join('\n'));
+      await writeFile(join(f.appRoot, 'tsconfig.app.json'), JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ES2022',
+          moduleResolution: 'Bundler',
+          experimentalDecorators: true,
+          strict: true,
+        },
+        include: ['src/**/*.ts'],
+      }));
+      await writeFile(join(f.appRoot, 'src', 'store.ts'), [
+        "import { atom } from '@epikodelabs/streamix';",
+        'export const count = atom(2);',
+      ].join('\n'));
+      await writeFile(join(f.appRoot, 'src', 'component.ts'), [
+        "import { derived } from '@epikodelabs/streamix';",
+        "import { count } from './store';",
+        '@Component({template:``}) export class App { summary = derived(() => count * 3); }',
+      ].join('\n'));
+
+      await generateProject({ workspaceRoot: f.root, sourceRoot: f.sourceRoot });
+
+      const copied = await readFile(join(f.root, '.angular/.streamix/demo/src/component.ts'), 'utf8');
+      expect(copied).toContain('count.value * 3');
+    } finally { await f.dispose(); }
+  });
+
   it('mirrors the installed @angular/build option and definition surface', async () => {
     interface JsonSchema {
       properties?: Record<string, unknown>;

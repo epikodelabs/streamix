@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import { SOURCE_API_MEMBERS, type StreamixDiagnostic, createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, formatStreamixDiagnostics, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
+import { SOURCE_API_MEMBERS, type StreamixDiagnostic, collectImportedReactiveSources, createTokenSourceMap, findAssignmentTarget, findLocalFormulaCallbacks, formatStreamixDiagnostics, getLexicalChecker, hoistedVarDeclarations, isArithmeticOperand, isConsoleLogArgument, objectValueMembers, resolveNamedFormula, sourceArgumentIndexes, staticFieldPath } from '@epikodelabs/streamix/compiler';
 
 const WRITE_ATOM_FIELD = "__streamixWriteAtomField";
 
@@ -2651,31 +2651,6 @@ function findRuntimeNameConflicts(
 
   visit(file);
   return conflicts;
-}
-
-function collectImportedReactiveSources(file: ts.SourceFile, checker?: ts.TypeChecker): Set<string> {
-  const names = new Set<string>();
-  if (!checker) return names;
-  for (const statement of file.statements) {
-    if (!ts.isImportDeclaration(statement) || !statement.importClause ||
-        !ts.isStringLiteral(statement.moduleSpecifier) ||
-        /^@epikodelabs\/streamix(?:\/|$)/.test(statement.moduleSpecifier.text)) continue;
-    const clause = statement.importClause;
-    const candidates: ts.Identifier[] = [];
-    if (clause.name) candidates.push(clause.name);
-    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings))
-      candidates.push(...clause.namedBindings.elements.map(element => element.name));
-    for (const identifier of candidates) {
-      const type = checker.getTypeAtLocation(identifier);
-      if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) continue;
-      const value = type.getProperty("value");
-      const subscribe = type.getProperty("subscribe");
-      if (!value || !subscribe) continue;
-      const subscriptionType = checker.getTypeOfSymbolAtLocation(subscribe, identifier);
-      if (subscriptionType.getCallSignatures().length > 0) names.add(identifier.text);
-    }
-  }
-  return names;
 }
 
 function collectModuleBindings(
