@@ -117,6 +117,53 @@ describe('createAsyncCoordinator', () => {
     }
   });
 
+  it('reuses dynamic slots after a source error is consumed', async () => {
+    const coordinator = createAsyncCoordinator<number>();
+    try {
+      for (let i = 0; i < 20; i++) {
+        const index = coordinator.addSource({
+          next: async () => { throw new Error('inner failure'); },
+        });
+        expect(index).withContext(`iteration ${i}`).toBe(0);
+        const event = await coordinator.next();
+        expect(event.value).withContext(`iteration ${i}`).toEqual(
+          jasmine.objectContaining({ type: 'error', sourceIndex: 0 }),
+        );
+        expect(coordinator.isSourceComplete(0)).toBeTrue();
+      }
+    } finally {
+      await coordinator.return!();
+    }
+  });
+
+  it('defers readiness drains that fire during another source drain', async () => {
+    const first = createProtocolTestSource<number>();
+    const second = createProtocolTestSource<number>();
+    let inFirstPoll = false;
+    let reentered = false;
+    const secondPoll = second.pollSync;
+    second.pollSync = () => {
+      if (inFirstPoll) reentered = true;
+      return secondPoll();
+    };
+    first.pollSync = () => {
+      inFirstPoll = true;
+      second.push(2);
+      inFirstPoll = false;
+      return { status: 'available', result: NEXT(1) };
+    };
+
+    const coordinator = createAsyncCoordinator([first, second], { syncDrain: true });
+    try {
+      const next = coordinator.next();
+      expect(reentered).toBeFalse();
+      expect((await next).value).toEqual({ type: 'value', value: 1, sourceIndex: 0 });
+      expect((await coordinator.next()).value).toEqual({ type: 'value', value: 2, sourceIndex: 1 });
+    } finally {
+      await coordinator.return!();
+    }
+  });
+
   it('reserves naturally completed initial indices for fixed input identities', async () => {
     const coordinator = createAsyncCoordinator<number>([{ next: async () => DONE }]);
     try {
