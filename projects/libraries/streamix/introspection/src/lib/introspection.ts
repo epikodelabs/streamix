@@ -234,6 +234,9 @@ function details(id: number): StreamixObjectDetails | undefined {
       // listing when disposed, so every listed scope is live; the member
       // count is the useful detail to surface in the state pill.
       : entry.source.kind === 'scope' ? (memberCount ? `live · ${memberCount} members` : 'live')
+      // A recoverable failure stays visible while its restartable execution
+      // is still active; the next emission clears this state.
+      : execution?.lastExit === 'error' ? 'error'
       : execution?.active ? (flow?.awaitingNext ? 'awaiting source' : 'running')
       : execution?.lastExit ?? entry.state ?? (flow?.started === false ? 'idle' : cached?.hasValue ? 'ready' : 'unevaluated'),
     value: entry.source.kind === 'subscription' ? 'subscription handle' : cached?.hasValue ? streamixPreview(cached.value) : entry.latest ?? (entry.source.kind === 'scope' ? 'scope' : 'unevaluated'),

@@ -196,13 +196,18 @@ describe('runtime inspection', () => {
     for (let i = 0; i < 10 && errors.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 0));
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    // The atom survives a recoverable failure, and so does its record.
+    // The atom survives a recoverable failure, and so does its record. The
+    // execution stays active because a tracked dependency can restart it.
     expect(source.disposed).toBe(false);
     expect(internalRuntime.diagnostics.executions.describe(source)).toEqual(jasmine.objectContaining({
-      active: false, runs: 1, emitted: 1, lastExit: 'error', lastError: new Error('flow blew up'),
+      active: true, runs: 1, emitted: 1, lastExit: 'error', lastError: new Error('flow blew up'),
     }));
 
     await sub();
+    // Dropping the last consumer keeps the recoverable failure observable.
+    expect(source.disposed).toBe(false);
+    expect(internalRuntime.diagnostics.executions.describe(source)).toBeDefined();
+    await source.dispose();
     expect(internalRuntime.diagnostics.executions.describe(source)).toBeUndefined();
   });
 

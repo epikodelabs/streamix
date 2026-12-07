@@ -4,6 +4,7 @@ import {
   createTestEnvironment,
   derived,
   flow,
+  fromIterator,
   getScheduler,
   PendingAtomError,
   trackDependencies,
@@ -1110,6 +1111,71 @@ describe('Atom System', () => {
       f.dispose();
     });
 
+    it('retains a recoverable failure across an idle unsubscribe', async () => {
+      const f = fromIterator((async function* () { throw new Error('boom'); })());
+      const errors: Error[] = [];
+      f.onError(error => errors.push(error));
+      const unsubscribe = f.subscribe(() => {});
+
+      await delay(30);
+      unsubscribe();
+      await delay(20);
+
+      expect(errors.map(error => error.message)).toEqual(['boom']);
+      expect(f.disposed).toBeFalse();
+      expect(() => f.value).toThrowError('boom');
+      await f.dispose();
+    });
+
+    it('restarts a recoverable flow when a tracked dependency changes', async () => {
+      const dep = atom(0);
+      let starts = 0;
+      const f = flow(() => {
+        starts++;
+        dep.value;
+        return (async function* () { throw new Error('boom'); })();
+      });
+      const unsubscribe = f.subscribe(() => {});
+
+      await delay(30);
+      expect(starts).toBe(1);
+      expect(() => f.value).toThrowError('boom');
+
+      dep.next(1);
+      await delay(30);
+      expect(starts).toBe(2);
+
+      unsubscribe();
+      await f.dispose();
+      dep.dispose();
+    });
+
+    it('clears a retained failure after a dependency-triggered restart succeeds', async () => {
+      const dep = atom(0);
+      let fail = true;
+      const f = flow(() => {
+        dep.value;
+        return (async function* () {
+          if (fail) throw new Error('boom');
+          yield 5;
+        })();
+      });
+      const unsubscribe = f.subscribe(() => {});
+
+      await delay(30);
+      expect(() => f.value).toThrowError('boom');
+
+      fail = false;
+      dep.next(1);
+      await delay(30);
+      expect(f.value).toBe(5);
+      expect(f.error).toBeUndefined();
+
+      unsubscribe();
+      await f.dispose();
+      dep.dispose();
+    });
+
     it('should notify late onError subscribers immediately for failed flows', async () => {
       const f = flow(async function*() {
         throw new Error('late boom');
@@ -1282,6 +1348,45 @@ describe('Atom System', () => {
       left.dispose();
       right.dispose();
       total.dispose();
+    });
+
+    it('publishes one derived notification with pre-transaction previous after a mid-transaction read', async () => {
+      const source = atom(1);
+      const doubled = derived(() => source.value * 2);
+      const events: Array<[number, number]> = [];
+      doubled.subscribe((value, previous) => events.push([value, previous]));
+      await delay(0);
+      events.length = 0;
+
+      transaction(() => {
+        source.set(2);
+        expect(doubled.value).toBe(4);
+        source.set(3);
+      });
+
+      expect(events).toEqual([[6, 2]]);
+      source.dispose();
+      doubled.dispose();
+    });
+
+    it('publishes no derived notification when a mid-transaction read ends net-zero', async () => {
+      const source = atom(1);
+      const doubled = derived(() => source.value * 2);
+      const events: Array<[number, number]> = [];
+      doubled.subscribe((value, previous) => events.push([value, previous]));
+      await delay(0);
+      events.length = 0;
+
+      transaction(() => {
+        source.set(2);
+        expect(doubled.value).toBe(4);
+        source.set(1);
+      });
+
+      expect(events).toEqual([]);
+      expect(doubled.value).toBe(2);
+      source.dispose();
+      doubled.dispose();
     });
 
     it('notifies equal writes directly but suppresses them inside a transaction', () => {

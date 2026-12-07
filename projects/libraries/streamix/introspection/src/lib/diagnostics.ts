@@ -87,6 +87,22 @@ export class RuntimeExecutions {
     if (record) record.emitted++;
   }
 
+  /**
+   * Records a recoverable failure without retiring the active token. The
+   * producer session keeps running for a dependency-triggered restart.
+   */
+  error(node: RuntimeNode, token: number, error: unknown): void {
+    if (!isRuntimeInstrumentationEnabled()) return;
+    if (this.active.get(node) !== token) return;
+    this.failed++;
+    const record = this.records.get(node);
+    if (record) {
+      record.errors++;
+      record.lastExit = "error";
+      record.lastError = error;
+    }
+  }
+
   finish(node: RuntimeNode, token: number, exit: FlowExit, error?: unknown): void {
     // Still release an execution that was active when capture was disabled,
     // so the active map never strands a node after a mid-flight toggle.

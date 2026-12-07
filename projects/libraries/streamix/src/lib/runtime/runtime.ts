@@ -92,6 +92,8 @@ export interface RuntimeExecutionsPort {
   activeTokenOf(node: RuntimeNode): number | undefined;
   start(node: RuntimeNode, name?: string, origin?: RuntimeOrigin): number;
   next(node: RuntimeNode, token: number): void;
+  /** Records a recoverable failure on an execution that remains active. */
+  error(node: RuntimeNode, token: number, error: unknown): void;
   finish(node: RuntimeNode, token: number, exit: FlowExit, error?: unknown): void;
   describe(node: RuntimeNode): ExecutionRecordSnapshot | undefined;
   snapshotEntries(): readonly ExecutionRecordSnapshot[];
@@ -136,6 +138,7 @@ class NoopRuntimeDiagnostics implements RuntimeDiagnosticsPort {
     activeTokenOf: () => undefined,
     start: () => 0,
     next: () => {},
+    error: () => {},
     finish: () => {},
     describe: () => undefined,
     snapshotEntries: () => [],
@@ -178,11 +181,22 @@ export interface ExecutionSpan {
   readonly reports: boolean;
   /** Records one emitted value. `requestedAt` is the pull-start `performance.now()` timestamp. */
   next(value: unknown, requestedAt?: number): void;
+  /**
+   * Records a failure that does not close the execution. A recoverable flow
+   * keeps its producer session for a dependency-triggered restart, so closing
+   * the span here would strand the diagnostics record.
+   */
+  error(error: unknown): void;
   /** Closes the execution: the token is retired and the exit event published. */
   finish(exit: FlowExit, error?: unknown): void;
 }
 
-const INACTIVE_EXECUTION: ExecutionSpan = { reports: false, next() {}, finish() {} };
+const INACTIVE_EXECUTION: ExecutionSpan = {
+  reports: false,
+  next() {},
+  error() {},
+  finish() {},
+};
 
 interface ProvisionalRegistration {
   readonly node: RuntimeNode;
@@ -454,6 +468,10 @@ export class StreamixRuntime {
         if (accounting) executions.next(node, token);
         if (observed) events.publish({ node, generation: token, kind: "next", value,
           ...(requestedAt !== undefined ? { pullMs: Math.max(0, performance.now() - requestedAt) } : {}) });
+      },
+      error(error: unknown): void {
+        if (accounting) executions.error(node, token, error);
+        if (observed) events.publish({ node, generation: token, kind: "error", error });
       },
       finish(exit: FlowExit, error?: unknown): void {
         if (accounting) executions.finish(node, token, exit, exit === "error" ? error : undefined);
