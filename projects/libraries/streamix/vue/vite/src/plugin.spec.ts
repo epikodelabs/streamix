@@ -149,6 +149,62 @@ describe('Streamix Vue Vite plugin', () => {
     expect(transformOf(sxVue()).call(context(), source, fileName)).toBeNull();
   });
 
+  it('lowers imported reactive shorthand in SFCs and standalone modules', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'streamix-vue-vite-imports-'));
+    try {
+      const app = join(root, 'app');
+      await mkdir(app, { recursive: true });
+      await writeFile(join(app, 'tsconfig.json'), JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          moduleResolution: 'Bundler',
+          baseUrl: '.',
+          paths: { '@epikodelabs/streamix': ['./streamix.d.ts'] },
+          noLib: true,
+          types: [],
+        },
+        include: ['*.ts'],
+      }));
+      await writeFile(join(app, 'streamix.d.ts'), [
+        'export interface Readable<T> {',
+        '  readonly value: T;',
+        '  subscribe(callback: (value: T, previous: T) => void): () => void;',
+        '}',
+        'export declare function atom<T>(value: T): Readable<T>;',
+        'export declare function derived<T>(callback: () => T): Readable<T>;',
+      ].join('\n'));
+      await writeFile(join(app, 'store.ts'), [
+        "import { atom } from '@epikodelabs/streamix';",
+        'export const count = atom(2);',
+      ].join('\n'));
+
+      const plugin = sxVue();
+      const transform = transformOf(plugin);
+      const sfc = `<script setup lang="ts">
+import { derived } from '@epikodelabs/streamix';
+import { count } from './store';
+const summary = derived(() => count * 3);
+</script><template>{{ summary }}</template>`;
+      const sfcPath = join(app, 'Counter.vue');
+      await writeFile(sfcPath, sfc);
+      const sfcResult = transform.call(context(), sfc, sfcPath) as { code: string };
+      expect(sfcResult.code).toContain('count.value * 3');
+
+      const module = [
+        "import { derived } from '@epikodelabs/streamix';",
+        "import { count } from './store';",
+        'export const summary = derived(() => count * 3);',
+      ].join('\n');
+      const modulePath = join(app, 'summary.ts');
+      await writeFile(modulePath, module);
+      const moduleResult = transform.call(context(), module, modulePath) as { code: string };
+      expect(moduleResult.code).toContain('count.value * 3');
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  }, 30_000);
+
   it('reuses cached programs and invalidates only the project containing the edit', async () => {
     const root = await mkdtemp(join(tmpdir(), 'streamix-vue-vite-watch-'));
     try {

@@ -130,9 +130,20 @@ function hasStaticAttribute(attributes: string, name: string): boolean {
  * and write the atoms as ordinary state — no manual composable calls and no
  * copies of Streamix state into Vue stores.
  */
+/** Options that require semantic information from a build-time program. */
+export interface VueSfcTransformOptions {
+  /**
+   * Local names proven reactive by a TypeScript program even though they are
+   * imported from another module. The compiler cannot follow module
+   * boundaries with its lexical checker.
+   */
+  readonly importedReactiveNames?: ReadonlySet<string>;
+}
+
 export function transformVueSfc(
   source: string,
   fileName = 'component.vue',
+  options?: VueSfcTransformOptions,
 ): VueSfcTransformResult {
   const diagnostics: VueSfcDiagnostic[] = [];
   const parsed = parseSfc(source, { filename: fileName });
@@ -172,7 +183,14 @@ export function transformVueSfc(
 
   const imports = factoryImports(scriptContent);
   const declarations = collectReactiveDeclarations(scriptContent, imports, scriptOffset, diagnostics);
-  const scriptReadEdits = scriptAtomValueReadEdits(scriptContent, declarations, imports, scriptOffset, diagnostics);
+  const scriptReadEdits = scriptAtomValueReadEdits(
+    scriptContent,
+    declarations,
+    imports,
+    scriptOffset,
+    diagnostics,
+    options?.importedReactiveNames,
+  );
 
   if (declarations.length === 0 && scriptReadEdits.length === 0) {
     return { code: source, bindingCount: 0, bridgedScopes: {}, diagnostics };
@@ -623,6 +641,43 @@ export function transformVueSfc(
     sourceMap: createVueSourceMap(source, final, fileName),
     bindingCount,
     bridgedScopes,
+    diagnostics,
+  };
+}
+
+/** Result of lowering a standalone reactive script module. */
+export interface VueScriptTransformResult {
+  readonly code: string;
+  readonly diagnostics: readonly VueSfcDiagnostic[];
+}
+
+/**
+ * Lowers atom shorthand reads in a standalone `<script setup>`-less module.
+ *
+ * Only value reads inside `derived()` formulas are changed; there is no Vue
+ * template to bridge, so this is safe for plain `.ts` modules. Imported
+ * reactive sources require {@link VueSfcTransformOptions.importedReactiveNames}
+ * from a semantic program.
+ */
+export function transformReactiveScript(
+  source: string,
+  options?: VueSfcTransformOptions,
+): VueScriptTransformResult {
+  const diagnostics: VueSfcDiagnostic[] = [];
+  const imports = factoryImports(source);
+  const declarations = collectReactiveDeclarations(source, imports, 0, diagnostics);
+  const edits = scriptAtomValueReadEdits(
+    source,
+    declarations,
+    imports,
+    0,
+    diagnostics,
+    options?.importedReactiveNames,
+  );
+  return {
+    code: edits.length > 0
+      ? applyEdits(source, [...edits].sort((left, right) => right.start - left.start))
+      : source,
     diagnostics,
   };
 }
@@ -1297,6 +1352,7 @@ function scriptAtomValueReadEdits(
   imports: ReturnType<typeof factoryImports>,
   scriptOffset: number,
   diagnostics: VueSfcDiagnostic[],
+  importedReactiveNames: ReadonlySet<string> = new Set(),
 ): readonly MappedEdit[] {
   const atoms = new Map(declarations.filter(item => item.kind !== 'scope').map(item => [item.name, item.valueMembers]));
   const file = ts.createSourceFile('script.ts', script, ts.ScriptTarget.Latest, true);
@@ -1309,6 +1365,13 @@ function scriptAtomValueReadEdits(
   const readsSourceValue = (identifier: ts.Identifier): boolean => {
     if (atoms.has(identifier.text) && !isShadowedIn(identifier, file, identifier.text, false)) {
       return isValueIdentifier(identifier, atoms.get(identifier.text));
+    }
+    // A build-time program proved this import is a reactive source. Its value
+    // members are not statically known here, so only source API members are
+    // treated as the source object.
+    if (importedReactiveNames.has(identifier.text) &&
+        !isShadowedIn(identifier, file, identifier.text, false)) {
+      return isValueIdentifier(identifier, undefined);
     }
     const symbol = ts.isShorthandPropertyAssignment(identifier.parent)
       ? checker.getShorthandAssignmentValueSymbol(identifier.parent)

@@ -69,6 +69,18 @@ describe('atom logging in framework callbacks', () => {
     });
   }
 
+  it('lowers imported reactive shorthand when the semantic program proves it', () => {
+    const source = `
+      import { derived } from '@epikodelabs/streamix';
+      import { count } from './store';
+      export const summary = derived(() => count * 3);
+    `;
+    expect(rewriteDerivedAtomReads(source, 'component.ts', new Set(['count'])))
+      .toContain('count.value * 3');
+    // Without semantic proof an ordinary import stays untouched.
+    expect(rewriteDerivedAtomReads(source, 'component.ts')).toContain('count * 3');
+  });
+
   it('reads atom fields through this in Angular callbacks', () => {
     const output = rewriteDerivedAtomReads(`
       import { atom } from '@epikodelabs/streamix';

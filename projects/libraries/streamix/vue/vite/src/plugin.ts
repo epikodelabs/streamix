@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { parse as parseSfc } from '@vue/compiler-sfc';
 import {
   streamixPathKey,
+  collectImportedReactiveSources,
   composeStreamixSourceMaps,
   createStreamixProgram,
   createTokenSourceMap,
@@ -13,6 +14,7 @@ import {
   instrumentStreamixSource,
 } from '@epikodelabs/streamix/compiler';
 import {
+  transformReactiveScript,
   transformVueSfc,
   formatVueSfcDiagnostics,
 } from '@epikodelabs/streamix/vue/compiler';
@@ -30,6 +32,17 @@ export interface StreamixVueViteOptions {
 }
 
 const ENTRY_NAMES = ['main.tsx', 'main.jsx', 'main.ts', 'main.js', 'index.tsx', 'index.jsx', 'index.ts', 'index.js'];
+
+/** A derived formula can consume a source imported from another module. */
+const DERIVED_CALL = /\bderived\s*\(/;
+const NON_STREAMIX_IMPORT = /\bfrom\s+['"](?!@epikodelabs\/streamix(?:\/|['"]))[^'"]+['"]/;
+
+function importedReactiveNamesIn(program: ts.Program, fileName: string): ReadonlySet<string> {
+  const sourceFile = program.getSourceFile(fileName);
+  return sourceFile
+    ? collectImportedReactiveSources(sourceFile, program.getTypeChecker())
+    : new Set();
+}
 
 /**
  * Semantic program over the authored tree, with one virtual `<name>.vue.ts`
@@ -144,6 +157,27 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
         return null;
       }
 
+      // Plain authored modules can own reactive formulas too. Lower only when
+      // a formula may read an imported source; local-only modules are left to
+      // the SFC compiler or the authored code.
+      if (/\.(?:[cm]?ts|[cm]?js)$/i.test(fileName) &&
+          !/\.(?:d|spec|test)\.[cm]?[jt]s$/i.test(fileName)) {
+        if (!DERIVED_CALL.test(source) || !NON_STREAMIX_IMPORT.test(source)) return null;
+        const program = instrumentProgram(fileName, source, new Map());
+        const result = transformReactiveScript(source, {
+          importedReactiveNames: importedReactiveNamesIn(program, fileName),
+        });
+        for (const warning of result.diagnostics.filter(item => item.category === 'warning')) {
+          this.warn(formatVueSfcDiagnostics(source, fileName, [warning]));
+        }
+        const errors = result.diagnostics.filter(diagnostic => diagnostic.category === 'error');
+        if (errors.length > 0) {
+          this.error(formatVueSfcDiagnostics(source, fileName, errors));
+        }
+        if (result.code === source) return null;
+        return { code: result.code, map: createTokenSourceMap(source, result.code, fileName) };
+      }
+
       if (!fileName.endsWith('.vue')) {
         return null;
       }
@@ -152,15 +186,31 @@ export function sxVue(options: StreamixVueViteOptions = {}): Plugin {
       // earlier attribute value (`generic="T extends Array<string>"`) makes a
       // raw-tag regex miss the block and silently skip compilation.
       let hasSetupAndTemplate = false;
+      let importedReactiveNames: ReadonlySet<string> | undefined;
+      let descriptor: ReturnType<typeof parseSfc>['descriptor'] | undefined;
       try {
-        const { descriptor } = parseSfc(source, { filename: fileName });
-        hasSetupAndTemplate = !!descriptor.scriptSetup && !!descriptor.template;
+        descriptor = parseSfc(source, { filename: fileName }).descriptor;
       } catch {
         // A malformed SFC is surfaced by Vue's own compiler plugin.
-        hasSetupAndTemplate = false;
+      }
+      if (descriptor) {
+        const setup = descriptor.scriptSetup;
+        hasSetupAndTemplate = !!setup && !!descriptor.template;
+        // Semantic analysis errors (for example a malformed tsconfig) must
+        // surface instead of silently skipping the SFC transform.
+        if (setup && hasSetupAndTemplate &&
+            DERIVED_CALL.test(setup.content) && NON_STREAMIX_IMPORT.test(setup.content)) {
+          const virtualName = fileName.replace(/\.vue$/i, '.vue.ts');
+          const program = instrumentProgram(
+            virtualName,
+            setup.content,
+            new Map([[virtualName, setup.content]]),
+          );
+          importedReactiveNames = importedReactiveNamesIn(program, virtualName);
+        }
       }
       const result = hasSetupAndTemplate
-        ? transformVueSfc(source, fileName)
+        ? transformVueSfc(source, fileName, { importedReactiveNames })
         : undefined;
 
       for (const warning of result?.diagnostics.filter(item => item.category === 'warning') ?? []) {
