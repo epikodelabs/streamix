@@ -59,14 +59,14 @@ the runtime and the compiler:
 - Sources live in `angular/builder/src/`. `angular/builder/ng-package.json`
   only marks the entry point, exactly like `angular/compiler/` does for the
   compiler.
-- ng-packagr emits `dist/streamix/fesm2022/epikodelabs-streamix-angular-builder.mjs`
-  plus types, and copies `builders.json`, both target schemas, this README and
-  `application.mjs` into `dist/streamix/angular/builder/`.
+- `scripts/restructure-dist.mjs` runs after ng-packagr and moves the compiled
+  entry into `dist/streamix/angular/builder/index.js` plus `index.d.ts`. It
+  keeps `builders.json`, both target schemas, this README and `application.mjs`
+  in the same folder and generates the subpackage manifest.
 - `application.mjs` is a one-line shim: architect requires the implementation
   file to live inside the subpackage (it rejects paths that escape it), so the
-  shim re-exports the compiled entry from the package's `fesm2022` folder.
-- `scripts/finalize-dist.mjs` runs after the build. ng-packagr cannot know it
-  produced a builder, so that step adds the builder subpackage to the package
+  shim re-exports the compiled `./index.js`.
+- `scripts/finalize-dist.mjs` adds the builder subpackage to the package
   `exports` map, points the subpackage manifest at `./builders.json`, and links
   the built package into `node_modules` so in-repo applications resolve it.
 - `angular.json` references the same name a consumer would:

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { restructureDist } from './restructure-dist.mjs';
 
 const npmIgnorePath = path.resolve('dist/streamix/.npmignore');
 const packagePath = path.resolve('dist/streamix/package.json');
@@ -148,13 +149,8 @@ export async function linkLocalPackage() {
   console.log('Linked node_modules/@epikodelabs/streamix to dist/streamix.');
 }
 
-// ---------------------------------------------------------------------------
-// Infrastructure bundles ship without source maps. The builder, compilers,
-// editors, and vite plugins run in Node at build time, where nothing consumes
-// a source map by default — publishing them only bloats the tarball. Runtime
-// bundles keep theirs: those are what consumers debug in devtools.
-// ---------------------------------------------------------------------------
-
+// Infrastructure entries run in Node at build time, so their source maps are
+// not part of the deliverable. Runtime entries keep maps next to index.js.
 const infrastructureEntries = [
   'compiler',
   'angular-compiler',
@@ -170,35 +166,43 @@ const infrastructureEntries = [
   'vue-vite',
 ];
 
-export async function stripInfrastructureSourceMaps() {
-  let strippedBytes = 0;
+async function stripInfrastructureSourceMaps() {
   for (const entry of infrastructureEntries) {
-    const mapPath = path.join('dist/streamix/fesm2022', `epikodelabs-streamix-${entry}.mjs.map`);
-    const bundlePath = path.join('dist/streamix/fesm2022', `epikodelabs-streamix-${entry}.mjs`);
+    const mapPath = path.join(
+      'dist/streamix/fesm2022',
+      `epikodelabs-streamix-${entry}.mjs.map`,
+    );
+    const bundlePath = path.join(
+      'dist/streamix/fesm2022',
+      `epikodelabs-streamix-${entry}.mjs`,
+    );
+
     try {
-      strippedBytes += (await fs.stat(mapPath)).size;
       await fs.unlink(mapPath);
     } catch (error) {
-      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+        throw error;
+      }
     }
-    // Drop the trailer that points at the removed map; a dangling
-    // sourceMappingURL makes devtools log a missing-map warning.
+
     try {
       const source = await fs.readFile(bundlePath, 'utf8');
       const cleaned = source.replace(/\n?\/\/# sourceMappingURL=.*$/g, '');
       if (cleaned !== source) {
-        strippedBytes += source.length - cleaned.length;
         await fs.writeFile(bundlePath, cleaned);
       }
     } catch (error) {
-      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) {
+        throw error;
+      }
     }
-  }
-  if (strippedBytes > 0) {
-    console.log(`Stripped infrastructure source maps (${(strippedBytes / 1024).toFixed(0)} KB).`);
   }
 }
 
 await stripInfrastructureSourceMaps();
+
+// restructure-dist moves every remaining map next to its index.js and rewrites
+// relative source paths.
+await restructureDist();
 
 await linkLocalPackage();
