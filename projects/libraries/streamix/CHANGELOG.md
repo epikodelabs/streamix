@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 3.0.15 - 2026-12-10
 
 - **Breaking change.** Discrete flow-backed atoms now use coordinated admission: the producer waits until every direct subscriber has finished the current value, so a slow subscriber paces the flow and the other subscribers. Analog flows keep latest-value coalescing and do not wait. Synchronous atom writes still queue per subscriber.
-
 - **Breaking change.** The remaining legacy iterator adapters are removed: `fromPush()`, `createAsyncPushable()`, `createAsyncIterator()`, and their internal state helpers. Use `pushChannel(options?)` for push-to-pull streams; built-in factories and the DOM entry point use the internal shared connect channel.
-
-- **Breaking change.** `useRetry()` now retries idempotent methods on transport failures and HTTP 408, 425, 429, 500, 502, 503, and 504 by default. A custom `shouldRetry` replaces this policy. Use replayable bodies when enabling retries.
-
-- `of(value)` emits one value. Use `from([1, 2, 3])` for multiple emissions. `from('abc')` emits a single string. Use `from(Array.from('abc'))` for individual characters. `range(start, count, step?)` requires a count. Use `range(0, 5)` for five values starting at zero.
+- **Runtime semantics and fixes.** Publication epochs are exposed and per-epoch change events are deduplicated. Dormant derived nodes skip eager recomputation. Transaction notifications survive state-based commits, and recoverable flow failures stay recoverable. `replay()` honors explicit disposal and awaits upstream teardown. Failed coordinator sources are detached and readiness drains guarded. Scopes track selector dependencies, re-parent nested ownership, and run cleanups for settled referenced writables. Terminal atom failures use shared cleanup. `observeOn()` stops scheduling after cancellation. Pre-connect iterator state is reported as buffered. Recovered throw values now pass through operator steps. Push sources surface subscriber failures on the error channel, hide their writable surface, and defer listener dispatch until a transaction commits.
+- **Angular, React, and Vue.** Imported reactive shorthand now lowers across all three adapters. Angular compiles block event arguments and writes in the component context. Vue escapes lowered scope writes in single-quoted attributes and releases owned iterables when iterator setup throws. Editor binding resolution and compiled block cleanup were fixed, and generated names use the `__streamix` prefix. Tests pin Angular builder schema parity, SSR snapshots, non-reactive external templates, Vue member-write diagnostics, and attribute-selector ownership.
+- **Networking.** `useRetry()` retries idempotent methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`, `TRACE`) on transport failures and HTTP 408, 425, 429, 500, 502, 503, and 504 by default. A custom `shouldRetry` replaces this policy; aborts always stop retries. Use replayable request bodies. The HTTP client documents eager request start.
+- **Factory semantics.** `of(value)` emits one value; `from([1, 2, 3])` emits several values, while `from('abc')` emits a single string. Use `from(Array.from('abc'))` for individual characters. `range(start, count, step?)` requires a count; use `range(0, 5)` for five values starting at zero.
+- **Docs and tests.** Documented coordinated admission, state-based transaction notifications, correlated late admission, empty `forkJoin` inputs, `throttle` and `slidingPair` contracts, and lazy flow activation. Added regression coverage for lifetime and ownership contracts, coordinator drains, time-based operators, DOM resize ordering, WebSocket codec-error recovery, and adapter-specific compiler behavior.
 
 ## 3.0.14 - 2026-11-27
 
