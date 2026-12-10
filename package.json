@@ -1,6 +1,7 @@
 {
   "name": "streamix",
   "version": "3.0.14",
+  "private": true,
   "scripts": {
     "ng": "ng",
     "start": "ng serve",
