@@ -15,16 +15,17 @@
   "dependencies": {
     "tslib": "^2.8.1"
   },
-  "main": "fesm2022/epikodelabs-streamix.mjs",
+  "main": "index.js",
   "files": [
-    "fesm2022/",
-    "types/",
-    "angular/",
-    "compiler/",
+    "index.js",
+    "index.d.ts",
+    "index.js.map",
     "aggregates/",
     "dom/",
     "networking/",
+    "compiler/",
     "introspection/",
+    "angular/",
     "react/",
     "vue/",
     "CHANGELOG.md"
@@ -36,8 +37,7 @@
     "./vue/editor/tsserver": "./vue/editor/tsserver.cjs"
   },
   "sideEffects": [
-    "**/introspection/**",
-    "**/epikodelabs-streamix-introspection*"
+    "**/introspection/**"
   ],
   "homepage": "https://epikodelabs.github.io/streamix",
   "repository": {
@@ -47,19 +47,25 @@
   "author": "Oleksii Shepel <oleksii.shepel@outlook.com>",
   "peerDependencies": {
     "@angular-devkit/architect": ">=0.2000.0",
+    "@angular-devkit/core": ">=20.0.0",
     "@angular/compiler": ">=20.0.0",
     "@angular/language-service": ">=20.0.0",
     "@angular/core": ">=20.0.0",
     "@jridgewell/remapping": "^2.3.5",
+    "@vitejs/plugin-vue": ">=5.0.0",
     "@vue/compiler-sfc": ">=3.4.0",
     "entities": "^4.5.0",
     "react": ">=18.0.0",
+    "rxjs": ">=7.0.0",
+    "typescript": ">=5.9.3",
     "vite": ">=5.0.0",
-    "vue": ">=3.4.0",
-    "typescript": ">=5.9.3"
+    "vue": ">=3.4.0"
   },
   "peerDependenciesMeta": {
     "@angular-devkit/architect": {
+      "optional": true
+    },
+    "@angular-devkit/core": {
       "optional": true
     },
     "@angular/core": {
@@ -74,6 +80,9 @@
     "@jridgewell/remapping": {
       "optional": true
     },
+    "@vitejs/plugin-vue": {
+      "optional": true
+    },
     "@vue/compiler-sfc": {
       "optional": true
     },
@@ -84,6 +93,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "rxjs": {
       "optional": true
     },
     "vite": {

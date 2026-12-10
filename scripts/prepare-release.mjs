@@ -4,6 +4,7 @@ import { appendFileSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { entries } from './restructure-dist.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(root, 'dist', 'streamix');
@@ -122,17 +123,21 @@ const requiredFiles = [
   'CHANGELOG.md',
   'LICENSE',
   'README.md',
-  'fesm2022/epikodelabs-streamix.mjs',
-  'types/epikodelabs-streamix.d.ts',
+  ...entries.flatMap((entry) =>
+    entry.dir
+      ? [
+          `${entry.dir}/package.json`,
+          `${entry.dir}/index.js`,
+          `${entry.dir}/index.d.ts`,
+        ]
+      : ['index.js', 'index.d.ts'],
+  ),
   'angular/builder/application.mjs',
   'angular/builder/builders.json',
-  'angular/builder/package.json',
   'react/builder/application.mjs',
   'react/builder/builders.json',
-  'react/builder/package.json',
   'vue/builder/application.mjs',
   'vue/builder/builders.json',
-  'vue/builder/package.json',
   'vue/builder/vite.mjs',
   'angular/editor/tsserver.cjs',
   'react/editor/tsserver.cjs',
@@ -145,19 +150,45 @@ for (const file of requiredFiles) {
   }
 }
 
+const infrastructureEntryKeys = new Set([
+  'compiler',
+  'angular/compiler',
+  'angular/builder',
+  'angular/editor',
+  'react/compiler',
+  'react/builder',
+  'react/editor',
+  'react/vite',
+  'vue/compiler',
+  'vue/builder',
+  'vue/editor',
+  'vue/vite',
+]);
+
+for (const entry of entries) {
+  const sourceMap = entry.dir ? `${entry.dir}/index.js.map` : 'index.js.map';
+
+  if (infrastructureEntryKeys.has(entry.key)) {
+    if (files.has(sourceMap)) {
+      fail(`infrastructure source map should not ship: ${sourceMap}`);
+    }
+  } else if (!files.has(sourceMap)) {
+    fail(`missing runtime source map: ${sourceMap}`);
+  }
+}
+
 const requiredExports = [
   '.',
-  './angular',
-  './react',
-  './vue',
-  './compiler',
-  './dom',
-  './networking',
-  './aggregates',
-  './introspection',
-  './angular/builder/package.json',
-  './react/builder/package.json',
-  './vue/builder/package.json',
+  './package.json',
+  ...entries
+    .filter((entry) => entry.key !== 'core')
+    .map((entry) => `./${entry.key}`),
+  ...entries
+    .filter((entry) => entry.builder)
+    .map((entry) => `./${entry.key}/package.json`),
+  ...entries
+    .filter((entry) => entry.editor)
+    .map((entry) => `./${entry.key}/tsserver`),
 ];
 
 for (const key of requiredExports) {
@@ -257,6 +288,8 @@ const forbiddenFiles = [
   [/^src\//, 'source directory'],
   [/^projects\//, 'workspace source'],
   [/^node_modules\//, 'node_modules'],
+  [/^fesm2022\//, 'legacy flat bundle layout'],
+  [/^types\//, 'legacy flat type layout'],
   [/^\.git(?:\/|$)/, 'git metadata'],
   [/^\.gitignore$/, 'git metadata'],
   [/^\.npmignore$/, '.npmignore'],
